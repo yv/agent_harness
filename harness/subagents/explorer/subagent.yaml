@@ -1,0 +1,9 @@
+name: explorer
+model_role: explorer
+description: >-
+  Read-only code exploration. Give it one self-contained question about the repository
+  (where is X defined, how does Y work, what uses Z, where should a change for W go) plus any
+  known names, paths or error text. Returns a short report with path:line evidence. It cannot
+  edit files or run commands, and it does not see the conversation.
+# Built-in file tools the explorer keeps; write, edit, delete and execute are removed.
+file_tools: [ls, read_file, glob, grep]

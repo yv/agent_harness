@@ -1,0 +1,12 @@
+#!/bin/sh
+# Starts the agent for an ACP client. Use this file's absolute path as the client's command,
+# with no arguments. GUI apps start with a minimal PATH, so the usual tool locations are
+# added here for ripgrep.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin"
+export PATH
+if [ ! -x "$root/.venv/bin/harness" ]; then
+  echo "harness-acp: $root/.venv is missing; run 'uv sync' in $root" >&2
+  exit 1
+fi
+exec "$root/.venv/bin/harness" acp "$@"
