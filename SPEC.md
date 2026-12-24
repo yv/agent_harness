@@ -137,11 +137,9 @@ thinking settings.
 
 | Profile | Orchestrator | All subagent roles |
 |---|---|---|
-| `default` | `openrouter:deepseek/deepseek-v4.1-flash-1214` (**VERIFY** snapshot, see below) | `openrouter:z-ai/glm-5.3-flash` |
+| `default` | `openrouter:deepseek/deepseek-v4.1-flash-1214` | `openrouter:z-ai/glm-5.3-flash` |
 | `claude` (comparison only) | `anthropic:claude-sonnet-5-6` | `anthropic:claude-haiku-5-5` |
 
-The requested DeepSeek snapshot "1207" is not in OpenRouter's model list as of 2026-12-25; the
-dated V4.1 Flash snapshots there are `-1017` and `-1214`. The spec uses `-1214` until confirmed.
 Model ids are pinned to dated snapshots, never `latest` aliases, so results stay comparable.
 Both default models report tool calling, structured output and reasoning support on OpenRouter.
 
@@ -567,4 +565,3 @@ quality, and any client other than Verre.
 | Workflow (5.5), eval (9), improve (9.3) | — | Not started | Owed |
 | Trace (T1, T2) | One directory per session; `acp.jsonl`; handoff, permission and budget events; cost | One directory per agent process, events carry `thread_id` (the ACP session id). Event types: `llm_start`, `llm_end`, `llm_error`, `tool_start`, `tool_end`, `tool_error`. `meta.json` has bundle path and hash and the profiles, not the code commit or client | Owed (WP2). T3 and T4 met |
 | CLI (7) | `acp`, `run`, `eval`, `trace`, `improve` | `acp` only | Owed |
-| Model snapshot (4.1) | DeepSeek V4.1 Flash "1207" as requested | `deepseek/deepseek-v4.1-flash-1214`, the nearest snapshot OpenRouter lists | Awaiting confirmation |
