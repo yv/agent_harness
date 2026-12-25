@@ -5,6 +5,13 @@ delegates code exploration to a read-only `explorer` subagent on a cheaper model
 with ast-grep and ripgrep tools and returns a typed, evidence-backed result. Every model and
 tool call is recorded locally with its cost, and the explorer can be benchmarked on its own.
 
+**Shell commands are understood and confined.** The harness parses each command line and works out what every part of
+it does. Ordinary reads (`grep`, `ls`, `git status`) run without a question, and deleting files or showing a
+credential is asked for. Tests and scripts that a mode runs without asking are held in the operating system's sandbox
+(macOS, or Linux with bubblewrap): no network beyond this machine, no credential files such as `.env`, and writes only
+to the workspace and `/tmp`. If one fails for lack of access, you are asked whether it may have it. The [permission
+table](#use-from-an-acp-client) shows what each mode asks.
+
 The full design is in [SPEC.md](SPEC.md); its last section says what is built and what is not.
 
 ## Setup
