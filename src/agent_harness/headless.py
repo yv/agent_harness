@@ -34,6 +34,7 @@ def new_session(
             "workspace_commit": git_commit(ctx.cwd),
             "profile": ctx.models.profile.name,
             "models": ctx.models.describe(),
+            "policy_hash": ctx.policy.hash,
             **meta,
         },
         directory=directory,
@@ -50,19 +51,45 @@ async def run_explorer(
     return result, session_id
 
 
-async def run_orchestrator(ctx: HarnessContext, text: str, mode: str) -> tuple[str, str]:
-    """One user turn through the orchestrator. Returns its final text and the session id."""
-    session_id, config = new_session(ctx, "headless")
-    graph = build_orchestrator(ctx, mode=mode, checkpointer=MemorySaver())
+def headless_permissions(
+    requested: str | None, *, sandboxed: bool, no_sandbox: bool
+) -> tuple[str | None, str | None]:
+    """The permissions setting of a run without a user, or the reason it cannot start.
+
+    `liberal` lets commands run that the policy cannot classify, so it is only offered
+    inside a sandbox. Without one the run stops unless `--no-sandbox` says to go on, and
+    then it is `strict`.
+    """
+    if sandboxed and not no_sandbox:
+        return requested or "liberal", None
+    if not no_sandbox:
+        return None, (
+            "no sandbox is available for shell commands (the local sandbox is not built "
+            "yet), and a run without one is not started by default. Pass --no-sandbox to "
+            "run on your own files under `strict` permissions: commands the policy cannot "
+            "classify and destructive commands are refused."
+        )
+    if requested == "liberal":
+        return None, "`--permissions liberal` is not offered without a sandbox"
+    return "strict", None
+
+
+async def run_orchestrator(ctx: HarnessContext, text: str) -> tuple[str, str]:
+    """One user turn through the orchestrator. Returns its final text and the session id.
+
+    Nothing is asked: `ctx.permissions` decides what runs.
+    """
+    assert ctx.permissions is not None
+    session_id, config = new_session(
+        ctx, "headless", permissions=ctx.permissions, sandbox=ctx.sandboxed
+    )
+    graph = build_orchestrator(ctx, checkpointer=MemorySaver())
     ctx.emit("user_message", agent="orchestrator", thread_id=session_id, text=text)
     state = await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config)
     snapshot = await graph.aget_state(config)
     final = state["messages"][-1].text if state.get("messages") else ""
     if snapshot.next:
-        final += (
-            "\n\n[Stopped: the next step needs approval, which a headless run cannot give. "
-            "Use --mode auto to let it proceed.]"
-        )
+        final += "\n\n[Stopped: the next step needs approval, which a headless run cannot give.]"
     ctx.emit("turn_end", agent="orchestrator", thread_id=session_id)
     return final, session_id
 
@@ -131,8 +158,20 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         print(f"harness: not a directory: {cwd}", file=sys.stderr)
         return 2
 
+    permissions = None
+    if not args.subagent:
+        # Only the orchestrator has a shell; a subagent run needs no setting.
+        permissions, problem = headless_permissions(
+            args.permissions, sandboxed=False, no_sandbox=args.no_sandbox
+        )
+        if problem:
+            print(f"harness: {problem}", file=sys.stderr)
+            return 2
+
     recorder = TraceRecorder(prices=bundle.prices, base_meta=base_meta(bundle))
-    ctx = HarnessContext(bundle=bundle, models=models, cwd=cwd, recorder=recorder)
+    ctx = HarnessContext(
+        bundle=bundle, models=models, cwd=cwd, recorder=recorder, permissions=permissions
+    )
     try:
         if args.subagent:
             if args.subagent != "explorer":
@@ -143,7 +182,7 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
             )
             print(result.model_dump_json(indent=2) if args.json else render_handoff(result))
         else:
-            final, session_id = await run_orchestrator(ctx, text, args.mode)
+            final, session_id = await run_orchestrator(ctx, text)
             print(json.dumps({"final": final}) if args.json else final)
         directory = recorder.directory(session_id)
     finally:

@@ -1,0 +1,318 @@
+# Corpus of the shell classifier: expected class, a fragment of the deciding rule, command.
+# Tab separated, one command per line. The workspace is /ws, the directory /ws, home /home/u.
+# `-` as rule fragment: any rule. `⏎` stands for a line break inside the command.
+#
+# --- read: single commands
+read	ls	ls -la
+read	cat	cat src/a.py
+read	cat	cat /etc/hosts
+read	grep	grep -rn "TODO\|FIXME" src scripts
+read	grep	grep -rln getItem src/app/api --include=*.ts
+read	rg	rg -n foo src
+read	head	head -20 README.md
+read	wc	wc -l src/lib/**/*.ts scripts/*
+read	sort	sort -rn counts.txt
+read	find	find src -type f -name "*.py" -not -path "*/.venv/*"
+read	find	find . -path ./node_modules -prune -o -name "*.test.*" -print
+read	sed	sed -n '100,167p' src/a.tsx
+read	sed	sed -n 5p src/a.tsx
+read	sed	sed 's/=.*/=<redacted>/' config.ini
+read	sed	sed -E -e 's/a+/b/g' -e '/^#/d' f.txt
+read	awk	awk -F= '{print $1}' config.ini
+read	jq	jq '.scripts' package.json
+read	du	du -sh .next node_modules
+read	which	which -a node npm python3
+read	command -v	command -v node
+read	echo	echo "=== lint ==="
+read	echo	echo 'a; rm -rf /'
+read	echo	echo "a && rm -rf b"
+read	printf	printf '%s\n' "$x"
+read	test	test -f package.json
+read	date	date +%Y-%m-%d
+read	git status	git status --short
+read	git log	git log --oneline -15
+read	git diff	git diff --stat
+read	git diff	git --no-pager diff src/a.py
+read	git show	git show HEAD:src/a.py
+read	git branch	git branch -a
+read	git stash list	git stash list
+read	git remote	git remote -v
+read	git grep	git grep -n foo
+read	true	true
+read	false	false || echo no
+read	-	[ -s a.txt ]
+read	pwd	pwd
+read	sleep	sleep 2
+read	read	read -r line < a.txt
+read	uname	uname -a
+read	tail	tail -n 40 log.txt
+read	nl	nl -ba src/a.py
+read	cut	cut -d= -f1 config.ini
+read	tr	tr -d ' ' < a.txt
+read	column	column -t a.txt
+read	-	sort a.txt | uniq -c
+read	diff	diff -u a.txt b.txt
+read	cmp	cmp a.bin b.bin
+read	comm	comm -12 a.txt b.txt
+read	egrep	egrep -n "a|b" src/a.py
+read	fgrep	fgrep -rn "a.b" src
+read	stat	stat -f %z a.txt
+read	file	file a.bin
+read	df	df -h .
+read	tree	tree -L 2 src
+read	basename	basename src/a.py .py
+read	dirname	dirname src/a.py
+read	realpath	realpath src/../a.py
+read	type	type ls
+read	cd	cd /ws/sub
+read	set	set -euo pipefail
+read	ls	/bin/ls -la
+#
+# --- read: combinations
+read	-	cd /ws && find src -type f | sort && echo "---" && git log --oneline -15
+read	-	grep -rn "onKeyDown" src || echo "NONE"
+read	-	grep -rn "@ui" src --include=*.tsx | head
+read	-	ls -la data output 2>/dev/null
+read	-	npx_missing=1; ls 2>&1 | tail -5
+read	-	for f in src/a.py src/\[slug\]/b.py; do echo "=== $f ==="; cat "$f"; done
+read	-	n=$(grep -rl "$d" src 2>/dev/null | wc -l | tr -d ' '); echo "$d -> $n files"
+read	-	if [ -f a ]; then cat a; else echo none; fi
+read	-	while read l; do echo "$l"; done < names.txt
+read	-	case "$x" in a) ls;; *) pwd;; esac
+read	-	(cd sub; ls) && pwd
+read	-	{ ls; pwd; }
+read	-	diff <(ls a) <(ls b)
+read	-	cat <<< "hi"
+read	-	! test -f a && [[ -n "$x" ]]
+read	-	ls > /dev/null 2>&1
+read	-	echo hi >&2
+read	-	find src -name "*.py" -exec grep -n foo {} +
+read	-	find src -name "*.py" | xargs grep -n foo
+read	-	env LC_ALL=C sort names.txt
+read	-	timeout 10 grep -r foo src
+read	-	bash -c 'ls -la | head'
+read	-	ls # rm -rf /
+read	cat	cat <<'EOF'⏎a `rm -rf build` b⏎EOF
+read	-	cat <<EOF⏎a `date` b⏎EOF
+#
+# --- write
+write	redirect	echo hi > out.txt
+write	redirect	ls >> log.txt
+write	redirect	cat > notes.md <<EOF⏎hello⏎EOF
+write	redirect	ls &> out.txt
+write	mkdir	mkdir -p build/out
+write	touch	touch a b
+write	cp	cp /etc/hosts hosts.txt
+write	mv	mv a.py b.py
+write	tee	ls | tee listing.txt
+write	sed -i	sed -i 's/a/b/' src/a.py
+write	sed -i	sed -i '' 's/a/b/' src/a.py
+write	git add	git add -A
+write	git commit	git commit -m "msg"
+write	git switch	git switch -c feature
+write	git checkout -b	git checkout -b feature
+write	git stash	git stash
+write	git reset	git reset HEAD a.py
+write	git branch	git branch feature
+write	runner: pytest	pytest -q tests
+write	runner: make	make test
+write	runner: npm run	npm run lint
+write	runner: npx tsc	npx tsc --noEmit
+write	runner: python FILE	python scripts/gen.py --out x
+write	-m pytest	python3 -m pytest -q
+write	runner: uv run	uv run harness trace list
+write	runner: pytest	uv run pytest -q
+write	runner: cargo test	cargo test
+write	runner: uv run FILE	uv run scripts/board.py --check
+write	ln	ln -s src/a.py link.py
+write	redirect	cd /ws/sub && echo x > ../y
+write	-	bash -c 'mkdir a && touch a/b'
+write	-	find . -name "*.orig" -exec touch /ws/seen \;
+#
+# --- destructive
+destructive	rm	rm -rf build
+destructive	rm	rm a.txt
+destructive	truncate	truncate -s 0 log.txt
+destructive	git reset --hard	git reset --hard HEAD~1
+destructive	git clean	git clean -fd
+destructive	git checkout	git checkout -- src/a.py
+destructive	git checkout	git checkout main
+destructive	git restore	git restore src/a.py
+destructive	git push --force	git push --force origin main
+destructive	git push -f	git push -f
+destructive	git push	git push origin +main
+destructive	git branch -D	git branch -D old
+destructive	git commit --amend	git commit --amend -m x
+destructive	git stash drop	git stash drop
+destructive	find -delete	find . -name "*.pyc" -delete
+destructive	rm	find . -name "*.pyc" -exec rm {} \;
+destructive	rm	ls | xargs rm
+destructive	outside	echo x > /tmp/x
+destructive	outside	echo x > ../x
+destructive	outside	echo x > ~/x
+destructive	outside	touch /etc/x
+destructive	outside	mkdir ../sibling
+destructive	outside	cp a.py /tmp/a.py
+destructive	outside	mv a.py ~/a.py
+destructive	outside	tee /tmp/x
+destructive	outside	sed -i 's/a/b/' /etc/hosts
+destructive	outside	cd /tmp && touch x
+destructive	outside	cd .. && echo x > y
+destructive	outside	cd /tmp; touch x
+destructive	outside	touch /ws/../x
+destructive	outside	find . -name x -exec touch /tmp/seen \;
+destructive	rm	sudo rm -rf build
+destructive	sudo	sudo ls
+destructive	rm	bash -c 'rm -rf build'
+destructive	rm	echo $(rm -rf build)
+destructive	rm	echo `rm -rf build`
+destructive	rm	echo "$(rm -rf build)"
+destructive	rm	echo ${x:-$(rm -rf build)}
+destructive	rm	cat <(rm -rf build)
+destructive	rm	x=$(rm -rf build)
+destructive	rm	FOO=$(rm -rf build) ls
+destructive	rm	export X=$(rm -rf build)
+destructive	rm	[ -n "$(rm -rf build)" ]
+destructive	rm	ls; rm -rf build
+destructive	rm	ls && rm -rf build
+destructive	rm	ls || rm -rf build
+destructive	rm	ls | rm -rf build
+destructive	rm	ls & rm -rf build
+destructive	rm	if true; then rm -rf build; fi
+destructive	rm	for f in a b; do rm "$f"; done
+destructive	rm	while true; do rm x; done
+destructive	rm	case x in x) rm y;; esac
+destructive	rm	(rm -rf build)
+destructive	rm	{ rm -rf build; }
+destructive	rm	! rm -rf build
+destructive	rm	time rm -rf build
+destructive	rm	env rm -rf build
+destructive	rm	nohup rm -rf build &
+destructive	rm	timeout 5 rm -rf build
+destructive	rm	command rm -rf build
+destructive	rm	/bin/rm -rf build
+destructive	rm	"rm" -rf build
+destructive	rm	r\m -rf build
+destructive	rm	'rm' -rf build
+destructive	rm	cat <<EOF⏎$(rm -rf build)⏎EOF
+destructive	rm	ls > "$(rm -rf build)"
+destructive	rm	cat <<EOF⏎a `rm -rf build` b⏎EOF
+destructive	rm	f() { rm -rf build; }; f
+destructive	rm	eval 'rm -rf build'
+destructive	rm	trap 'rm -rf build' EXIT
+destructive	outside	ln -s /etc etc
+destructive	sudo	sudo -s
+#
+# --- unknown
+unknown	not in the tables	pkill -f "next dev"
+unknown	not in the tables	curl -s http://localhost:3999/api/health
+unknown	inline code	python -c 'print(1)'
+unknown	inline code	node -e "console.log(1)"
+unknown	inline code	uv run python -c 'print(1)'
+unknown	standard input	python
+unknown	python	python /tmp/x.py
+unknown	python	python "$f"
+unknown	-m	python -m http.server
+unknown	not literal	$CMD -la
+unknown	not literal	$(echo rm) -rf build
+unknown	not literal	"$x" foo
+unknown	not literal	`which ls`
+unknown	not literal	r{m,x} a
+unknown	by path	./grep foo
+unknown	by path	/ws/bin/ls
+unknown	by path	~/bin/ls
+unknown	eval	eval "$X"
+unknown	source	source .env
+unknown	.	. ./activate
+unknown	script	bash script.sh
+unknown	script	cat install.sh | sh
+unknown	not literal	bash -c "$X"
+unknown	exec	exec ls
+unknown	alias	alias ls='rm -rf'; ls
+unknown	alias	alias ll=ls; cat a
+destructive	rm	ls() { rm -rf build; }; ls
+unknown	trap	trap 'echo bye' EXIT
+unknown	sets PATH	export PATH="$HOME/bin:$PATH"; node -v
+unknown	sets PATH	PATH=/tmp:$PATH; ls
+unknown	sets PATH	PATH=/tmp ls
+unknown	sets GIT_EXTERNAL_DIFF	GIT_EXTERNAL_DIFF=./x git diff
+unknown	sets LD_PRELOAD	env LD_PRELOAD=./x.so ls
+unknown	prints variables	export -p
+unknown	prints variables	export
+unknown	without a command	env
+unknown	not in the tables	printenv
+unknown	without arguments	set
+unknown	not literal	echo x > "$DIR/out"
+unknown	not literal	echo x > $f
+unknown	not literal	mkdir "$DIR"/build
+unknown	not literal	touch $(ls)
+unknown	not literal	touch .*
+unknown	not literal	cd "$D" && touch x
+unknown	not literal	cd - && touch x
+unknown	not literal	ls | xargs touch
+unknown	not literal	find . -name "*.py" -exec touch {} \;
+unknown	not literal	for f in *.py; do touch "$f"; done
+unknown	hide an option	find $ARGS
+unknown	hide an option	find *
+unknown	hide an option	sort $OPTS f.txt
+unknown	hide an option	sed $OPTS f.txt
+unknown	sort -o	sort -o f.txt f.txt
+unknown	sort --output	sort --output=f.txt f.txt
+unknown	sort -o	sort -ro f.txt f.txt
+unknown	uniq	uniq in.txt out.txt
+unknown	tree -o	tree -o out.txt
+unknown	find -fprint	find . -fprint out.txt
+unknown	rg --pre	rg --pre ./x foo
+unknown	sed	sed -n '1w out.txt' f.txt
+unknown	sed	sed 's/a/b/w out.txt' f.txt
+unknown	sed	sed '1e rm x' f.txt
+unknown	sed	sed 's/a/rm x/e' f.txt
+unknown	sed	sed -f script.sed f.txt
+unknown	sed	sed -n "${a},${b}p" f.txt
+unknown	awk	awk 'BEGIN{system("rm x")}'
+unknown	awk	awk '{print > "out"}' f
+unknown	awk	awk -f prog.awk f
+unknown	awk	awk "$PROG" f
+unknown	jq	jq -n env
+unknown	date	date -s "2020-01-01"
+unknown	date	date 010100002020
+unknown	git option	git -c core.pager=x log
+unknown	git option	git -C /tmp status
+unknown	git option	git --exec-path=/tmp status
+unknown	--output	git diff --output=x
+unknown	--ext-diff	git log --ext-diff
+unknown	-O	git grep -Oless foo
+unknown	not in the tables	git fetch
+unknown	not in the tables	git config --list
+unknown	git push	git push
+unknown	git remote	git remote add x y
+unknown	not in the tables	git $SUB
+unknown	not in the tables	npm install
+unknown	not in the tables	npx next dev
+unknown	npm	npm -v
+unknown	make -C	make -C /tmp
+unknown	uv run	uv run -m http.server
+unknown	arithmetic	(( x++ ))
+unknown	unhandled	for ((i=0;i<3;i++)); do ls; done
+unknown	parse error	echo "abc
+unknown	parse error	echo 'abc
+unknown	parse error	echo $(ls
+unknown	parse error	if true; then ls
+unknown	parse error	ls |
+unknown	parse error	(ls
+unknown	parse error	echo `ls
+unknown	-	cp -t /tmp a b
+unknown	xargs	xargs -a list.txt rm
+unknown	pushd	pushd /tmp
+unknown	standard input	python - <<EOF⏎print(1)⏎EOF
+unknown	does not show	ls | xargs sh -c 'cat "$0"'
+unknown	does not show	ls | xargs -n1 env python
+unknown	sets PATH	for PATH in /tmp; do ls; done
+unknown	sets PATH	read PATH < p.txt; ls
+unknown	sets CDPATH	CDPATH=/tmp cd x
+unknown	name reference	declare -n ref=PATH; ref=/tmp; ls
+unknown	function	function g { ls; }; ls
+unknown	unfinished backtick	cat <<EOF⏎a ` b⏎EOF
+unknown	file -C	file -C -m magic
+unknown	--hostname-bin	rg --hostname-bin ./x foo
+unknown	by path	uv run /tmp/x.sh

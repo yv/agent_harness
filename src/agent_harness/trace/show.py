@@ -152,10 +152,26 @@ def show_session(reference: str, *, events: bool = False) -> int:
                 f"  {handoff}  {result['status']}{reason}  {len(result.get('evidence') or [])} loc  {first_line}"
             )
 
+    decisions = [e for e in log if e["type"] == "permission"]
+    if decisions:
+        counts: dict[str, int] = {}
+        for event in decisions:
+            key = f"{event.get('decision')} by {event.get('decided_by')}"
+            if event.get("marker"):
+                key += f" ({event['marker']})"
+            counts[key] = counts.get(key, 0) + 1
+        shown = ", ".join(f"{count} {key}" for key, count in sorted(counts.items()))
+        print(f"\nPermission decisions: {shown}")
+
     notable = [
         e
         for e in log
-        if e["type"] in ("budget", "loop_guard", "contract_repair", "error", "cancel", "permission")
+        if e["type"] in ("budget", "loop_guard", "contract_repair", "error", "cancel")
+        # A command the policy allowed without a marker is the ordinary case.
+        or (
+            e["type"] == "permission"
+            and (e.get("decision") != "allow" or e.get("decided_by") == "user" or e.get("marker"))
+        )
     ]
     if notable:
         print("\nGuard and control events")
@@ -163,7 +179,7 @@ def show_session(reference: str, *, events: bool = False) -> int:
             detail = {
                 k: v
                 for k, v in event.items()
-                if k not in ("seq", "ts", "type", "agent", "handoff_id", "usage")
+                if k not in ("seq", "ts", "type", "agent", "handoff_id", "usage", "parts")
             }
             print(
                 f"  #{event['seq']:<4} {event['type']:16} {event.get('agent') or '':12} {json.dumps(detail)[:140]}"

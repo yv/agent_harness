@@ -17,6 +17,7 @@ from langgraph.types import Checkpointer
 
 from agent_harness.bundle import DEFAULT_BUNDLE, Bundle
 from agent_harness.models import ModelSet
+from agent_harness.permissions import Policy, default_policy, load_policy, user_policy_file
 from agent_harness.runtime import DEFAULT_MODE, HarnessContext, build_orchestrator
 from agent_harness.trace import TraceRecorder, git_commit, plain, state_dir
 
@@ -26,17 +27,19 @@ _MODES = SessionModeState(
         SessionMode(
             id="ask",
             name="Ask",
-            description="Ask before file edits and shell commands",
+            description="Ask before file edits and before shell commands that change something",
         ),
         SessionMode(
             id="accept_edits",
             name="Accept edits",
-            description="Edit files without asking; ask before shell commands",
+            description="Edit files and run ordinary shell commands without asking; ask "
+            "before commands that cannot be classified or are destructive",
         ),
         SessionMode(
             id="auto",
             name="Auto",
-            description="Edit files and run shell commands without asking",
+            description="Edit files and run shell commands without asking; ask only before "
+            "destructive commands",
         ),
     ],
 )
@@ -60,8 +63,10 @@ class HarnessServer(AgentServerACP):
         models: dict[str, BaseChatModel] | None = None,
         checkpointer: Checkpointer = None,
         handoff_dir: Path | None = None,
+        policy: Policy | None = None,
     ) -> None:
         self._bundle = bundle
+        self._policy = policy or default_policy()
         self._default_profile = bundle.profile(profile).name
         self._recorder = recorder
         self._model_overrides = models
@@ -97,6 +102,7 @@ class HarnessServer(AgentServerACP):
             models=self._model_set(context.model),
             cwd=Path(context.cwd),
             recorder=self._recorder,
+            policy=self._policy,
         )
         if self._handoff_dir is not None:
             ctx.handoff_dir = self._handoff_dir
@@ -120,6 +126,7 @@ class HarnessServer(AgentServerACP):
                 "profile": models.profile.name,
                 "models": models.describe(),
                 "client": self._client,
+                "policy_hash": self._policy.hash,
             },
         )
 
@@ -189,7 +196,28 @@ class HarnessServer(AgentServerACP):
                 getattr(interrupt, "value", None)
                 for interrupt in (pending_interrupts or current_state.interrupts or [])
             ]
-            self._emit(session_id, "permission", requested=requested, decisions=decisions)
+            self._emit(session_id, "permission_request", requested=requested, decisions=decisions)
+            # A call the user approved is recorded when it runs; a rejected one never does.
+            actions = [
+                action
+                for value in requested
+                if isinstance(value, dict)
+                for action in value.get("action_requests") or []
+            ]
+            if len(actions) == len(decisions):
+                for action, decision in zip(actions, decisions, strict=True):
+                    if decision.get("type") == "reject":
+                        args = action.get("args") or {}
+                        self._emit(
+                            session_id,
+                            "permission",
+                            tool=action.get("name"),
+                            command=args.get("command"),
+                            path=args.get("file_path"),
+                            reason=action.get("description"),
+                            decision="reject",
+                            decided_by="user",
+                        )
         return decisions
 
 
@@ -203,11 +231,15 @@ def base_meta(bundle: Bundle) -> dict[str, Any]:
         "bundle_path": str(bundle.path),
         "bundle_hash": bundle.hash,
         "harness_commit": git_commit(DEFAULT_BUNDLE.parent),
+        # The bundle hash does not cover the permission policy, which is not in the bundle.
+        "policy_hash": default_policy().hash,
     }
 
 
 async def serve(bundle: Bundle, profile: str | None = None) -> None:
     active = bundle.profile(profile)
+    # Interactive sessions use the packaged policy plus the user's own file.
+    policy = load_policy(user_policy_file())
     recorder = TraceRecorder(prices=bundle.prices, base_meta=base_meta(bundle))
     database = state_dir() / "sessions.db"
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +247,11 @@ async def serve(bundle: Bundle, profile: str | None = None) -> None:
         async with AsyncSqliteSaver.from_conn_string(str(database)) as checkpointer:
             await run_agent(
                 HarnessServer(
-                    bundle, profile=active.name, recorder=recorder, checkpointer=checkpointer
+                    bundle,
+                    profile=active.name,
+                    recorder=recorder,
+                    checkpointer=checkpointer,
+                    policy=policy,
                 ),
                 observers=[recorder.acp_observer],
             )

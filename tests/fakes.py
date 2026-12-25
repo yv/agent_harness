@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from acp.schema import AllowedOutcome, RequestPermissionResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -41,8 +42,19 @@ class ScriptedModel(BaseChatModel):
 
 
 class FakeClient:
-    def __init__(self) -> None:
+    """Records what the server sends. `answers` are the option ids it gives to permission
+    requests, in order; a request without an answer left fails the test."""
+
+    def __init__(self, answers: list[str] | None = None) -> None:
         self.updates: list[tuple[str, Any]] = []
+        self.answers = list(answers or [])
+        self.requests: list[Any] = []
+
+    async def request_permission(self, session_id, tool_call, options, **kwargs):
+        self.requests.append(tool_call)
+        if not self.answers:
+            raise AssertionError(f"unexpected permission request: {tool_call.title}")
+        return RequestPermissionResponse(outcome=AllowedOutcome(optionId=self.answers.pop(0)))
 
     async def session_update(self, session_id, update, **kwargs):
         self.updates.append((session_id, update))

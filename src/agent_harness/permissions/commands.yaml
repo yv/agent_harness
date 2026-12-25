@@ -1,0 +1,270 @@
+# Command tables of the shell classifier. This file is policy, not neutral knowledge: an entry
+# with `effect: read` is a silent allow. Add an entry together with a line in
+# tests/fixtures/shell_corpus.tsv.
+#
+# Entry fields (all optional except that an entry needs `effect`, `runner` or `subcommands`):
+#   effect        read | write | destructive | unknown: the class without any exception
+#   runner        true: runs code of the project; the class is write
+#   options       OPTION: EFFECT. The option raises the class. `--long` also matches `--long=X`;
+#                 `-x` matches inside a cluster (`-rx`); `-word` matches the whole word only
+#   patterns      REGEX: EFFECT. A literal argument that matches raises the class
+#   literal_args  true: an argument that is not literal makes the command unknown
+#   no_args       EFFECT when the command has no arguments
+#   with_args     EFFECT when the command has an argument that is not an option
+#   max_args      more arguments than this that are not options: unknown
+#   paths         all | last: these arguments are write or delete targets and are checked
+#                 against the workspace
+#   subcommands   NAME: entry. The first argument selects the entry; a name that is not listed
+#                 is unknown
+#   skip_options  options that may stand before the subcommand
+#
+# A command with `options`, `patterns`, `with_args` or `max_args` is unknown as soon as one
+# argument could be an option the classifier cannot see (a variable, a glob starting with `*`).
+
+# A command name with a directory is only looked up if the directory is one of these.
+standard_dirs: [/bin, /usr/bin, /sbin, /usr/sbin, /usr/local/bin, /opt/homebrew/bin]
+
+# Redirect targets that change nothing.
+null_targets: [/dev/null, /dev/stdout, /dev/stderr, /dev/tty]
+
+# Assigning one of these changes what later command names or programs do. As a prefix
+# (`VAR=x cmd`) it makes that command unknown; as an assignment or export, everything after it.
+taint_variables:
+  - PATH
+  - CDPATH
+  - PS4
+  - SHELLOPTS
+  - BASHOPTS
+  - IFS
+  - ENV
+  - BASH_ENV
+  - SHELL
+  - HOME
+  - "LD_*"
+  - "DYLD_*"
+  - "GIT_*"
+  - PAGER
+  - EDITOR
+  - VISUAL
+  - "LESS*"
+  - "PYTHON*"
+  - "NODE_*"
+  - "NPM_CONFIG_*"
+  - "RIPGREP_CONFIG_PATH"
+
+# Builtins that change what the shell does next (definitions, another directory stack, code
+# from elsewhere). They are unknown, and so is everything after them.
+shell_state_commands: [eval, source, ".", alias, hash, enable, exec, trap, pushd, popd, builtin, bind]
+
+# Wrappers take the class of the command they wrap.
+#   value_options  options followed by a value in the next word
+#   skip           words to skip after the options (timeout DURATION)
+#   assignments    true: NAME=VALUE words before the command (env)
+#   stdin_args     true: the wrapped command gets more arguments than the line shows (xargs)
+#   floor          the class is at least this
+#   keep_unlisted  true: a wrapped command that is not in the tables is write, not unknown
+#                  (an entry point of the project)
+#   read_options   with one of these as first argument the wrapper only looks something up
+wrappers:
+  env: {assignments: true, value_options: [-u, --unset, -C, --chdir, -S, --split-string], unknown_options: [-C, --chdir, -S, --split-string]}
+  time: {}
+  timeout: {value_options: [-s, --signal, -k, --kill-after], skip: 1}
+  nohup: {}
+  nice: {value_options: [-n, --adjustment]}
+  command: {read_options: [-v, -V]}
+  xargs:
+    value_options: [-n, -I, -P, -L, -d, -s, -E, -a, --max-args, --max-procs, --delimiter, --arg-file]
+    unknown_options: [-a, --arg-file]
+    stdin_args: true
+    empty: read
+  sudo: {value_options: [-u, -g, -C, -h, -p], floor: destructive}
+  "uv run":
+    value_options: [--with, --python, -p, --extra, --group, --project, --directory, --env-file, --with-requirements]
+    unknown_options: [-m, --module, -s, --script, --project, --directory, --env-file]
+    floor: write
+    keep_unlisted: true
+
+# Shells: `-c 'literal'` is parsed recursively, anything else is unknown.
+shells: [bash, sh, zsh, dash]
+
+# Interpreters: a file inside the workspace is project code (write); inline code is unknown.
+interpreters:
+  python: {inline: [-c], skip_options: [-u, -B, -O, -q, -I, -s, -E], modules: [pytest, unittest, mypy, ruff, compileall]}
+  python3: python
+  node: {inline: [-e, --eval, -p, --print], skip_options: []}
+
+commands:
+  # --- output and shell state -------------------------------------------------------------
+  echo: {effect: read}
+  printf: {effect: read}
+  "true": {effect: read}
+  "false": {effect: read}
+  test: {effect: read}
+  "[": {effect: read}
+  pwd: {effect: read}
+  sleep: {effect: read}
+  read: {effect: read}
+  # Without arguments `set` prints every variable (the flag `secret` of phase 3).
+  set: {effect: read, no_args: unknown}
+  uname: {effect: read}
+
+  # --- reading files ----------------------------------------------------------------------
+  cat: {effect: read}
+  head: {effect: read}
+  tail: {effect: read}
+  wc: {effect: read}
+  nl: {effect: read}
+  cut: {effect: read}
+  tr: {effect: read}
+  column: {effect: read}
+  uniq: {effect: read, max_args: 1}
+  sort: {effect: read, options: {-o: unknown, --output: unknown, --compress-program: unknown}}
+  diff: {effect: read}
+  cmp: {effect: read}
+  comm: {effect: read}
+  grep: {effect: read}
+  egrep: {effect: read}
+  fgrep: {effect: read}
+  rg: {effect: read, options: {--pre: unknown, --pre-glob: unknown, --hostname-bin: unknown}}
+  awk:
+    effect: read
+    literal_args: true
+    options: {-f: unknown, -i: unknown, --file: unknown, --include: unknown, --load: unknown, -l: unknown, -e: unknown, --source: unknown, -E: unknown, --exec: unknown}
+    patterns: {'system|getline|\||>|close|fflush|ENVIRON': unknown}
+  jq: {effect: read, patterns: {'\benv\b|\$ENV|input_filename': unknown}, options: {-f: unknown, --from-file: unknown, -L: unknown}}
+
+  # --- looking at the file system ---------------------------------------------------------
+  ls: {effect: read}
+  stat: {effect: read}
+  file: {effect: read, options: {-C: unknown, --compile: unknown}}
+  du: {effect: read}
+  df: {effect: read}
+  tree: {effect: read, options: {-o: unknown}}
+  basename: {effect: read}
+  dirname: {effect: read}
+  realpath: {effect: read}
+  which: {effect: read}
+  type: {effect: read}
+  date: {effect: read, options: {-s: unknown, --set: unknown}, patterns: {'^[0-9]': unknown}}
+
+  # --- changes --------------------------------------------------------------------------
+  mkdir: {effect: write, paths: all}
+  touch: {effect: write, paths: all}
+  tee: {effect: write, paths: all}
+  chmod: {effect: write, paths: all}
+  rmdir: {effect: write, paths: all}
+  cp: {effect: write, paths: last, options: {-t: unknown, --target-directory: unknown}}
+  # Both ends are checked: a link to a place outside would let a later write leave.
+  ln: {effect: write, paths: all, options: {-t: unknown, --target-directory: unknown}}
+  mv: {effect: write, paths: all, options: {-t: unknown, --target-directory: unknown}}
+  rm: {effect: destructive, paths: all}
+  truncate: {effect: destructive, paths: all}
+
+  # --- git ------------------------------------------------------------------------------
+  # Not listed and therefore unknown: everything that contacts a remote (push, fetch, pull,
+  # clone), config, worktree, submodule, gc, filter-branch.
+  git:
+    effect: read
+    skip_options: [--no-pager, -P, --no-optional-locks, --literal-pathspecs]
+    subcommands:
+      status: {effect: read}
+      diff: &git_show {effect: read, options: {--output: unknown, --ext-diff: unknown}}
+      log: *git_show
+      show: *git_show
+      blame: {effect: read}
+      shortlog: {effect: read}
+      describe: {effect: read}
+      ls-files: {effect: read}
+      ls-tree: {effect: read}
+      cat-file: {effect: read}
+      rev-parse: {effect: read}
+      rev-list: {effect: read}
+      merge-base: {effect: read}
+      show-ref: {effect: read}
+      for-each-ref: {effect: read}
+      check-ignore: {effect: read}
+      grep: {effect: read, options: {-O: unknown, --open-files-in-pager: unknown}}
+      reflog: {effect: read, with_args: unknown}
+      remote: {effect: read, with_args: unknown}
+      branch:
+        effect: read
+        with_args: write
+        options: {-D: destructive, -M: destructive, -C: destructive, -f: destructive, --force: destructive, -d: write, --delete: write, -m: write, --move: write, -c: write, --copy: write, -u: write, --set-upstream-to: write, --unset-upstream: write, --edit-description: unknown}
+      tag:
+        effect: read
+        with_args: write
+        options: {-d: destructive, --delete: destructive, -f: destructive, --force: destructive}
+      stash:
+        effect: write
+        subcommands:
+          list: {effect: read}
+          show: {effect: read}
+          push: {effect: write}
+          save: {effect: write}
+          apply: {effect: write}
+          pop: {effect: write}
+          drop: {effect: destructive}
+          clear: {effect: destructive}
+      add: {effect: write}
+      mv: {effect: write}
+      commit: {effect: write, options: {--amend: destructive}}
+      merge: {effect: write}
+      cherry-pick: {effect: write}
+      revert: {effect: write}
+      switch: {effect: write, options: {-f: destructive, --force: destructive, --discard-changes: destructive, -C: destructive, --force-create: destructive}}
+      # `git checkout NAME` restores a file as readily as it changes branch, and the command
+      # line does not say which. Only creating a branch is write; `git switch` changes branch.
+      checkout:
+        effect: destructive
+        default: destructive
+        subcommands:
+          -b: {effect: write}
+      restore: {effect: destructive}
+      reset: {effect: write, options: {--hard: destructive, --merge: destructive, --keep: destructive}}
+      rebase: {effect: destructive}
+      clean: {effect: destructive}
+      rm: {effect: destructive}
+      push:
+        effect: unknown
+        options: {-f: destructive, --force: destructive, --force-with-lease: destructive, --force-if-includes: destructive, -d: destructive, --delete: destructive, --mirror: destructive, --prune: destructive}
+        patterns: {'^\+|^:': destructive}
+
+# Commands that run code of the project. The code is in the workspace, which the agent may
+# edit in the same mode, so the class is write.
+runners:
+  pytest: {runner: true}
+  tox: {runner: true}
+  ruff: {runner: true}
+  mypy: {runner: true}
+  pyright: {runner: true}
+  tsc: {runner: true}
+  eslint: {runner: true}
+  make: {runner: true, options: {-C: unknown, --directory: unknown, -f: unknown, --file: unknown, --makefile: unknown}}
+  npm: &npm
+    subcommands:
+      test: {runner: true}
+      run: {runner: true}
+  pnpm: *npm
+  yarn: *npm
+  # `npx` downloads a package that is not installed, so only named tools are listed.
+  npx:
+    subcommands:
+      tsc: {runner: true}
+      eslint: {runner: true}
+      vitest: {runner: true}
+      jest: {runner: true}
+      prettier: {runner: true}
+  cargo:
+    subcommands:
+      build: {runner: true}
+      check: {runner: true}
+      test: {runner: true}
+      run: {runner: true}
+      clippy: {runner: true}
+      fmt: {runner: true}
+  go:
+    subcommands:
+      build: {runner: true}
+      test: {runner: true}
+      vet: {runner: true}
+      run: {runner: true}

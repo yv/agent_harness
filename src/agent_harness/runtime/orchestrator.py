@@ -14,15 +14,17 @@ import agent_harness.subagents  # noqa: F401 - registers the subagent implementa
 from agent_harness.bundle import render
 from agent_harness.runtime.context import HarnessContext
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
+from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
 from agent_harness.runtime.subagent import delegation_tool
 from agent_harness.trace import AGENT_KEY, MODEL_KEY
 
-# Tools that need the user's approval in each mode.
-_APPROVE = {"allowed_decisions": ["approve", "reject"]}
+# The session modes. Which shell commands a mode asks for is in the permission policy
+# (`agent_harness/permissions/policy.yaml`); a mode itself only says whether file edits
+# are asked for.
 MODES: dict[str, dict[str, Any]] = {
-    "ask": {"edit_file": _APPROVE, "write_file": _APPROVE, "execute": _APPROVE},
-    "accept_edits": {"execute": _APPROVE},
-    "auto": {},
+    "ask": {"ask_for_edits": True},
+    "accept_edits": {"ask_for_edits": False},
+    "auto": {"ask_for_edits": False},
 }
 DEFAULT_MODE = "ask"
 ORCHESTRATOR = "orchestrator"
@@ -35,7 +37,11 @@ def build_orchestrator(
     checkpointer: Checkpointer = None,
     callbacks: list[BaseCallbackHandler] | None = None,
 ) -> CompiledStateGraph:
-    """Assemble the orchestrator and its delegation tools for one workspace."""
+    """Assemble the orchestrator and its delegation tools for one workspace.
+
+    With `ctx.permissions` set (a run without a user) nothing is asked: the policy column of
+    that setting decides, and `mode` is ignored.
+    """
     bundle = ctx.bundle
     model_spec = ctx.models.spec(ORCHESTRATOR)
     tracker = RunTracker()
@@ -54,6 +60,14 @@ def build_orchestrator(
         emit=emit,
         per_turn=True,
     )
+    if ctx.permissions is not None:
+        gate = ctx.policy.orchestrator_gate(ctx.permissions, ctx.cwd)
+        interrupt_on: dict[str, Any] = {}
+    else:
+        mode = mode if mode in MODES else DEFAULT_MODE
+        gate = ctx.policy.orchestrator_gate(mode, ctx.cwd)
+        interrupt_on = execute_interrupts(gate, ask_for_edits=MODES[mode]["ask_for_edits"])
+    permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask)
     ctx.handoff_dir.mkdir(parents=True, exist_ok=True)
     backend = CompositeBackend(
         # Real paths, not a virtual root: the client opens files by the paths in tool calls,
@@ -66,9 +80,10 @@ def build_orchestrator(
         model=ctx.models.resolve(ORCHESTRATOR, lenient=True),
         system_prompt=render(bundle.orchestrator_prompt, cwd=str(ctx.cwd)),
         tools=[delegation_tool(ctx, spec, tracker) for spec in bundle.subagents.values()],
-        middleware=[guard],
+        # The guard first: a refused command counts for the loop guard like any failed call.
+        middleware=[guard, permissions],
         backend=backend,
-        interrupt_on=MODES.get(mode, MODES[DEFAULT_MODE]),
+        interrupt_on=interrupt_on,
         checkpointer=checkpointer,
         name=ORCHESTRATOR,
     )

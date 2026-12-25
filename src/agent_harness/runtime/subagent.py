@@ -24,6 +24,7 @@ from agent_harness.bundle import SubagentSpec, render
 from agent_harness.contracts import CONTRACTS, SubagentResult
 from agent_harness.runtime.context import HarnessContext, current_thread_id
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
+from agent_harness.runtime.permissions import EXECUTE, PermissionMiddleware
 from agent_harness.trace import AGENT_KEY, HANDOFF_KEY, MODEL_KEY
 
 SUBMIT_TOOL = "submit_report"
@@ -131,11 +132,17 @@ async def run_subagent(
             final_tool=SUBMIT_TOOL,
             emit=emit,
         )
+        # A subagent is never asked for: its shell profile allows or refuses. Without a
+        # profile it has no shell at all.
+        gate = ctx.policy.subagent_gate(name, ctx.cwd, liberal=ctx.permissions == "liberal")
+        tools = impl.tools(ctx, spec, tracker)
+        if gate.profile == "none":
+            tools = [tool for tool in tools if tool.name != EXECUTE]
         graph = create_agent(
             ctx.models.resolve(spec.model_role),
-            tools=[*impl.tools(ctx, spec, tracker), _submit_tool(impl, tracker)],
+            tools=[*tools, _submit_tool(impl, tracker)],
             system_prompt=render(spec.prompt, cwd=str(ctx.cwd)),
-            middleware=[guard],
+            middleware=[guard, PermissionMiddleware(gate, emit=emit)],
             # A subagent run is one unit; its state is not checkpointed with the session.
             checkpointer=False,
             name=name,

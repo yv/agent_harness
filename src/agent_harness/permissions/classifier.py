@@ -1,0 +1,1150 @@
+"""Classify a shell command line by what it does: read, write, destructive or unknown.
+
+`classify()` parses the line with the bash grammar of ast-grep, classifies every simple command
+from the tables in `commands.yaml`, and combines the parts: the class of the line is the
+strictest class among them. It is a pure function of the command, the directory and the config:
+it does not look at the file system, so it can be tested from a table and run over traces.
+
+The walker lists the node kinds it understands. Anything else is `unknown`, so a grammar update
+cannot widen what is allowed. Design: proposals/shell_permissions_concept.md.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import posixpath
+import re
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+import yaml
+from ast_grep_py import SgNode, SgRoot
+
+PROTECTED = "protected"
+TABLES_PATH = Path(__file__).with_name("commands.yaml")
+
+MAX_LOOP_WORDS = 32
+MAX_LOOP_ROUNDS = 256
+MAX_DIRS = 8
+MAX_DEPTH = 8
+
+
+class Effect(StrEnum):
+    READ = "read"
+    WRITE = "write"
+    UNKNOWN = "unknown"
+    DESTRUCTIVE = "destructive"
+
+    @property
+    def rank(self) -> int:
+        return _RANK[self]
+
+
+_RANK = {Effect.READ: 0, Effect.WRITE: 1, Effect.UNKNOWN: 2, Effect.DESTRUCTIVE: 3}
+
+
+def strictest(*effects: Effect) -> Effect:
+    return max(effects, key=lambda e: e.rank, default=Effect.READ)
+
+
+@dataclass(frozen=True)
+class Part:
+    """One simple command, redirect or construct of the line, with the rule that decided."""
+
+    text: str
+    effect: Effect
+    rule: str
+    flags: frozenset[str] = frozenset()
+    # For a part that writes or deletes paths: True if every target is a literal path inside
+    # the workspace, False if one is outside or cannot be resolved. None without targets.
+    confined: bool | None = None
+
+
+@dataclass(frozen=True)
+class Classification:
+    command: str
+    effect: Effect
+    parts: tuple[Part, ...]
+    flags: frozenset[str] = frozenset()
+
+    @property
+    def deciding(self) -> Part | None:
+        """The first part that has the class of the whole line."""
+        return next((p for p in self.parts if p.effect == self.effect), None)
+
+
+@dataclass(frozen=True)
+class Tables:
+    commands: dict[str, dict]
+    wrappers: dict[str, dict]
+    interpreters: dict[str, dict]
+    shells: frozenset[str]
+    shell_state_commands: frozenset[str]
+    taint_variables: tuple[str, ...]
+    standard_dirs: frozenset[str]
+    null_targets: frozenset[str]
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Tables:
+        commands = dict(data.get("commands") or {})
+        for name, entry in (data.get("runners") or {}).items():
+            if name in commands:
+                raise ValueError(f"{name} is both in commands and in runners")
+            commands[name] = entry
+        for name, entry in commands.items():
+            _validate_entry(name, entry)
+        interpreters = dict(data.get("interpreters") or {})
+        for name, entry in list(interpreters.items()):
+            if isinstance(entry, str):
+                interpreters[name] = interpreters[entry]
+        return cls(
+            commands=commands,
+            wrappers=dict(data.get("wrappers") or {}),
+            interpreters=interpreters,
+            shells=frozenset(data.get("shells") or ()),
+            shell_state_commands=frozenset(data.get("shell_state_commands") or ()),
+            taint_variables=tuple(data.get("taint_variables") or ()),
+            standard_dirs=frozenset(data.get("standard_dirs") or ()),
+            null_targets=frozenset(data.get("null_targets") or ()),
+        )
+
+
+_ENTRY_FIELDS = {
+    "effect",
+    "runner",
+    "options",
+    "patterns",
+    "literal_args",
+    "no_args",
+    "with_args",
+    "max_args",
+    "paths",
+    "subcommands",
+    "skip_options",
+    "default",
+}
+
+
+def _validate_entry(name: str, entry: Any) -> None:
+    if not isinstance(entry, dict):
+        raise ValueError(f"{name}: entry must be a mapping")  # noqa: TRY004
+    extra = set(entry) - _ENTRY_FIELDS
+    if extra:
+        raise ValueError(f"{name}: unknown fields {sorted(extra)}")
+    if not ({"effect", "runner", "subcommands"} & set(entry)):
+        raise ValueError(f"{name}: needs effect, runner or subcommands")
+    for key in ("effect", "no_args", "with_args", "default"):
+        if key in entry:
+            Effect(entry[key])
+    for key in ("options", "patterns"):
+        for value in (entry.get(key) or {}).values():
+            Effect(value)
+    for pattern in entry.get("patterns") or {}:
+        re.compile(pattern)
+    if entry.get("paths") not in (None, "all", "last"):
+        raise ValueError(f"{name}: paths must be all or last")
+    for sub, sub_entry in (entry.get("subcommands") or {}).items():
+        _validate_entry(f"{name} {sub}", sub_entry)
+
+
+@cache
+def default_tables() -> Tables:
+    return Tables.from_dict(yaml.safe_load(TABLES_PATH.read_text()))
+
+
+@dataclass(frozen=True)
+class ClassifierConfig:
+    workspace: str
+    home: str | None = None
+    # Paths no agent may change without a question (the policy files). A part that writes
+    # or deletes one of them carries the flag `protected`.
+    protected: tuple[str, ...] = ()
+    tables: Tables = field(default_factory=default_tables)
+
+
+def classify(
+    command: str, cwd: str | Path, config: ClassifierConfig | None = None
+) -> Classification:
+    """Classify `command` as run in `cwd`. Without a config the workspace is `cwd`."""
+    cwd = posixpath.normpath(str(cwd))
+    if config is None:
+        config = ClassifierConfig(workspace=cwd)
+    walker = _Walker(config)
+    parts = walker.line(command, _State(dirs=frozenset({cwd})), depth=0)
+    return Classification(
+        command=command,
+        effect=strictest(*(p.effect for p in parts)),
+        parts=tuple(parts),
+        flags=frozenset().union(*(p.flags for p in parts)),
+    )
+
+
+# --- words -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Arg:
+    """One word of a command. `value` is its text after quote removal, None if not literal."""
+
+    text: str
+    value: str | None
+    glob: bool = False
+
+    @property
+    def is_option(self) -> bool:
+        shown = self.value if self.value is not None else self.text
+        return shown.startswith("-") and shown != "-"
+
+    @property
+    def may_be_option(self) -> bool:
+        """An argument whose expansion could start with a dash without showing one."""
+        if self.value is None:
+            return True
+        return self.glob and self.value[:1] in "*?["
+
+
+@dataclass
+class _State:
+    # Directories the shell may be in at this point; None if that cannot be told.
+    dirs: frozenset[str] | None
+    # Loop variables with a known literal value.
+    vars: dict[str, str] = field(default_factory=dict)
+    # Set once something changed what later command names mean; the reason.
+    taint: str | None = None
+    # Inside a pipeline a `cd` may run in a subshell: it adds a directory, it does not replace.
+    cd_adds: bool = False
+
+    def copy(self) -> _State:
+        return _State(self.dirs, dict(self.vars), self.taint, self.cd_adds)
+
+
+_WORD_KINDS = {
+    "word",
+    "number",
+    "string",
+    "string_content",
+    "raw_string",
+    "ansi_c_string",
+    "translated_string",
+    "concatenation",
+    "simple_expansion",
+    "expansion",
+    "variable_name",
+    "special_variable_name",
+    "subscript",
+    "arithmetic_expansion",
+    "binary_expression",
+    "unary_expression",
+    "ternary_expression",
+    "parenthesized_expression",
+    "postfix_expression",
+    "test_operator",
+    "regex",
+    "extglob_pattern",
+    "brace_expression",
+    "command_substitution",
+    "process_substitution",
+}
+
+# Constructs whose text must end like this; the grammar accepts some of them unfinished.
+_CLOSERS = {
+    "string": ('"',),
+    "raw_string": ("'",),
+    "ansi_c_string": ("'",),
+    "command_substitution": (")", "`"),
+    "process_substitution": (")",),
+    "subshell": (")",),
+    "compound_statement": ("}", "))"),
+    "do_group": ("done",),
+    "if_statement": ("fi",),
+    "case_statement": ("esac",),
+    "expansion": ("}",),
+    "arithmetic_expansion": ("))", "]"),
+    "test_command": ("]",),
+}
+
+_BLOCK_KINDS = {"if_statement", "elif_clause", "else_clause", "do_group", "negated_command"}
+_GLOB_CHARS = set("*?[")
+_ASSIGNING_BUILTINS = {"read", "printf", "getopts", "mapfile", "readarray"}
+_FIND_WRITES = {"-fprint", "-fprint0", "-fprintf", "-fls"}
+
+_SED_ADDRESS = r"(?:\d+|\$|/(?:[^/\\]|\\.)*/)"
+_SED_SAFE = re.compile(
+    rf"(?:{_SED_ADDRESS}(?:,{_SED_ADDRESS})?)?\s*!?\s*"
+    r"(?:[pdqD=]|s(?P<d>[/|#,:@])(?:(?!(?P=d))[^\\\n]|\\.)*(?P=d)(?:(?!(?P=d))[^\\\n]|\\.)*(?P=d)[gpI0-9]*)"
+)
+
+
+def _unescape(text: str) -> tuple[str, bool]:
+    """Remove backslash escapes from an unquoted word; say if an unescaped glob char is left."""
+    out: list[str] = []
+    glob = False
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and i + 1 < len(text):
+            out.append(text[i + 1])
+            i += 2
+            continue
+        if c in _GLOB_CHARS:
+            glob = True
+        out.append(c)
+        i += 1
+    return "".join(out), glob
+
+
+class _Walker:
+    def __init__(self, config: ClassifierConfig) -> None:
+        self.config = config
+        self.tables = config.tables
+        self.workspace = posixpath.normpath(config.workspace)
+        self.protected = tuple(posixpath.normpath(p) for p in config.protected)
+        self.flags: set[str] = set()
+
+    # --- entry ---------------------------------------------------------------------------
+
+    def line(self, command: str, st: _State, depth: int) -> list[Part]:
+        if depth > MAX_DEPTH:
+            return [Part(command, Effect.UNKNOWN, "nested too deeply")]
+        root = SgRoot(command, "bash").root()
+        problem = self._malformed(root)
+        if problem:
+            return [Part(command, Effect.UNKNOWN, f"parse error: {problem}")]
+        self.depth = depth
+        self.loop_rounds = 0
+        parts: list[Part] = []
+        self._sequence(root.children(), st, parts)
+        seen: set[tuple] = set()
+        unique = []
+        for p in parts:
+            key = (p.text, p.effect, p.rule, p.confined)
+            if key not in seen:
+                seen.add(key)
+                unique.append(p)
+        return unique
+
+    def _malformed(self, node: SgNode) -> str | None:
+        kind = node.kind()
+        if kind == "ERROR":
+            return f"near {node.text()[:40]!r}"
+        closers = _CLOSERS.get(kind)
+        if closers and not node.text().rstrip().endswith(closers):
+            return f"unfinished {kind.replace('_', ' ')}"
+        if kind in ("string", "raw_string") and len(node.text()) < 2:
+            return "unfinished string"
+        if kind == "command_name" and not node.text():
+            return "missing command"
+        for child in node.children():
+            problem = self._malformed(child)
+            if problem:
+                return problem
+        return None
+
+    # --- statements ----------------------------------------------------------------------
+
+    def _add(self, parts: list[Part], st: _State, part: Part) -> None:
+        if st.taint and part.effect.rank < Effect.UNKNOWN.rank:
+            part = replace(part, effect=Effect.UNKNOWN, rule=f"{part.rule}, after {st.taint}")
+        parts.append(part)
+
+    def _sequence(self, nodes: list[SgNode], st: _State, parts: list[Part]) -> None:
+        """Statements one after the other. A `cd` may have failed, so both directories stay."""
+        for node in nodes:
+            if not node.is_named():
+                continue
+            before = st.dirs
+            self._statement(node, st, parts)
+            if st.dirs != before:
+                st.dirs = _union(before, st.dirs)
+
+    def _statement(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        kind = node.kind()
+        if kind == "comment":
+            return
+        if kind == "command":
+            self._command(node, st, parts)
+        elif kind == "list":
+            self._list(node, st, parts)
+        elif kind == "pipeline":
+            was = st.cd_adds
+            st.cd_adds = True
+            self._sequence(node.children(), st, parts)
+            st.cd_adds = was
+        elif kind == "redirected_statement":
+            self._redirected(node, st, parts)
+        elif kind in ("subshell", "command_substitution", "process_substitution"):
+            inner = st.copy()
+            self._sequence(node.children(), inner, parts)
+        elif kind == "compound_statement":
+            if node.text().startswith("(("):
+                self._add(parts, st, Part(node.text(), Effect.UNKNOWN, "unhandled: arithmetic"))
+            else:
+                self._sequence(node.children(), st, parts)
+        elif kind in _BLOCK_KINDS:
+            self._sequence(node.children(), st, parts)
+        elif kind == "while_statement":
+            self._loop(node.children(), st, parts)
+        elif kind == "for_statement":
+            self._for(node, st, parts)
+        elif kind == "case_statement":
+            self._case(node, st, parts)
+        elif kind == "test_command":
+            self._words(node.children(), st, parts)
+        elif kind in ("variable_assignment", "variable_assignments"):
+            self._assignments(node, st, parts)
+        elif kind == "declaration_command":
+            self._declaration(node, st, parts)
+        elif kind == "function_definition":
+            # The body runs when the name is called, and the name may hide a table entry.
+            self._add(parts, st, Part(node.text(), Effect.UNKNOWN, "defines a function"))
+            body = [c for c in node.children() if c.kind() in ("compound_statement", "subshell")]
+            self._sequence(body, st.copy(), parts)
+            st.taint = st.taint or "a function definition"
+        elif kind == "unset_command":
+            for child in node.children():
+                st.vars.pop(child.text(), None)
+        else:
+            self._add(parts, st, Part(node.text(), Effect.UNKNOWN, f"unhandled: {kind}"))
+
+    def _list(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        children = node.children()
+        named = [c for c in children if c.is_named()]
+        operator = next((c.kind() for c in children if c.kind() in ("&&", "||")), "&&")
+        if len(named) != 2:
+            self._sequence(children, st, parts)
+            return
+        before = st.dirs
+        self._statement(named[0], st, parts)
+        if operator == "||" and st.dirs != before:
+            # The right side runs when the left failed, a `cd` in it included.
+            st.dirs = _union(before, st.dirs)
+        self._statement(named[1], st, parts)
+
+    def _loop(self, body: list[SgNode], st: _State, parts: list[Part]) -> None:
+        before = st.dirs
+        self._sequence(body, st, parts)
+        if st.dirs != before:
+            # A later round starts where the last one ended, and that is not known.
+            st.dirs = None
+            self._sequence(body, st, parts)
+
+    def _for(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        children = [c for c in node.children() if c.is_named()]
+        if not children or children[0].kind() != "variable_name":
+            self._add(parts, st, Part(node.text(), Effect.UNKNOWN, "unhandled: for"))
+            return
+        name = children[0].text()
+        body = [c for c in children[1:] if c.kind() == "do_group"]
+        words = [c for c in children[1:] if c.kind() != "do_group"]
+        self._words(words, st, parts)
+        args = [self._arg(w, st) for w in words]
+        literal = bool(args) and all(a.value is not None and not a.glob for a in args)
+        self.loop_rounds += len(args)
+        if self._taints(name):
+            self._add(parts, st, Part(f"for {name}", Effect.UNKNOWN, f"sets {name}"))
+            st.taint = st.taint or f"{name} was set"
+        if literal and len(args) <= MAX_LOOP_WORDS and self.loop_rounds <= MAX_LOOP_ROUNDS:
+            for arg in args:
+                st.vars[name] = arg.value
+                self._sequence(body, st, parts)
+            st.vars.pop(name, None)
+        else:
+            st.vars.pop(name, None)
+            self._loop(body, st, parts)
+
+    def _case(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        for child in node.children():
+            if not child.is_named():
+                continue
+            if child.kind() != "case_item":
+                self._words([child], st, parts)
+                continue
+            for item in child.children():
+                if not item.is_named():
+                    continue
+                if item.kind() in _WORD_KINDS:
+                    self._words([item], st, parts)
+                else:
+                    before = st.dirs
+                    self._statement(item, st, parts)
+                    if st.dirs != before:
+                        st.dirs = _union(before, st.dirs)
+
+    # --- words and assignments -----------------------------------------------------------
+
+    def _words(self, nodes: list[SgNode], st: _State, parts: list[Part]) -> None:
+        """Classify what runs inside words: substitutions. Unlisted kinds are unknown."""
+        for node in nodes:
+            if not node.is_named():
+                continue
+            kind = node.kind()
+            if kind in ("command_substitution", "process_substitution"):
+                self._statement(node, st, parts)
+            elif kind in _WORD_KINDS:
+                self._words(node.children(), st, parts)
+            else:
+                self._add(parts, st, Part(node.text(), Effect.UNKNOWN, f"unhandled: {kind}"))
+
+    def _arg(self, node: SgNode, st: _State) -> Arg:
+        text = node.text()
+        value, glob = self._literal(node, st)
+        # Brace expansion makes several words out of one.
+        braces = node.kind() in ("word", "concatenation") and re.search(
+            r"(?<!\\)\{[^}]*(,|\.\.)[^}]*\}", text
+        )
+        if value is not None and braces:
+            value = None
+        return Arg(text, value, glob)
+
+    def _literal(self, node: SgNode, st: _State) -> tuple[str | None, bool]:
+        kind = node.kind()
+        text = node.text()
+        if kind in ("word", "number"):
+            value, glob = _unescape(text)
+            if text.startswith("~"):
+                home = self.config.home
+                if home is None or not (text == "~" or text.startswith("~/")):
+                    return None, glob
+                value = home + value[1:]
+            return value, glob
+        if kind == "raw_string":
+            return text[1:-1], False
+        if kind == "string":
+            out: list[str] = []
+            pos = node.range().start.index + 1
+            for child in node.children():
+                if not child.is_named():
+                    continue
+                rng = child.range()
+                # Text between the children (blanks the grammar does not report).
+                out.append(self._source_gap(node, pos, rng.start.index))
+                pos = rng.end.index
+                if child.kind() == "string_content":
+                    out.append(re.sub(r'\\(["\\$`])', r"\1", child.text()))
+                else:
+                    value, _ = self._literal(child, st)
+                    if value is None:
+                        return None, False
+                    out.append(value)
+            out.append(self._source_gap(node, pos, node.range().end.index - 1))
+            return "".join(out), False
+        if kind in ("simple_expansion", "expansion"):
+            match = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", text)
+            name = (match.group(1) or match.group(2)) if match else None
+            if name is not None and name in st.vars:
+                return st.vars[name], False
+            return None, False
+        if kind == "concatenation":
+            out = []
+            glob = False
+            for child in node.children():
+                value, child_glob = self._literal(child, st)
+                if value is None:
+                    return None, False
+                out.append(value)
+                glob = glob or child_glob
+            return "".join(out), glob
+        return None, False
+
+    @staticmethod
+    def _source_gap(node: SgNode, start: int, end: int) -> str:
+        if end <= start:
+            return ""
+        base = node.range().start.index
+        return node.text()[start - base : end - base]
+
+    def _taints(self, name: str) -> bool:
+        return any(fnmatch.fnmatchcase(name, pat) for pat in self.tables.taint_variables)
+
+    def _assignments(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        nodes = [node] if node.kind() == "variable_assignment" else node.children()
+        for assignment in nodes:
+            if assignment.kind() != "variable_assignment":
+                continue
+            children = [c for c in assignment.children() if c.is_named()]
+            name = re.match(r"\w*", assignment.text()).group(0)
+            st.vars.pop(name, None)
+            self._words(children[1:], st, parts)
+            if self._taints(name):
+                self._add(parts, st, Part(assignment.text(), Effect.UNKNOWN, f"sets {name}"))
+                st.taint = f"{name} was set"
+
+    def _declaration(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        children = [c for c in node.children() if c.is_named()]
+        assigned = False
+        for child in children:
+            if child.kind() == "variable_assignment":
+                assigned = True
+                self._assignments(child, st, parts)
+            elif child.kind() == "variable_name":
+                st.vars.pop(child.text(), None)
+                assigned = True
+            else:
+                self._words([child], st, parts)
+                if child.text() in ("-p", "-f", "-fp", "-pf"):
+                    assigned = False
+                    break
+                if re.fullmatch(r"-\w*n\w*", child.text()) and not node.text().startswith("export"):
+                    # A name reference: a later assignment may set any variable.
+                    self._add(parts, st, Part(node.text(), Effect.UNKNOWN, "name reference"))
+                    st.taint = st.taint or "a name reference"
+                if not child.text().startswith("-"):
+                    assigned = True
+        if not assigned:
+            # `export -p` and a bare `export` print the environment (phase 3: flag `secret`).
+            self._add(parts, st, Part(node.text(), Effect.UNKNOWN, "prints variables"))
+
+    # --- redirects -----------------------------------------------------------------------
+
+    def _redirected(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        for child in node.children():
+            if not child.is_named():
+                continue
+            self._redirect_or_statement(child, st, parts)
+
+    def _redirect_or_statement(self, child: SgNode, st: _State, parts: list[Part]) -> None:
+        kind = child.kind()
+        if kind == "file_redirect":
+            self._file_redirect(child, st, parts)
+        elif kind == "herestring_redirect":
+            self._words(child.children(), st, parts)
+        elif kind == "heredoc_redirect":
+            for sub in child.children():
+                if not sub.is_named() or sub.kind() in ("heredoc_start", "heredoc_end"):
+                    continue
+                if sub.kind() == "heredoc_body":
+                    self._words(
+                        [c for c in sub.children() if c.kind() != "heredoc_content"], st, parts
+                    )
+                    self._heredoc_backticks(child, sub, st, parts)
+                else:
+                    self._redirect_or_statement(sub, st, parts)
+        else:
+            self._statement(child, st, parts)
+
+    def _heredoc_backticks(
+        self, redirect: SgNode, body: SgNode, st: _State, parts: list[Part]
+    ) -> None:
+        """The grammar does not parse backticks in a here-document; the shell runs them."""
+        start = next((c.text() for c in redirect.children() if c.kind() == "heredoc_start"), "")
+        if start[:1] in ("'", '"', "\\") or "`" not in body.text():
+            return  # a quoted delimiter: the body is not expanded
+        pieces = body.text().split("`")
+        if len(pieces) % 2 == 0:
+            self._add(parts, st, Part(body.text(), Effect.UNKNOWN, "unfinished backtick"))
+            return
+        for inner in pieces[1::2]:
+            for part in _Walker(self.config).line(inner, st.copy(), self.depth + 1):
+                self._add(parts, st, part)
+
+    def _file_redirect(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        text = node.text()
+        named = [c for c in node.children() if c.is_named() and c.kind() != "file_descriptor"]
+        self._words(named, st, parts)
+        operator = re.match(r"\d*\s*([<>&|]+)", text)
+        op = operator.group(1) if operator else ""
+        if named and op in ("<", "<&"):
+            return  # input
+        if not named or ">" not in op:
+            self._add(parts, st, Part(text, Effect.UNKNOWN, "unhandled: redirect"))
+            return
+        target = named[0]
+        if "&" in op and target.kind() == "number":
+            return  # to a file descriptor
+        arg = self._arg(target, st)
+        if arg.value == "-" and "&" in op:
+            return
+        if arg.value is not None and not arg.glob and self._is_null_target(arg.value):
+            return
+        where = self._locate([arg], st)
+        self._note_protected([arg], st)
+        flags = self._take_flags()
+        if where == "inside":
+            part = Part(text, Effect.WRITE, "redirect to a file", flags, confined=True)
+            self._add(parts, st, part)
+        elif where == "outside":
+            self._add(
+                parts,
+                st,
+                Part(text, Effect.DESTRUCTIVE, "redirect outside the workspace", flags, False),
+            )
+        else:
+            self._add(
+                parts,
+                st,
+                Part(text, Effect.UNKNOWN, "redirect target is not literal", confined=False),
+            )
+
+    def _is_null_target(self, path: str) -> bool:
+        return path in self.tables.null_targets or path.startswith("/dev/fd/")
+
+    # --- paths ---------------------------------------------------------------------------
+
+    def _resolve(self, arg: Arg, st: _State) -> list[str] | None:
+        """Absolute paths `arg` may name, one per possible directory; None if not literal."""
+        value = arg.value
+        if value is None or value == "":
+            return None
+        if arg.glob:
+            # A pattern stays inside the directory it is written in, unless a component can
+            # match `..` (`.*` does in older shells).
+            for component in value.split("/"):
+                dotted = component.startswith(".") and bool(_GLOB_CHARS & set(component))
+                if dotted and fnmatch.fnmatchcase("..", component):
+                    return None
+        if value.startswith("/"):
+            return [posixpath.normpath(value)]
+        if st.dirs is None:
+            return None
+        return [posixpath.normpath(posixpath.join(d, value)) for d in sorted(st.dirs)]
+
+    def _note_protected(self, args: list[Arg], st: _State) -> None:
+        """Remember that a write or delete target is, contains or may match a protected path."""
+        for arg in args:
+            for path in self._resolve(arg, st) or ():
+                for guarded in self.protected:
+                    hit = path == guarded or guarded.startswith(path.rstrip("/") + "/")
+                    hit = hit or path.startswith(guarded + "/")
+                    if hit or (arg.glob and fnmatch.fnmatchcase(guarded, path)):
+                        self.flags.add(PROTECTED)
+
+    def _take_flags(self) -> frozenset[str]:
+        flags = frozenset(self.flags)
+        self.flags.clear()
+        return flags
+
+    def _inside(self, path: str) -> bool:
+        return path == self.workspace or path.startswith(self.workspace.rstrip("/") + "/")
+
+    def _locate(self, args: list[Arg], st: _State) -> str:
+        """Where the targets are: inside the workspace, outside, or unresolved."""
+        result = "inside"
+        for arg in args:
+            paths = self._resolve(arg, st)
+            if paths is None:
+                result = "unresolved"
+            elif not all(self._inside(p) for p in paths):
+                return "outside"
+        return result
+
+    # --- simple commands -----------------------------------------------------------------
+
+    def _command(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        text = node.text()
+        name_node = None
+        arg_nodes: list[SgNode] = []
+        prefix_taint = None
+        for child in node.children():
+            if not child.is_named():
+                continue
+            kind = child.kind()
+            if kind == "command_name":
+                name_node = child
+                self._words(child.children(), st, parts)
+            elif kind == "variable_assignment" and name_node is None:
+                name = re.match(r"\w*", child.text()).group(0)
+                self._words([c for c in child.children() if c.is_named()][1:], st, parts)
+                if self._taints(name):
+                    prefix_taint = name
+            elif kind in ("file_redirect", "herestring_redirect", "heredoc_redirect"):
+                self._redirect_or_statement(child, st, parts)
+            else:
+                self._words([child], st, parts)
+                arg_nodes.append(child)
+        if name_node is None:
+            return
+        inner = [c for c in name_node.children() if c.is_named()]
+        name_arg = self._arg(inner[0], st) if len(inner) == 1 else Arg(name_node.text(), None)
+        args = [self._arg(n, st) for n in arg_nodes]
+        self.flags.clear()
+        part = self._argv(name_arg, args, st, text, stdin_args=False)
+        flags = self._take_flags()
+        if flags:
+            part = replace(part, flags=part.flags | flags)
+        if prefix_taint and part.effect.rank < Effect.UNKNOWN.rank:
+            part = replace(part, effect=Effect.UNKNOWN, rule=f"sets {prefix_taint} for the command")
+        self._add(parts, st, part)
+
+    def _argv(
+        self, name_arg: Arg, args: list[Arg], st: _State, text: str, stdin_args: bool
+    ) -> Part:
+        """Classify a command given as name and arguments. May change `st` (cd, taint)."""
+        tables = self.tables
+        name = name_arg.value
+        if name is None or name_arg.glob or name == "":
+            return Part(text, Effect.UNKNOWN, "command name is not literal")
+        if "/" in name:
+            directory, base = posixpath.split(name)
+            if directory not in tables.standard_dirs:
+                return Part(text, Effect.UNKNOWN, "command given by path")
+            name = base
+        if name in tables.shell_state_commands:
+            part = Part(text, Effect.UNKNOWN, f"{name} changes the shell")
+            if name in ("eval", "trap") and args and not stdin_args:
+                # A literal command line is at least what it says.
+                words = args if name == "eval" else args[:1]
+                if all(a.value is not None and not a.glob for a in words):
+                    script = " ".join(a.value for a in words)
+                    inner = _Walker(self.config).line(script, st.copy(), self.depth + 1)
+                    self.flags.update(*(p.flags for p in inner))
+                    worst = strictest(*(p.effect for p in inner))
+                    if worst == Effect.DESTRUCTIVE:
+                        deciding = next(p for p in inner if p.effect == worst)
+                        part = Part(text, worst, f"{name}: {deciding.rule}", confined=False)
+            st.taint = st.taint or f"`{name}`"
+            st.dirs = None
+            return part
+        if name in _ASSIGNING_BUILTINS:
+            for arg in args:
+                if arg.value is None:
+                    continue
+                st.vars.pop(arg.value, None)
+                if self._taints(arg.value):
+                    st.taint = st.taint or f"{arg.value} was set"
+                    return Part(text, Effect.UNKNOWN, f"sets {arg.value}")
+        if stdin_args and (name in tables.shells or name in tables.interpreters):
+            return Part(text, Effect.UNKNOWN, f"{name} with arguments the line does not show")
+        if name == "cd":
+            return self._cd(args, st, text)
+        if name == "uv" and args and args[0].value == "run" and "uv run" in tables.wrappers:
+            spec = tables.wrappers["uv run"]
+            return self._wrapper("uv run", spec, args[1:], st, text, stdin_args)
+        if name in tables.wrappers:
+            return self._wrapper(name, tables.wrappers[name], args, st, text, stdin_args)
+        if name in tables.shells:
+            return self._shell(name, args, st, text)
+        interpreter = re.sub(r"(?<=python3)\.\d+$", "", name)
+        if interpreter in tables.interpreters:
+            return self._interpreter(interpreter, tables.interpreters[interpreter], args, st, text)
+        if name == "sed":
+            return self._sed(args, st, text, stdin_args)
+        if name == "find":
+            return self._find(args, st, text)
+        entry = tables.commands.get(name)
+        if entry is None:
+            return Part(text, Effect.UNKNOWN, f"{name} is not in the tables")
+        return self._entry(name, entry, args, st, text, stdin_args)
+
+    def _entry(
+        self, label: str, entry: dict, args: list[Arg], st: _State, text: str, stdin_args: bool
+    ) -> Part:
+        subcommands = entry.get("subcommands")
+        base = entry.get("effect")
+        if subcommands:
+            rest = list(args)
+            skip = set(entry.get("skip_options") or ())
+            while rest and rest[0].value in skip:
+                rest.pop(0)
+            first = rest[0] if rest else None
+            if first is not None and first.value in subcommands:
+                return self._entry(
+                    f"{label} {first.value}",
+                    subcommands[first.value],
+                    rest[1:],
+                    st,
+                    text,
+                    stdin_args,
+                )
+            if first is None and not stdin_args:
+                pass  # the bare command: its own effect
+            elif first is not None and first.value is not None and first.is_option and base:
+                if label == "git":
+                    return Part(text, Effect.UNKNOWN, f"git option {first.value}")
+            elif "default" in entry and first is not None and first.value is not None:
+                base = entry["default"]
+            else:
+                shown = first.value if first is not None and first.value else "..."
+                return Part(text, Effect.UNKNOWN, f"{label} {shown} is not in the tables")
+            if base is None:
+                return Part(text, Effect.UNKNOWN, f"{label} without a listed subcommand")
+            args = rest
+
+        if entry.get("runner"):
+            effect, rule = Effect.WRITE, f"runner: {label}"
+        else:
+            effect, rule = Effect(base), label
+
+        def raise_to(new: str, why: str) -> None:
+            nonlocal effect, rule
+            if Effect(new).rank > effect.rank:
+                effect, rule = Effect(new), why
+
+        options, positionals = _split_options(args)
+        if not args and not stdin_args and "no_args" in entry:
+            raise_to(entry["no_args"], f"{label} without arguments")
+        for key, new in (entry.get("options") or {}).items():
+            if any(_option_matches(key, a.value) for a in options if a.value is not None):
+                raise_to(new, f"{label} {key}")
+        for pattern, new in (entry.get("patterns") or {}).items():
+            if any(a.value is not None and re.search(pattern, a.value) for a in args):
+                raise_to(new, f"{label}: argument matches {pattern}")
+        if entry.get("literal_args") and any(a.value is None for a in args):
+            raise_to("unknown", f"{label}: argument is not literal")
+        if positionals and "with_args" in entry:
+            raise_to(entry["with_args"], f"{label} with an argument")
+        if "max_args" in entry and (len(positionals) > entry["max_args"] or stdin_args):
+            raise_to("unknown", f"{label}: more than {entry['max_args']} arguments")
+        depends_on_args = any(k in entry for k in ("options", "patterns", "with_args", "max_args"))
+        if depends_on_args and (stdin_args or any(a.may_be_option for a in args)):
+            raise_to("unknown", f"{label}: an argument may hide an option")
+
+        confined = None
+        if entry.get("paths"):
+            targets = positionals[-1:] if entry["paths"] == "last" else positionals
+            confined, effect, rule = self._targets(targets, st, effect, rule, stdin_args)
+        return Part(text, effect, rule, confined=confined)
+
+    def _targets(
+        self, targets: list[Arg], st: _State, effect: Effect, rule: str, stdin_args: bool
+    ) -> tuple[bool, Effect, str]:
+        """Apply the path rule to write or delete targets."""
+        where = self._locate(targets, st)
+        self._note_protected(targets, st)
+        if where != "outside" and (stdin_args or not targets):
+            where = "unresolved"
+        if where == "outside":
+            return False, Effect.DESTRUCTIVE, f"{rule}: target outside the workspace"
+        if where == "unresolved":
+            if effect == Effect.WRITE:
+                return False, Effect.UNKNOWN, f"{rule}: target is not literal"
+            return False, effect, rule
+        return True, effect, rule
+
+    # --- commands with their own logic ---------------------------------------------------
+
+    def _cd(self, args: list[Arg], st: _State, text: str) -> Part:
+        _, positionals = _split_options(args)
+        target = positionals[0] if positionals else Arg("~", self.config.home)
+        new: frozenset[str] | None = None
+        if len(positionals) <= 1 and target.value not in (None, "-") and not target.glob:
+            paths = self._resolve(target, st)
+            if paths is not None:
+                new = frozenset(paths)
+        if new is None:
+            st.dirs = None
+        elif st.cd_adds:
+            st.dirs = _union(st.dirs, new)
+        else:
+            st.dirs = new
+        return Part(text, Effect.READ, "cd")
+
+    def _wrapper(
+        self, label: str, spec: dict, args: list[Arg], st: _State, text: str, stdin_args: bool
+    ) -> Part:
+        floor = spec.get("floor")
+        value_options = set(spec.get("value_options") or ())
+        unknown_options = set(spec.get("unknown_options") or ())
+        rest = list(args)
+        if rest and rest[0].value in set(spec.get("read_options") or ()):
+            return Part(text, Effect.READ, f"{label} {rest[0].value}")
+        tainted = None
+        while rest:
+            arg = rest[0]
+            if arg.value is None:
+                break
+            if arg.value == "--":
+                rest.pop(0)
+                break
+            if arg.is_option:
+                key = arg.value.split("=", 1)[0]
+                if key in unknown_options:
+                    return Part(text, Effect.UNKNOWN, f"{label} {key}")
+                rest.pop(0)
+                if key in value_options and "=" not in arg.value and rest:
+                    rest.pop(0)
+                continue
+            if spec.get("assignments") and re.match(r"\w+=", arg.value):
+                name = arg.value.split("=", 1)[0]
+                if self._taints(name):
+                    tainted = name
+                rest.pop(0)
+                continue
+            break
+        for _ in range(spec.get("skip", 0)):
+            if rest:
+                rest.pop(0)
+        if not rest:
+            if "empty" in spec:
+                return Part(text, Effect(spec["empty"]), label)
+            effect = strictest(Effect.UNKNOWN, Effect(floor or "read"))
+            return Part(text, effect, f"{label} without a command")
+        stdin_args = stdin_args or bool(spec.get("stdin_args"))
+        inner = self._argv(rest[0], rest[1:], st, text, stdin_args=stdin_args)
+        effect, rule, confined = inner.effect, f"{label}: {inner.rule}", inner.confined
+        if spec.get("keep_unlisted") and not stdin_args:
+            # An entry point or a script of the project: its code is in the workspace.
+            by_path = inner.rule == "command given by path" and not rest[0].glob
+            if inner.rule.endswith("is not in the tables") and "/" not in (rest[0].value or "/"):
+                effect, rule = Effect.WRITE, f"runner: {label}"
+            elif by_path and self._locate([rest[0]], st) == "inside":
+                effect, rule = Effect.WRITE, f"runner: {label} FILE"
+        if tainted and effect.rank < Effect.UNKNOWN.rank:
+            effect, rule = Effect.UNKNOWN, f"{label} sets {tainted}"
+        if floor and Effect(floor).rank > effect.rank:
+            effect, rule = Effect(floor), f"{label}: {inner.rule}" if floor != "write" else rule
+        return Part(text, effect, rule, confined=confined)
+
+    def _shell(self, name: str, args: list[Arg], st: _State, text: str) -> Part:
+        for i, arg in enumerate(args):
+            if arg.value is None or not arg.is_option:
+                break
+            if re.fullmatch(r"-[a-z]*c[a-z]*", arg.value):
+                script = args[i + 1] if i + 1 < len(args) else None
+                if script is None or script.value is None:
+                    return Part(text, Effect.UNKNOWN, f"{name} -c: command line is not literal")
+                depth = self.depth
+                inner = _Walker(self.config).line(script.value, st.copy(), depth + 1)
+                self.flags.update(*(p.flags for p in inner))
+                effect = strictest(*(p.effect for p in inner))
+                deciding = next((p for p in inner if p.effect == effect), None)
+                rule = f"{name} -c: {deciding.rule}" if deciding else f"{name} -c"
+                confined = None
+                if any(p.confined is False for p in inner):
+                    confined = False
+                elif any(p.confined for p in inner):
+                    confined = True
+                return Part(text, effect, rule, confined=confined)
+        return Part(text, Effect.UNKNOWN, f"{name} runs a script the command line does not show")
+
+    def _interpreter(self, name: str, spec: dict, args: list[Arg], st: _State, text: str) -> Part:
+        skip = set(spec.get("skip_options") or ())
+        rest = list(args)
+        while rest and rest[0].value in skip:
+            rest.pop(0)
+        if not rest:
+            return Part(text, Effect.UNKNOWN, f"{name} reads code from standard input")
+        first = rest[0]
+        if first.value is None:
+            return Part(text, Effect.UNKNOWN, f"{name}: argument is not literal")
+        if first.value == "-":
+            return Part(text, Effect.UNKNOWN, f"{name} reads code from standard input")
+        if first.value in set(spec.get("inline") or ()):
+            return Part(text, Effect.UNKNOWN, f"{name} {first.value}: inline code")
+        if first.value == "-m" and spec.get("modules"):
+            module = rest[1].value if len(rest) > 1 else None
+            if module in spec["modules"]:
+                return Part(text, Effect.WRITE, f"runner: {name} -m {module}")
+            return Part(text, Effect.UNKNOWN, f"{name} -m {module or '...'} is not in the tables")
+        if first.is_option:
+            return Part(text, Effect.UNKNOWN, f"{name} {first.value}")
+        if not first.glob and self._locate([first], st) == "inside":
+            return Part(text, Effect.WRITE, f"runner: {name} FILE")
+        return Part(text, Effect.UNKNOWN, f"{name}: file is not a literal path in the workspace")
+
+    def _sed(self, args: list[Arg], st: _State, text: str, stdin_args: bool) -> Part:
+        if stdin_args or any(a.may_be_option for a in args):
+            return Part(text, Effect.UNKNOWN, "sed: an argument may hide an option")
+        scripts: list[str] = []
+        files: list[Arg] = []
+        in_place = False
+        rest = list(args)
+        while rest:
+            arg = rest.pop(0)
+            value = arg.value
+            if value == "--":
+                files += rest
+                break
+            if not arg.is_option:
+                files.append(arg)
+            elif value in ("-e", "--expression"):
+                if not rest:
+                    return Part(text, Effect.UNKNOWN, "sed -e without a script")
+                scripts.append(rest.pop(0).value)
+            elif value.startswith("--expression="):
+                scripts.append(value.split("=", 1)[1])
+            elif value == "--in-place" or value.startswith("--in-place="):
+                in_place = True
+            elif value.startswith("--"):
+                if value not in ("--quiet", "--silent", "--regexp-extended", "--posix"):
+                    return Part(text, Effect.UNKNOWN, f"sed {value}")
+            else:
+                letters = value[1:]
+                if "i" in letters:
+                    in_place = True
+                    # BSD sed takes the backup suffix as the next word: `sed -i '' ...`.
+                    if letters.endswith("i") and rest and rest[0].value == "":
+                        rest.pop(0)
+                    letters = letters.split("i", 1)[0]
+                if set(letters) - set("nEru"):
+                    return Part(text, Effect.UNKNOWN, f"sed {value}")
+        if not scripts:
+            if not files:
+                return Part(text, Effect.UNKNOWN, "sed without a script")
+            scripts.append(files.pop(0).value)
+        for script in scripts:
+            for command in re.split(r"\s*;\s*|\n", script.strip()):
+                if command and not _SED_SAFE.fullmatch(command):
+                    return Part(
+                        text, Effect.UNKNOWN, f"sed script {command!r} is not in the tables"
+                    )
+        if not in_place:
+            return Part(text, Effect.READ, "sed")
+        confined, effect, rule = self._targets(files, st, Effect.WRITE, "sed -i", False)
+        return Part(text, effect, rule, confined=confined)
+
+    def _find(self, args: list[Arg], st: _State, text: str) -> Part:
+        if any(a.may_be_option for a in args):
+            return Part(text, Effect.UNKNOWN, "find: an argument may hide an option")
+        starts: list[Arg] = []
+        for arg in args:
+            if arg.is_option or arg.value in ("(", "!", ")"):
+                break
+            starts.append(arg)
+        effect, rule, confined = Effect.READ, "find", None
+        i = len(starts)
+        while i < len(args):
+            value = args[i].value
+            i += 1
+            if value in ("-exec", "-execdir", "-ok", "-okdir"):
+                end = i
+                while end < len(args) and args[end].value not in (";", "+"):
+                    end += 1
+                # `{}` stands for the files found: arguments the line does not show.
+                found = any("{}" in (a.value or "") for a in args[i:end])
+                inner_args = [a for a in args[i:end] if a.value != "{}"]
+                i = end + 1
+                if not inner_args:
+                    return Part(text, Effect.UNKNOWN, f"find {value} without a command")
+                inner = self._argv(inner_args[0], inner_args[1:], st, text, stdin_args=found)
+                if inner.effect.rank > effect.rank:
+                    effect, rule, confined = inner.effect, f"find {value}: {inner.rule}", False
+            elif value == "-delete":
+                where = self._locate(starts, st) if starts else "unresolved"
+                self._note_protected(starts, st)
+                rule = "find -delete"
+                if where == "outside":
+                    rule += ": target outside the workspace"
+                effect, confined = Effect.DESTRUCTIVE, where == "inside"
+            elif value in _FIND_WRITES and Effect.UNKNOWN.rank > effect.rank:
+                effect, rule = Effect.UNKNOWN, f"find {value}"
+        return Part(text, effect, rule, confined=confined)
+
+
+def _union(a: frozenset[str] | None, b: frozenset[str] | None) -> frozenset[str] | None:
+    if a is None or b is None:
+        return None
+    merged = a | b
+    return merged if len(merged) <= MAX_DIRS else None
+
+
+def _split_options(args: list[Arg]) -> tuple[list[Arg], list[Arg]]:
+    """Options and other arguments; after `--` everything is an argument."""
+    options: list[Arg] = []
+    positionals: list[Arg] = []
+    for i, arg in enumerate(args):
+        if arg.value == "--":
+            positionals += args[i + 1 :]
+            break
+        (options if arg.is_option else positionals).append(arg)
+    return options, positionals
+
+
+def _option_matches(key: str, value: str) -> bool:
+    if key.startswith("--"):
+        return value == key or value.startswith(key + "=")
+    if len(key) == 2:
+        return not value.startswith("--") and key[1] in value[1:]
+    return value == key

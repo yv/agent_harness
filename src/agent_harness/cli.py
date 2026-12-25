@@ -10,6 +10,7 @@ import sys
 from dotenv import load_dotenv
 
 from agent_harness.bundle import BundleError, load_bundle
+from agent_harness.permissions import PolicyError
 
 
 def _common(parser: argparse.ArgumentParser) -> None:
@@ -46,11 +47,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--kind", default="locate", help="explorer task kind (with --subagent explorer)"
     )
     run.add_argument(
-        "--mode",
-        default="auto",
-        choices=["auto", "accept_edits", "ask"],
-        help="orchestrator approval mode; headless runs cannot answer prompts, so anything "
-        "but 'auto' stops at the first edit or command that needs approval",
+        "--permissions",
+        choices=["strict", "liberal"],
+        help="what the orchestrator's shell may do, since nobody can be asked: 'strict' "
+        "refuses commands the policy cannot classify and destructive ones; 'liberal' runs "
+        "and records them, inside a sandbox only (default: liberal)",
+    )
+    run.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="run shell commands without a sandbox, under 'strict' permissions",
     )
     run.add_argument("--role-model", action="append", metavar="ROLE=MODEL")
     run.add_argument("--json", action="store_true", help="print the full result as JSON")
@@ -128,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
             from agent_harness.eval.runner import eval_command
 
             return asyncio.run(eval_command(bundle, args, _role_models(args.role_model)))
+    except PolicyError as exc:
+        print(f"harness: permission policy: {exc}", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         return 130
     return 0

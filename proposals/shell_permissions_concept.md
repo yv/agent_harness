@@ -1,15 +1,19 @@
 ---
 title: Automatic permission checks for shell commands
 kind: concept
-status: agreed
+status: active
 created: 2026-12-25
 updated: 2026-12-25
 ---
 # Automatic permission checks for shell commands
 
-Status: agreed on 2026-12-25, nothing built. The five questions of the first version are decided (section
-"Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
+Status: agreed on 2026-12-25. Phases 1 and 2 (classifier, policy and middleware) are built and wait for
+review: sessions now ask by class of command, and `harness run` needs `--no-sandbox` until phase 5.
+Credentials (phase 3), the request text in the client (phase 4) and the sandbox (phase 5) are not built. The five questions of the first version
+are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
+Also added: the first `read` table, taken from the shell commands of a recorded session, and the rule for
+reads that do not name their files (Q7).
 
 ## Problem
 
@@ -94,6 +98,89 @@ destructive".
 substitution until it is covered) — is `unknown`. The walker lists the node kinds it understands; an
 unlisted kind is `unknown`, so a grammar update cannot widen what is allowed.
 
+## First `read` table, from a trace
+
+Source: session `962d851e` (2026-12-25, `a web application`, orchestrator in mode `ask`, task: an overview
+of the project and what could be improved). It has 36 `execute` calls with 263 simple
+commands. The `bash` grammar parsed all 36 without an `ERROR` node. Every call was a question to the user, and every one was approved.
+
+With the table below, 22 of the 36 calls are `read` as a whole and need no question in any mode; 228 of the
+263 simple commands are in the table. What the other 14 calls contain is listed under "Not in the table".
+
+### Commands
+
+"Trace" is the number of occurrences and, in brackets, of calls. Commands without a number did not occur and
+are included because they are as common in exploring. An entry is `read` unless one of the listed
+exceptions applies; each exception needs a line in the corpus of phase 1. An option that writes a file
+(`sort -o`) makes the command `unknown`, not `write`: the classifier does not resolve the option's target.
+
+| Command | Trace | `read` with | Exceptions |
+|---|---|---|---|
+| `echo`, `printf` | 82 (27) | any arguments; mostly separators (`echo "=== lint ==="`) | a credential variable in the arguments sets `secret` |
+| `cd` | 33 (33) | a literal directory; it changes the directory that later paths of the same command line are resolved against | a directory that is not literal: later path arguments count as not literal |
+| `grep`, `rg` | 31 (12) | `-r -n -l -c -o -v -i -E -F -w -A -B -C`, `--include`, `--exclude`, `--exclude-dir` | `rg --pre` runs a program: `unknown` |
+| `head`, `tail` | 32 (23) | `-N`, `-n N`, `-c N` | — |
+| `cat` | 14 (11) | any files | — |
+| `find` | 8 (7) | tests and `-print`, `-prune`, `-maxdepth`, `-not`, `-o` | `-delete` `destructive`; `-exec`, `-execdir`, `-ok` the class of the command behind it; `-fprint`, `-fls` `unknown` |
+| `ls` | 8 (4) | any options | — |
+| `sort` | 6 (5) | `-r -n -u -k -t` | `-o FILE` `unknown` |
+| `git log`, `git status`, `git diff` | 6 (4) | `--oneline`, `--short`, `--stat`, `-N`, paths | `--output=FILE` `unknown`; the global options `-c` and `--exec-path` `unknown` |
+| `git show`, `git blame`, `git ls-files`, `git rev-parse`, `git grep`, `git branch` without a name, `git remote -v`, `git stash list` | — | | as above; `git grep -O` `unknown` |
+| `wc` | 3 (3) | `-l -w -c` | — |
+| `sed` | 2 (2) | `-n` with `p`; a substitution printed to standard output | `-i` `write`; a script with the commands `w` or `e` `unknown` |
+| `which`, `command -v`, `type` | 1 (1) | | — |
+| `du`, `df` | 1 (1) | | — |
+| `tr`, `cut`, `uniq`, `nl`, `column` | 1 (1) | | `uniq IN OUT` `unknown` |
+| `pwd`, `basename`, `dirname`, `realpath`, `stat`, `file`, `tree`, `date` | — | | `tree -o FILE` `unknown`; `date -s` `unknown` |
+| `diff`, `cmp`, `comm` | — | | — |
+| `test`, `[`, `true`, `false` | — | | — |
+| `awk` | — | a literal program | a program containing `system`, `getline`, `|` or `>`: `unknown` |
+| `jq` | — | a literal filter | — |
+
+Not `read`, although they only print: `env`, `printenv`, `set` and `export -p` carry the flag `secret`
+(section "Credential exposure"). `tee` is `write`. `less` and `more` wait for a terminal and stay `unknown`.
+
+### Combinations
+
+All of these occurred, and the class of each follows from the rule "Combining"; the walker has to
+understand these node kinds for the 22 calls to come out `read`.
+
+| Form | Calls | Example from the trace | Class |
+|---|---|---|---|
+| `cd DIR && ...` | 33 | `cd /home/me/app && find src -type f \| sort` | that of the rest; paths resolved against `DIR` |
+| lists with `&&`, `;`, `\|\|` | 33 | `grep -rn "onKeyDown" src \|\| echo "NONE"` | strictest part |
+| pipeline into `head`, `tail`, `sort`, `wc`, `grep` | 26 | `grep -rn "@ui" src --include=*.tsx \| head` (`grep \| head` 11 times, `find \| sort` 5, `grep \| grep` 3) | strictest part |
+| `2>/dev/null`, `2>&1` | 20 | `ls -la data output exports 2>/dev/null` | unchanged |
+| `for` over literal words | 4 | `for f in src/app/a/page.tsx src/app/b/\[slug\]/page.tsx; do echo "=== $f ==="; cat "$f"; done` | that of the body, once for each word put in the variable's place |
+| assignment from a substitution | 2 | `n=$(grep -rl "$d" src scripts 2>/dev/null \| wc -l \| tr -d ' ')` | that of the substitution |
+| glob in a read argument | 1 | `wc -l src/lib/**/*.ts scripts/* \| sort -rn \| head -50` | `read`, unless it matches a credential source (Q7) |
+
+Two additions to "Parsing and classification" come out of this:
+
+- **`cd`.** 33 of 36 calls start with `cd` to the workspace, one goes to a subdirectory (`cd .../tools`).
+  The walker keeps a current directory while it goes through a list and resolves paths against it. Without
+  this, every relative path after a `cd` is resolved against the wrong directory.
+- **`for` over literal words.** The loop variable takes each word in turn and the body is classified once
+  per word. `cat "$f"` then has a literal path, and the credential rule sees it. A loop over anything else
+  (`$(...)`, a glob, `"$@"`) leaves the variable not literal.
+
+### Not in the table
+
+Seen in the trace and deliberately left out. They stay what the rules make them.
+
+| What | Calls | Class | Remark |
+|---|---|---|---|
+| `node -e '...'` | 9 | `unknown` | Inline code. Five queried the database, two tested a JavaScript function, one inserted a session row and one deleted it again; the command line shows none of this |
+| `npm run lint`, `npm run build`, `npx tsc --noEmit`, `npx eslint` | 4 | `write` | Candidates for the runner table; `npx` with a package that is not installed downloads it, so the entry names the tools |
+| `export PATH="$HOME/...:$PATH"` | 12 | `unknown` for what follows | An assignment to `PATH` changes what every later name means. The model needed it because `node` was not on the shell's `PATH` (calls 6 and 7 went into finding it). To be solved in the shell's environment, not in the table |
+| `(npx next dev -p 3999 > /tmp/dev.log 2>&1 &)`, `sleep 25` | 1 | `unknown` | A server in the background |
+| `curl -s http://localhost:3999/...` | 2 | `unknown` | Network, and `-o /tmp/out.json` writes outside the workspace |
+| `pkill -f "next dev -p 3999"` | 1 | `unknown` | Stops processes by pattern |
+| `> /tmp/cookie.txt`, `> /tmp/dev.log` | 2 | `destructive` | A write outside the workspace under the rule "Paths". A temporary directory per run, as the sandbox has it, would make this `write`; not decided here |
+
+One call in the trace confirms the mask rule: `sed 's/=.*/=<redacted>/' .env` is the form the refusal text
+recommends, and the model chose it on its own.
+
 ## Credential exposure
 
 The `secret` flag is set when a command reads a credential source and the content is not masked before it
@@ -111,6 +198,13 @@ reaches standard output, a file outside the workspace, or the network.
   refusal text names `cut -d= -f1` and the `sed` form.
 - **Sinks that do not expose.** `test -f .env`, `ls -l .env`, `[ -s .env ]`, `source .env` and `. .env`
   (the values enter the shell, not the output; what runs next is classified on its own).
+
+**Reads that do not name their files** (Q7). The caller gives `classify()` the list of credential sources
+that exist in the workspace, found once per session. A recursive read of a directory that contains one
+(`grep -rn KEY .`), or a glob that matches one (`cat .e*`), sets `secret` unless the command excludes the
+file (`--exclude`) or masks its output (`-l`, `-c`). The refusal names the file and the `--exclude` to add.
+A `for` variable over literal words is resolved by the walker. Any other path that is not literal
+(`cat "$f"`) stays `read`; see "Limits".
 
 Two things outside the shell belong to the same rule, otherwise the model reads the file another way:
 
@@ -256,11 +350,13 @@ from the description above and reports `sandboxed = True`, which is what `libera
 
 ## Where it runs
 
-The stock approval middleware decides per tool name: its per-tool config has `allowed_decisions` and a
-description, no condition on the call (checked in langchain 1.7.1). So the check is a middleware of ours on
-`wrap_tool_call`, placed on every agent that has `execute`: it classifies, then passes the call on, raises
-the interrupt that the ACP layer already turns into a permission request, or returns the refusal. `execute`
-then leaves the static `interrupt_on` table; `edit_file` and `write_file` stay there.
+A middleware of ours on `wrap_tool_call`, placed on every agent that has `execute`: it classifies, then
+passes the call on or returns the refusal, and writes the `permission` event. The question to the user is
+left to the stock approval middleware, whose per-tool config takes a condition on the call (`when`) and a
+description (langchain 1.7.1; the first version of this text said it had none). It asks once per model
+turn for all calls that need it, in the form the ACP layer already turns into permission requests. An
+interrupt of our own per tool call would give several pending interrupts for one turn with parallel calls,
+which the ACP layer answers with a single list.
 
 The classifier is a pure function `classify(command, cwd, config) -> Classification` with no dependency on
 the agent runtime, so it can be tested from a table and run over recorded traces.
@@ -273,11 +369,15 @@ the agent runtime, so it can be tested from a table and run over recorded traces
 - Tables are never complete. The cost of a gap is an `unknown`, that is an extra question or a refusal, not
   a silent allow. The cost of a wrong `read` entry is a silent allow, so entries are added with a test.
 - Aliases, shell functions and a changed `PATH` in the user's environment are not seen.
+- Paths are compared as text. A symbolic link inside the workspace that points outside is not seen; `ln`
+  to a place outside is `destructive` for that reason, and the sandbox is what stops the rest.
 - The credential rule sees file names and variable names, not content. A token in `config.yaml` is not found.
+- A read through a path the classifier cannot resolve (`cat "$f"` with `f` from a substitution) is `read`
+  even if the file is a credential source. Only the sandbox stops it.
 
 ## Decisions
 
-Questions of the first version, decided by the user on 2026-12-25.
+Questions of the first version, decided by the user on 2026-12-25; Q6 and Q7 came up later the same day.
 
 ### Q1: Commands that run project code [done]
 
@@ -309,6 +409,28 @@ sandbox can be set up (no `bwrap`, no user namespaces), the run stops with a mes
 continues without one, switches to `strict`, and is written into the run's stamp. `liberal` without a
 sandbox is not offered.
 
+### Q7: Reads that do not name their files [done]
+
+Decided 2026-12-25: as proposed below (section "Credential exposure", phase 3).
+
+The credential rule looks at file names on the command line. Three forms in the table above read files
+that are not named there: a recursive search (`grep -rn KEY .` prints the matching lines of `.env`), a glob
+(`cat .e*`), and a variable (`cat "$f"`). In the trace none of them reached a credential source: all eleven
+recursive searches named `src`, `scripts` or a directory below them.
+
+Proposed:
+
+- `for` over literal words is resolved by the walker (above), so nothing is open there;
+- the caller gives `classify()` the list of credential sources that exist in the workspace, found once per
+  session. A recursive read of a directory that contains one, or a glob that matches one, sets `secret`
+  unless the command excludes it (`--exclude`) or masks its output (`-l`, `-c`). `classify()` stays a pure
+  function, and the refusal can name the file and the `--exclude` to add;
+- any other path that is not literal stays `read`, and "Limits" says so. In a sandbox the file cannot be
+  read anyway.
+
+The alternative is to leave all three to the sandbox and to "Limits". That is less to build, and
+`grep -rn TOKEN .` in an interactive session without a sandbox then prints the key.
+
 ### Questions from a subagent over ACP child sessions [parked]
 
 `SPEC.md` A1 routes a subagent's permission request on its child session, for clients that advertise
@@ -318,33 +440,109 @@ look at again when child sessions exist (WP7) and the trace shows refusals that 
 
 ## Phases
 
-### Phase 1: classifier [todo]
+### Phase 1: classifier [review]
 
-- [ ] `classify()` over the ast-grep bash tree: simple commands, pipelines, lists, subshells, substitutions,
+- [x] `classify()` over the ast-grep bash tree: simple commands, pipelines, lists, subshells, substitutions,
   redirects, wrappers, recursive `-c` strings
-- [ ] command tables for coreutils, text tools, `git`, `find`, `xargs`, and the runner table
-- [ ] path resolution against the workspace; non-literal targets
-- [ ] a corpus of commands with expected class and deciding part, one line each, including the hostile
+- [x] command tables for coreutils, text tools, `git`, `find`, `xargs`, and the runner table; the `read`
+  entries and their exceptions as in "First `read` table"
+- [x] path resolution against the workspace; non-literal targets
+- [x] current directory across a list (`cd DIR && ...`); `for` over literal words
+- [x] a corpus of commands with expected class and deciding part, one line each, including the hostile
   cases (quoting tricks, `$(...)` in a command name, `;` inside strings, here-documents)
+- [x] the 36 commands of session `962d851e` in the corpus, with the classes given in "First `read` table":
+  22 `read`, and calls 25, 26 and 31 as the cases with a server, `curl` and `pkill`
 
-### Phase 2: policy and middleware [todo]
+As built (2026-12-25): `src/agent_harness/permissions/` with `classifier.py` and the tables in
+`commands.yaml`; `tests/test_permissions_classifier.py` with `tests/fixtures/shell_corpus.tsv` (about 300
+commands) and `tests/fixtures/shell_trace_962d851e.jsonl`. The session comes out as 22 `read`, 1 `write`,
+11 `unknown`, 2 `destructive`. A test fails if a `read` entry has no corpus line. Not connected to any
+agent. Where it differs from the text above, or decides what the text left open:
 
-- [ ] policy files as package data, loaded and validated at start; policy hash in the trace `meta.json`
-- [ ] orchestrator lookup (mode, class); subagent profiles `none`, `read`, `scratch`
-- [ ] headless setting `--permissions strict|liberal` for `harness run` and eval, recorded in the run's stamp;
+- **Unfinished input.** The grammar gives an `ERROR` node for an unterminated quote, but none for
+  `echo $(ls` or `(ls`. The classifier checks the closing of each construct itself.
+- **Backticks in a here-document** are not parsed by the grammar, and the shell runs them. The classifier
+  parses them itself unless the delimiter is quoted.
+- **`cd`.** A `cd` can fail, and inside a pipeline it runs in a subshell, which the grammar does not show
+  reliably. So the classifier keeps a set of possible directories: exact after `cd DIR &&`, both the old
+  and the new one after `cd DIR;`, and a target counts as inside only if it is inside from each.
+  `cd sub; rm -rf ../build` is therefore reported as not confined, `cd sub && rm -rf ../build` as confined.
+- **Each part says whether its targets stay inside** (`Part.confined`), which the `scratch` profile of
+  phase 2 needs.
+- **Stricter than the examples:** `rm` is `destructive` without `-r` too. `git checkout` is `destructive`
+  except with `-b`, because `git checkout NAME` restores a file as readily as it changes branch;
+  `git switch` is `write`. `git commit --amend`, `git rebase`, `git restore` are `destructive`. `git push`
+  without force is `unknown`, like `fetch` and `pull`.
+- **`sudo`** is `destructive` whatever it wraps, which is the "at least ask" of the text in every mode.
+- **`uv run`** is a wrapper, not a runner: `uv run pytest` is `write`, `uv run python -c '...'` stays
+  `unknown`, `uv run rm -rf build` `destructive`. A wrapped name that is not in the tables is taken as an
+  entry point of the project and is `write`.
+- **Variables that change what names mean** (`PATH`, `CDPATH`, `IFS`, `LD_*`, `GIT_*`, `PAGER` and others,
+  listed in the tables): setting one makes everything after it `unknown`. The same holds after a function
+  definition, `alias`, `eval`, `source`, `trap`. The body of a function and a literal `eval` string are
+  classified as well, so `f() { rm -rf build; }; f` is `destructive`.
+- **An argument that may hide an option** (`find $ARGS`, `sort *`) makes a command with exceptions
+  `unknown`.
+- **A command given by path** is looked up only in the standard directories (`/bin/ls`); `./grep` is
+  `unknown`.
+- **Not yet:** the flag `secret` (phase 3). Until then `env`, `printenv`, `set` without arguments and
+  `export -p` are `unknown`, so that nothing that prints the environment is `read` in the meantime.
+
+### Phase 2: policy and middleware [review]
+
+- [x] policy files as package data, loaded and validated at start; policy hash in the trace `meta.json`
+- [x] orchestrator lookup (mode, class); subagent profiles `none`, `read`, `scratch`
+- [x] headless setting `--permissions strict|liberal` for `harness run`, recorded in the run's stamp;
   `unclassified` marker on the `permission` event; default `liberal`, stop without a sandbox, `--no-sandbox`
   gives `strict`
-- [ ] the user file, for interactive sessions only
-- [ ] policy files as protected paths, for the shell and the file tools
-- [ ] middleware on `execute`: allow, interrupt, or refusal as a tool result
-- [ ] request text with the deciding part; refusal text with the accepted alternative
-- [ ] `permission` trace event
-- [ ] tests with the scripted model: a refused command comes back to the model and the next step differs; a
+- [ ] [parked] the same setting for eval: the only suite (`loc`) runs the explorer, which has no shell.
+  `run.json` and each task's `meta.json` carry the policy hash; the setting comes with the first suite that
+  runs the orchestrator
+- [x] the user file, for interactive sessions only
+- [x] policy files as protected paths, for the shell and the file tools
+- [x] middleware on `execute`: allow, interrupt, or refusal as a tool result
+- [x] request text with the deciding part; refusal text with the accepted alternative
+- [x] `permission` trace event
+- [x] mode descriptions in the client say what each mode now asks for (moved here from phase 4, since the
+  old ones had become wrong)
+- [x] tests with the scripted model: a refused command comes back to the model and the next step differs; a
   subagent never raises an interrupt
+
+As built (2026-12-25): `permissions/policy.yaml` and `policy.py` (decisions, `Gate`, loading),
+`runtime/permissions.py` (middleware and the `interrupt_on` table), wired into `build_orchestrator`,
+`run_subagent`, the ACP server and `harness run`. Tests: `tests/test_permissions_policy.py`,
+`tests/test_permissions_runtime.py` (ACP session, headless run and subagent with the scripted model and a
+real shell in a temporary workspace).
+
+- **`harness run` stops without `--no-sandbox`.** This is Q6 applied before the sandbox exists: `liberal`
+  is the default and needs a sandbox, there is none until phase 5, so every orchestrator run on the command
+  line needs `--no-sandbox` and is `strict`. `--mode` is gone from `harness run`. A run with `--subagent`
+  has no shell and is not affected.
+- **File edits in a headless run** are allowed, as under the old `auto`; the policy has no row for them.
+- **Events.** `permission` is one event per shell command (and per file write to a policy file): tool,
+  command, effect, flags, parts with rule, the deciding part, decision (`allow`, `refuse`, `reject`),
+  `decided_by` (`policy` or `user`), `marker`. The dialogue with the client keeps its old content under a
+  new name, `permission_request`. `harness trace show` counts the decisions and lists those that are not a
+  plain allow.
+- **Flag `protected`.** The classifier marks a part that writes or deletes a policy file (also a parent
+  directory, a matching glob, or inside `bash -c`); the policy has a row for it: `ask` in every interactive
+  mode, `refuse` headless and for subagents. Not caught: a target that is not literal, and git commands
+  that rewrite files (`git stash pop`, `git switch`).
+- **Subagents.** A subagent with profile `none` gets no `execute` tool even if its code offers one. No
+  subagent has a shell today, so `read` and `scratch` are exercised by tests only. `scratch` falls back to
+  `read` unless the caller says the workspace is a scratch copy, which nothing does until X3.
+- **The user file** may also replace a packaged table entry, not only add one. A file that does not
+  validate stops `harness acp` at start with the entry named.
+- **Left for phase 4:** the client shows the request under the title the ACP layer builds (the command);
+  the text with the deciding part is in the request's description and in the trace, not on screen. The ACP
+  layer still offers "always allow this exact command" for every class, `destructive` included, and its
+  "always allow `write_file`" also covers a later write to a policy file.
 
 ### Phase 3: credentials [todo]
 
 - [ ] source list, masks, sinks; the `secret` flag in the classifier
+- [ ] credential sources of the workspace found once per session and passed to `classify()`; recursive
+  reads and globs that cover one set `secret` unless excluded or masked
 - [ ] the same rule for `read_file`, `grep`, `read_span`
 - [ ] provider keys are not passed to the shell environment
 
@@ -352,7 +550,6 @@ look at again when child sessions exist (WP7) and the trace shows refusals that 
 
 - [ ] permission request shows parts and classes; "always allow" keyed by command and subcommand, stored per
   session
-- [ ] mode descriptions in the client say what each mode now asks for
 
 ### Phase 5: local sandbox [todo]
 

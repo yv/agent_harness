@@ -10,6 +10,7 @@ from langgraph.config import get_config
 
 from agent_harness.bundle import Bundle
 from agent_harness.models import ModelSet
+from agent_harness.permissions import Policy, default_policy
 from agent_harness.trace import TraceRecorder, state_dir
 
 
@@ -28,6 +29,13 @@ class HarnessContext:
     cwd: Path
     recorder: TraceRecorder | None = None
     handoff_dir: Path = field(default_factory=lambda: state_dir() / "handoffs")
+    # The permission policy. Interactive sessions may carry the user's additions; headless
+    # runs and eval use the packaged one, so that results stay comparable.
+    policy: Policy = field(default_factory=default_policy)
+    # For a run without a user: `strict` or `liberal`. None in an interactive session.
+    permissions: str | None = None
+    # True if shell commands run inside a sandbox (the condition for `liberal`).
+    sandboxed: bool = False
 
     def emit(
         self,
