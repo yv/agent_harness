@@ -14,6 +14,7 @@ from __future__ import annotations
 import fnmatch
 import posixpath
 import re
+import shlex
 from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum
 from functools import cache
@@ -54,6 +55,7 @@ MAX_LOOP_WORDS = 32
 MAX_LOOP_ROUNDS = 256
 MAX_DIRS = 8
 MAX_DEPTH = 8
+MAX_KEY = 80
 
 
 class Effect(StrEnum):
@@ -90,6 +92,9 @@ class Part:
     # Command name and subcommand (`git commit`), by which the user can allow it for a
     # session. None where that would not say what is allowed.
     key: str | None = None
+    # The key does not say what the command does (`kubectl` for `kubectl -n x delete`). It still
+    # tells which program runs, but an answer about this command is not remembered.
+    once: bool = False
     # The effect on its own, if the part is `unknown` only because of what ran before it
     # (`export PATH=...`).
     untainted: Effect | None = None
@@ -124,6 +129,89 @@ class Classification:
 
 
 @dataclass(frozen=True)
+class ToolNames:
+    """How to name the commands of one tool for "always allow" (`always_allow.tools`)."""
+
+    names: tuple[re.Pattern[str], ...]
+    never: tuple[re.Pattern[str], ...]
+    never_options: frozenset[str]
+    value_options: frozenset[str]
+    flags: frozenset[str]
+    target_options: frozenset[str]
+    variables: re.Pattern[str]
+
+    @classmethod
+    def from_dict(cls, tool: str, data: dict[str, Any]) -> ToolNames:
+        extra = set(data) - set(cls.__dataclass_fields__)
+        if extra:
+            raise ValueError(f"always_allow: {tool}: unknown keys {sorted(extra)}")
+        return cls(
+            names=tuple(re.compile(p) for p in data["names"]),
+            never=tuple(re.compile(p) for p in data.get("never") or ()),
+            never_options=frozenset(data.get("never_options") or ()),
+            value_options=frozenset(data.get("value_options") or ()),
+            flags=frozenset(data.get("flags") or ()),
+            target_options=frozenset(data.get("target_options") or ()),
+            variables=re.compile(data["variables"]),
+        )
+
+    def name(self, tool: str, args: list[Arg]) -> str | None:
+        """The subcommand, with the options that choose the target or the login in front. None
+        if one of them cannot be told, or if the command is one that is asked for every time."""
+        words: list[str] = []
+        targets: list[str] = []
+        named = False
+        rest = list(args)
+        while rest:
+            arg = rest.pop(0)
+            if arg.may_expand_to_option:
+                return None
+            if arg.value == "--":
+                break
+            if not arg.is_option:
+                if not named:
+                    if arg.value is None or arg.glob:
+                        return None
+                    words.append(arg.value)
+                    named = any(p.fullmatch(" ".join(words)) for p in self.names)
+                continue
+            if arg.value is None:
+                return None
+            option, joined, value = arg.value.partition("=")
+            if not option.startswith("--") and len(option) > 2:
+                # `-nshop`, `-Rowner/name`; several letters may hide one that matters.
+                if option[:2] in self.value_options | self.target_options:
+                    option, joined, value = option[:2], "=", arg.value[2:].removeprefix("=")
+                elif {f"-{c}" for c in option[1:]} & (self.target_options | self.never_options):
+                    return None
+            if option in self.never_options:
+                return None
+            if option in self.target_options:
+                if not joined:
+                    value = (rest.pop(0).value if rest else None) or ""
+                if not value:
+                    return None
+                targets += [option, value]
+            elif option.startswith("--") and self._abbreviates(option):
+                return None
+            elif option in self.value_options:
+                if not joined and rest:
+                    rest.pop(0)
+            elif not named and option not in self.flags:
+                return None  # the next word may be its value, or the subcommand
+        name = " ".join(words)
+        if not named or any(p.fullmatch(name) for p in self.never):
+            return None
+        return shlex.join([tool, *targets, *words])
+
+    def _abbreviates(self, option: str) -> bool:
+        """`aws` takes `--prof` for `--profile`."""
+        known = self.value_options | self.flags
+        watched = self.target_options | self.never_options
+        return option not in known and any(o.startswith(option) for o in watched)
+
+
+@dataclass(frozen=True)
 class Tables:
     commands: dict[str, dict]
     wrappers: dict[str, dict]
@@ -137,6 +225,9 @@ class Tables:
     credentials: CredentialRules = field(default_factory=CredentialRules)
     # What a command prints, by level (`Shape`), and the filters that keep it.
     shapes: dict[str, tuple[re.Pattern[str], ...]] = field(default_factory=dict)
+    # For "always allow": tools with subcommands, and programs whose words are none.
+    tools: dict[str, ToolNames] = field(default_factory=dict)
+    no_subcommands: frozenset[str] = frozenset()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Tables:
@@ -166,6 +257,11 @@ class Tables:
                 name: tuple(re.compile(p) for p in patterns)
                 for name, patterns in (data.get("shapes") or {}).items()
             },
+            tools={
+                name: ToolNames.from_dict(name, entry)
+                for name, entry in ((data.get("always_allow") or {}).get("tools") or {}).items()
+            },
+            no_subcommands=frozenset((data.get("always_allow") or {}).get("no_subcommands") or ()),
         )
 
 
@@ -560,6 +656,8 @@ class _Walker:
         self.exposures: list[Exposure] = []
         self.stage = _Stage(Effect.READ)
         self.key: str | None = None
+        self.once = False
+        self.source = ""
         self.fed: tuple[str, ...] = ()
         # Code on the standard input of commands, and of the one that is being classified.
         self.heredocs: dict[int, tuple[bool, str]] = {}
@@ -577,6 +675,7 @@ class _Walker:
         if problem:
             return [Part(command, Effect.UNKNOWN, f"parse error: {problem}")]
         self.depth = depth
+        self.source = self.source or command
         self.loop_rounds = 0
         if self.config.look is not None:
             self.heredocs = _heredocs(command, root)
@@ -594,6 +693,7 @@ class _Walker:
     def _inner(self, script: str, st: _State) -> list[Part]:
         """The parts of a command line inside this one (`bash -c`, `eval`, a backtick)."""
         walker = _Walker(self.config)
+        walker.source = self.source
         parts = walker.line(script, st.copy(), self.depth + 1)
         self.masked |= walker.masked
         return parts
@@ -1308,7 +1408,7 @@ class _Walker:
         self.flags.clear()
         self.exposures = []
         self.stage = _Stage(Effect.UNKNOWN)
-        self.key = None
+        self.key, self.once = None, False
         self.fed = st.names
         self.stdin = self.heredocs.get(node.range().start.index)
         part = self._argv(name_arg, args, st, text, stdin_args=False)
@@ -1316,7 +1416,7 @@ class _Walker:
         stage = replace(self.stage, effect=part.effect)
         self._absorb(parts, start, replace(stage, mask=None, swallows=stage.silent))
         flags = self._take_flags()
-        part = replace(part, flags=part.flags | flags, key=self.key)
+        part = replace(part, flags=part.flags | flags, key=self.key, once=self.once)
         if self.exposures:
             if part.effect != Effect.READ:
                 self.exposures = [replace(e, sent=True) for e in self.exposures]
@@ -1362,7 +1462,26 @@ class _Walker:
             silent=name in rules.silent,
             names=names,
         )
-        self.key = _command_key(self.tables, name, args)
+        self._set_key(name, args, st, stdin_args)
+
+    def _set_key(self, name: str, args: list[Arg], st: _State, stdin_args: bool) -> None:
+        """The name of a command, and whether an answer about it can be remembered by that."""
+        self.key, self.once = _command_key(self.tables, name, args), False
+        if self.key is None:
+            return
+        tool = self.tables.tools.get(name)
+        if tool is not None:
+            # `AWS_PROFILE=prod aws ...`, an `export` before it, or a file that was sourced.
+            moved = tool.variables.search(self.source) or (
+                st.taint is not None and st.taint != "PATH was set"
+            )
+            remembered = None if stdin_args or moved else tool.name(name, args)
+        else:
+            remembered = _remembered_key(self.tables, name, args, self.key, stdin_args)
+        if remembered is None or len(remembered) > MAX_KEY or "\n" in remembered:
+            self.once = True
+        else:
+            self.key = remembered
 
     def _argv(
         self, name_arg: Arg, args: list[Arg], st: _State, text: str, stdin_args: bool
@@ -1379,7 +1498,12 @@ class _Walker:
         if "/" in name:
             directory, base = posixpath.split(name)
             if directory not in tables.standard_dirs:
-                self.key = name
+                self.key, self.once = name, False
+                if self._locate([name_arg], st) != "inside":
+                    # Not a script of the project: the same rule as for a program by name.
+                    words = _leading_words(args)
+                    self.once = words is None or stdin_args
+                    self.key = " ".join([name, *(words or ())])
                 return Part(text, Effect.UNKNOWN, "command given by path")
             name = base
         if name == "git" and _sets_git_config(args):
@@ -1432,7 +1556,7 @@ class _Walker:
         if name == "curl" and not stdin_args:
             effect = self._local_curl(args, st)
             if effect is not None:
-                self.key = LOCAL_CURL
+                self.key, self.once = LOCAL_CURL, False
                 return Part(text, effect, LOCAL_CURL)
         if name == "ps":
             if not stdin_args and _ps_is_read(args):
@@ -1649,7 +1773,7 @@ class _Walker:
             if rest:
                 rest.pop(0)
         if not rest:
-            self.key = label
+            self.key, self.once = label, False
             if label == "env":
                 self.exposures.append(environment_exposure())
             if "empty" in spec:
@@ -2143,4 +2267,40 @@ def _command_key(tables: Tables, name: str, args: list[Arg]) -> str | None:
             return None
         words.append(rest[0].value)
     key = " ".join(words)
-    return key if len(key) <= 80 and "\n" not in key else None
+    return key if len(key) <= MAX_KEY and "\n" not in key else None
+
+
+def _leading_words(args: list[Arg]) -> list[str] | None:
+    """The words before the first option. None if more words follow, since one of them may be the
+    subcommand, or if a word is not literal."""
+    words: list[str] = []
+    options = False
+    for arg in args:
+        if arg.value is None:
+            return None
+        if arg.is_option:
+            options = True
+        elif options:
+            return None
+        else:
+            words.append(arg.value)
+    return words
+
+
+def _remembered_key(
+    tables: Tables, name: str, args: list[Arg], key: str, stdin_args: bool
+) -> str | None:
+    """The key by which "always allow" may remember a command; None if there is none."""
+    entry = tables.commands.get(name)
+    if entry is not None:
+        known = {*(entry.get("subcommands") or ()), *(entry.get("skip_options") or ())}
+        first = next((a for a in args if a.value not in known or not a.is_option), None)
+        # `git -C DIR push`: the key would be `git DIR`.
+        hidden = "subcommands" in entry and (stdin_args if first is None else first.is_option)
+        return None if hidden else key
+    if name in tables.interpreters or name in tables.no_subcommands:
+        return key
+    if name in tables.shell_state_commands or name in ("sed", "find", "ps"):
+        return key
+    words = _leading_words(args)
+    return None if words is None or stdin_args else " ".join([name, *words])

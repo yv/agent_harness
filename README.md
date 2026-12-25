@@ -112,7 +112,10 @@ when the tables cannot tell), and the mode decides what is asked:
 
 A request says which part of the command it is about. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and
-credentials. Commands that mask the values (`cut -d= -f1 .env`) are ordinary reads. `read` commands
+credentials. For `kubectl`, `aws`, `gh` and `hf` the name includes the context, profile or repository if the
+command gives one (`kubectl --context dev get`), and what deletes or can do anything (`kubectl exec`, `gh api`) is asked for every
+time. For a program that the tables do not know the name is every word up to the first option; if a word follows an option, the command can
+only be allowed once. Commands that mask the values (`cut -d= -f1 .env`) are ordinary reads. `read` commands
 run in a sandbox where the machine has one, so that a wrong table entry cannot write. The API keys of
 the harness itself are not in the shell's environment.
 

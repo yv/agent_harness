@@ -189,7 +189,7 @@ def sets_variables(result: Classification) -> bool:
 
 def keys_of(parts: Iterable[Part]) -> tuple[str, ...]:
     """The names by which access is remembered; empty if a part has none."""
-    keys = [p.key or "" for p in parts]
+    keys = ["" if p.once else p.key or "" for p in parts]
     return tuple(dict.fromkeys(keys)) if all(keys) else ()
 
 

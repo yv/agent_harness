@@ -246,7 +246,7 @@ class Verdict:
             return self
 
         def settled(part: Part) -> bool:
-            if part.flags or part.effect == Effect.DESTRUCTIVE or not part.key:
+            if part.flags or part.effect == Effect.DESTRUCTIVE or part.once or not part.key:
                 return False
             return allowed((part.key, part.untainted or part.effect))
 
@@ -277,12 +277,13 @@ class Verdict:
     def keys(self) -> tuple[tuple[str, Effect], ...]:
         """What the user would allow with "always": command names with the class each was asked
         for. Empty if the command must be asked for every time: when it is destructive, shows
-        a credential or changes the policy, and when a part has no name to remember it by."""
+        a credential or changes the policy, and when a part has no name that says what it
+        does."""
         # A question about access is not one about the class; see `access_keys`.
         if self.outside:
             return ()  # the answer is about this line, and not about the next one with `ps`
         asked = [p for p in self.asked if p not in self.code]
-        if any(p.flags or p.effect == Effect.DESTRUCTIVE or not p.key for p in asked):
+        if any(p.flags or p.effect == Effect.DESTRUCTIVE or p.once or not p.key for p in asked):
             return ()
         return tuple(dict.fromkeys((p.key, p.untainted or p.effect) for p in asked if p.key))
 
