@@ -220,7 +220,15 @@ def test_logins_are_hidden_from_code_with_and_without_the_network(
     workspace, monkeypatch, elsewhere, network
 ):
     home = elsewhere / "home"
-    logins = (".config/gh/hosts.yml", ".kube/config", ".ssh/id_ecdsa", ".git-credentials")
+    logins = (
+        ".config/gh/hosts.yml",
+        ".kube/config",
+        ".ssh/id_ecdsa",
+        ".git-credentials",
+        ".pgpass",
+        ".cargo/credentials.toml",
+        ".cache/huggingface/token",
+    )
     for name in logins:
         (home / name).parent.mkdir(parents=True, exist_ok=True)
         (home / name).write_text("hunter2")

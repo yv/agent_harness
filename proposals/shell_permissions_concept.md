@@ -605,7 +605,9 @@ network was on, so their content could go to the model provider.
 - **Follows from the list:** the file tools ask as well, headless runs refuse, and the sandbox hides the files with the
   network off too, whatever program reads them.
 - **Not caught:** a login made after the session started is asked for when named, but not hidden from code. Tools that are
-  not on the list (`~/.pgpass`, `~/.cargo/credentials.toml`, the token of Hugging Face) can still be read.
+  not on the list can still be read, and so can a login that a variable moves elsewhere (`KUBECONFIG`, `HF_HOME`).
+- **Added on the user's request the same day**, though the sandbox had not known them either: `.pgpass`, Cargo, Hugging Face,
+  RubyGems, Vault, Terraform, Podman, `glab`, and the coding agents Claude Code, Codex and OpenCode.
 
 Found on the way: deepagents offers a **`delete` tool**, which no rule covered; it ran without a question in
 every mode, on policy files too. It is now decided like `rm`.
