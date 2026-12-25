@@ -467,8 +467,16 @@ Different from the text above, or decided while building:
 - **The tests with a sandbox found a second one:** what the user had approved stayed inside the sandbox, without network and login, if it only read
   on this machine.
 
-Not done: `GUIDE.md` waits for phase 2, where something reads it. Building in the sandbox was tested with bubblewrap on Linux, not on macOS, and no
-command was run against the real services.
+**Tested on macOS** (2026-12-25, macOS 27.3, Seatbelt): the full test suite passes, and building `gh` and `hf` in the sandbox gives the committed
+`plugin.json` byte for byte. Declarations could not write outside their copy, use the network, look up a name, signal the harness or read the logins in
+the home directory; without the sandbox the same declarations could. A process that `plugin.py` leaves behind outlives the build there, still confined.
+Not settled: whether declarations can reach the keychain. The profile does not allow its service, but the attempt to show it had no working control.
+
+**Against the real services** (same day and machine) only reads were run, in sessions in `ask`, `accept_edits` and `auto`: `gh pr view`, `gh pr list` and
+`hf models info` ran without a question, `gh` with its login in the keychain. Commands that change something were only classified. The versions were
+`gh` 2.108 and `hf` 2.5, not those in `tested_with` (2.89 and 2.8).
+
+Not done: `GUIDE.md` waits for phase 2, where something reads it.
 
 ### Phase 2: `kubectl` and environments [todo]
 
