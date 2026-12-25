@@ -324,8 +324,8 @@ These are implemented as one `GuardMiddleware` around a per-run `RunTracker`, pl
 runner for the contract and handoff rows and the trace recorder for the last. The orchestrator's
 tracker resets each user turn, and a turn's token and cost budget includes what it delegated.
 
-deepagents' own summarization, todo-list, filesystem and human-in-the-loop middleware are kept for
-the orchestrator.
+deepagents' own summarization, filesystem and human-in-the-loop middleware are kept for the
+orchestrator. The todo list is LangChain's `TodoListMiddleware`, which deepagents no longer adds.
 
 ### 5.7 Workspaces and execution
 
@@ -427,7 +427,7 @@ run, eval and replay also take --bundle, --profile and --role-model ROLE=MODEL.
   (request, full response, model, usage with cost, latency), `tool_call` (arguments, full
   untruncated result, error, latency), `handoff_in` (the task), `prepared` (strategy and pre-pass
   output), `handoff_out` (the full `SubagentResult`), `permission`, `budget`, `loop_guard`,
-  `contract_repair`, `cancel`, `turn_end`, `error`. An `llm_call` whose request extends the
+  `contract_repair`, `tool_cost` (a paid request of a tool), `cancel`, `turn_end`, `error`. An `llm_call` whose request extends the
   conversation already logged for that agent run records only the new messages plus
   `prefix_of: <seq>` and `prefix_len`, which keeps long loops from growing quadratically on disk.
 - **T3** `agent` and `handoff_id` attribute every event to one agent run, so a subagent's trajectory
@@ -574,7 +574,7 @@ is tracked in `proposals/implementation_stages.md`.
 | 2 | Complete traces and cost | 1, 2 | Built, awaiting review; export and deterministic replay owed |
 | 3 | Headless runs and the localization benchmark | 9 | Built, awaiting review |
 | 4 | Explorer depth | 3, 6 | Built, awaiting review |
-| 5 | Subagents visible in the client | 4, 7 | Next on the client track |
+| 5 | Subagents visible in the client | 4, 7 | Partly built, awaiting review |
 | 6 | Issue-resolution workflow | 8 | Next on the research track |
 | 7 | End-to-end benchmarks on the server | 11 | |
 | 8 | Deeper client integration | 10 | |
@@ -620,13 +620,15 @@ T1–T4.
 | Area | Spec | Current state | Disposition |
 |---|---|---|---|
 | ACP layer (section 2) | Vendored and restructured `deepagents-acp` server | `HarnessServer` subclasses the stock `AgentServerACP`, overriding session setup, `prompt`, `cancel` and interrupt handling to add tracing | Owed (stage 5) |
-| Subagent display (6.1) | Child sessions, or one linked parent tool call | Explorer tool calls appear as flat top-level tool calls after the `explorer` call; explorer text is not shown | Owed (stage 5) |
-| Usage in the client (6) | `usage_update` with cost | Cost is recorded in the trace and in `turn_end`, not sent to the client | Owed (stage 5) |
+| Subagent display (6.1) | Child sessions, or one linked parent tool call | Built, awaiting review: child sessions where the client advertises them, otherwise the latest steps in the parent's tool call. A child's replies arrive whole, not token by token | Cancelling one child (A3) owed (stage 5) |
+| Usage in the client (6) | `usage_update` with cost | Built, awaiting review: context and cumulative cost after every model call. Not sent for a model whose context size is unknown, as the protocol requires it | — |
 | Sessions (6) | `new`, `load`, later `list`/`resume`/`close` | `new` and `load` on SQLite. A session loads only from the working directory it was created in | Rest owed (stage 8) |
 | Modes (6) | `agent`, `plan`, `ask` | `ask`, `accept_edits`, `auto`: approval levels only | Design change; a plan or read-only option comes separately |
 | Model selection (6, M4) | One select per role in the client | One select switching the whole profile; per-role overrides exist on the command line (`--role-model`) | Client part owed (stage 8) |
 | Bundle hash (B2) | SHA-256 | Its first 16 hex characters | Design change |
 | Orchestrator stack | — | Built with `create_deep_agent`, so deepagents' default middleware and any per-provider profile it applies are part of behaviour but not of the bundle hash | Known gap; pin `deepagents` exactly, or assemble the stack ourselves |
+| Project rules | — | `AGENTS.md` files from the repository's root down to the workspace, in the orchestrator's system prompt; the text around them is in the bundle | Addition, awaiting review |
+| Web access | — | `web_search` and `web_fetch` through Exa for every agent, offered only with `EXA_API_KEY`; never in `harness eval` | Addition, awaiting review |
 | Subagents (5.4), workflow (5.5) | Reproducer, fixer, ranker, reviewer, runner; `resolve_issue` | Explorer only | Owed (stage 6) |
 | Workspace (X1, X2) | Through the client when offered | Local filesystem and shell; unsaved editor buffers are not seen | Owed (stage 8) |
 | Permissions (6) | Allow-always keyed by tool and normalized argument | Built, awaiting review: a policy by class of command, credentials, keys by command and subcommand, a process sandbox (`proposals/shell_permissions_concept.md`) | Subagent requests on child sessions replaced by fixed profiles; sandbox tested on macOS and the benchmark host |

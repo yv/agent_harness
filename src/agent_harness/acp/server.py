@@ -16,6 +16,7 @@ from acp.schema import (
     SessionMode,
     SessionModeState,
     TextContentBlock,
+    ToolCallStart,
     ToolCallUpdate,
 )
 from deepagents_acp.server import AgentServerACP, AgentSessionContext
@@ -25,8 +26,9 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer
 
+from agent_harness.acp.display import SessionDisplay, call_title
 from agent_harness.bundle import DEFAULT_BUNDLE, Bundle
-from agent_harness.models import ModelSet, env_file, shell_env
+from agent_harness.models import ModelSet, context_size, env_file, exa_key, shell_env
 from agent_harness.permissions import (
     OUTSIDE,
     CredentialSources,
@@ -49,9 +51,11 @@ from agent_harness.runtime import (
     workspace_credentials,
 )
 from agent_harness.runtime.context import current_thread_id
+from agent_harness.runtime.orchestrator import ORCHESTRATOR
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.sandbox import Sandbox
 from agent_harness.runtime.terminal import terminal_path
+from agent_harness.tools.web import WEB_TOOLS
 from agent_harness.trace import TraceRecorder, git_commit, plain, state_dir
 
 _MODES = SessionModeState(
@@ -108,8 +112,13 @@ class HarnessServer(AgentServerACP):
         checkpointer: Checkpointer = None,
         handoff_dir: Path | None = None,
         policy: Policy | None = None,
+        exa_key: str | None = None,
     ) -> None:
         self._bundle = bundle
+        self._exa_key = exa_key
+        self._display = SessionDisplay(recorder)
+        # The turn that runs in each session, so that it can be cancelled at once.
+        self._turns: dict[str, asyncio.Future[PromptResponse]] = {}
         self._policy = policy or default_policy()
         self._default_profile = bundle.profile(profile).name
         self._recorder = recorder
@@ -167,6 +176,8 @@ class HarnessServer(AgentServerACP):
             credentials=workspace.credentials,
             sandbox=workspace.sandbox,
             approver=self,
+            observer=self._display,
+            exa_key=self._exa_key,
             path=workspace.path,
             processes=workspace.processes,
         )
@@ -195,8 +206,12 @@ class HarnessServer(AgentServerACP):
                 "client": self._client,
                 "policy_hash": self._policy.hash,
                 "sandbox": sandbox.name if sandbox else False,
+                "web": self._exa_key is not None,
             },
         )
+
+    def on_connect(self, conn: Any) -> None:
+        super().on_connect(self._display.connect(conn))
 
     async def initialize(
         self, protocol_version, client_capabilities=None, client_info=None, **kwargs
@@ -206,6 +221,7 @@ class HarnessServer(AgentServerACP):
             "capabilities": plain(client_capabilities) if client_capabilities is not None else None,
             "protocol_version": protocol_version,
         }
+        self._display.child_sessions = getattr(client_capabilities, "subagents", None) is not None
         return await super().initialize(
             protocol_version, client_capabilities, client_info, **kwargs
         )
@@ -221,6 +237,15 @@ class HarnessServer(AgentServerACP):
         response = await super().load_session(cwd, session_id, *args, **kwargs)
         self._open_trace(session_id, cwd)
         self._emit(session_id, "session_loaded")
+        state = await self._checkpointed_agent(session_id).aget_state(
+            self._session_config(session_id)
+        )
+        model = self._model_set(self._session_models.get(session_id)).resolve(
+            ORCHESTRATOR, lenient=True
+        )
+        await self._display.restore_usage(
+            session_id, state.values.get("messages") or [], context_size(model)
+        )
         return response
 
     def _emit(self, session_id: str, kind: str, **payload: Any) -> None:
@@ -242,11 +267,22 @@ class HarnessServer(AgentServerACP):
                 f"`{missing[0]}=...` in `{env_file()}`, then start a new session.",
             )
             return PromptResponse(stop_reason="end_turn")
+        turn = asyncio.ensure_future(super().prompt(prompt, session_id, **kwargs))
+        self._turns[session_id] = turn
         try:
-            response = await super().prompt(prompt, session_id, **kwargs)
+            response = await turn
+        except asyncio.CancelledError:
+            if session_id not in self._cancelled_sessions:
+                raise  # the connection ends, not the turn
+            self._cancelled_sessions.discard(session_id)
+            response = PromptResponse(stop_reason="cancelled")
         except Exception as exc:
             self._emit(session_id, "error", error=repr(exc))
             raise
+        finally:
+            if self._turns.get(session_id) is turn:
+                del self._turns[session_id]
+        await self._display.show_usage(session_id)
         usage = self._recorder.usage(session_id) if self._recorder else {}
         self._emit(session_id, "turn_end", stop_reason=response.stop_reason, usage=usage)
         return response
@@ -254,6 +290,20 @@ class HarnessServer(AgentServerACP):
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
         self._emit(session_id, "cancel")
         await super().cancel(session_id, **kwargs)
+        # The stock server looks at its flag only when the model or a tool has something to
+        # show, which can take minutes while a subagent or a command runs.
+        if turn := self._turns.get(session_id):
+            turn.cancel()
+
+    def _create_tool_call_start(
+        self, tool_id: str, tool_name: str, tool_args: dict[str, Any]
+    ) -> ToolCallStart:
+        start = super()._create_tool_call_start(tool_id, tool_name, tool_args)
+        if tool_name in {*self._bundle.subagents, *WEB_TOOLS, "write_todos"}:
+            start.title = call_title(tool_name, tool_args)
+        if tool_name in WEB_TOOLS:
+            start.kind = "fetch"
+        return start
 
     # Permission requests ----------------------------------------------------------------
 
@@ -498,6 +548,7 @@ async def serve(bundle: Bundle, profile: str | None = None) -> None:
                     recorder=recorder,
                     checkpointer=checkpointer,
                     policy=policy,
+                    exa_key=exa_key(),
                 ),
                 observers=[recorder.acp_observer],
             )

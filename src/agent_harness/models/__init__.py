@@ -13,6 +13,7 @@ from langchain_core.language_models import BaseChatModel
 from agent_harness.bundle import Bundle, Price, Profile
 from agent_harness.contracts import Usage
 from agent_harness.permissions import default_tables
+from agent_harness.tools.web import EXA_KEY_ENV
 
 API_KEY_ENV = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
 
@@ -25,12 +26,23 @@ def env_file() -> Path:
 
 def shell_env() -> dict[str, str]:
     """The environment for the agent's shell: this process's own, without the keys that the
-    harness needs for itself (the providers' keys, and any credential from `env_file`)."""
-    names = set(API_KEY_ENV.values())
+    harness needs for itself (the providers' and Exa's keys, and any credential from `env_file`)."""
+    names = {*API_KEY_ENV.values(), EXA_KEY_ENV}
     if env_file().is_file():
         rules = default_tables().credentials
         names |= {name for name in dotenv_values(env_file()) if rules.is_variable(name)}
     return {name: value for name, value in os.environ.items() if name not in names}
+
+
+def exa_key() -> str | None:
+    """The key for web search and page reading; None if none is configured."""
+    return os.environ.get(EXA_KEY_ENV, "").strip() or None
+
+
+def context_size(model: BaseChatModel) -> int | None:
+    """The size of a model's context window in tokens, where the provider package knows it."""
+    size = (getattr(model, "profile", None) or {}).get("max_input_tokens")
+    return size if isinstance(size, int) and size > 0 else None
 
 
 def missing_api_keys(profile: Profile) -> list[str]:

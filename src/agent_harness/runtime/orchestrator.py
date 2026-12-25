@@ -6,18 +6,22 @@ from typing import Any
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend
+from langchain.agents.middleware import TodoListMiddleware
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer
 
 import agent_harness.subagents  # noqa: F401 - registers the subagent implementations
 from agent_harness.bundle import render
-from agent_harness.models import shell_env
+from agent_harness.models import context_size, shell_env
 from agent_harness.runtime.context import HarnessContext
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
+from agent_harness.runtime.instructions import project_instructions
+from agent_harness.runtime.observer import ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
 from agent_harness.runtime.sandbox import SandboxedShellBackend, can_try
 from agent_harness.runtime.subagent import delegation_tool
+from agent_harness.runtime.web import web_tools
 from agent_harness.trace import AGENT_KEY, MODEL_KEY
 
 # The session modes. Which shell commands a mode asks for is in the permission policy
@@ -105,12 +109,25 @@ def build_orchestrator(
         # Full subagent results, readable by the orchestrator, kept out of the workspace.
         routes={"/handoffs/": FilesystemBackend(root_dir=str(ctx.handoff_dir), virtual_mode=True)},
     )
+    model = ctx.models.resolve(ORCHESTRATOR, lenient=True)
+    prompt = render(bundle.orchestrator_prompt, cwd=str(ctx.cwd))
+    rules = project_instructions(bundle.project_instructions, ctx.cwd, gate)
+    # The guard before the permissions: a refused command counts for the loop guard like any
+    # failed call. deepagents adds no todo list of its own.
+    middleware = [guard, permissions, TodoListMiddleware()]
+    if ctx.observer is not None:
+        middleware.insert(
+            0,
+            ObserverMiddleware(ctx.observer, agent=ORCHESTRATOR, context_size=context_size(model)),
+        )
     graph = create_deep_agent(
-        model=ctx.models.resolve(ORCHESTRATOR, lenient=True),
-        system_prompt=render(bundle.orchestrator_prompt, cwd=str(ctx.cwd)),
-        tools=[delegation_tool(ctx, spec, tracker) for spec in bundle.subagents.values()],
-        # The guard first: a refused command counts for the loop guard like any failed call.
-        middleware=[guard, permissions],
+        model=model,
+        system_prompt=f"{prompt}\n\n{rules}" if rules else prompt,
+        tools=[
+            *(delegation_tool(ctx, spec, tracker) for spec in bundle.subagents.values()),
+            *web_tools(ctx, tracker, emit),
+        ],
+        middleware=middleware,
         backend=backend,
         interrupt_on=interrupt_on,
         checkpointer=checkpointer,

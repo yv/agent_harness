@@ -14,7 +14,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from agent_harness.acp.server import base_meta
 from agent_harness.bundle import Bundle
 from agent_harness.contracts import CONTRACTS, ExplorerTask, SubagentResult
-from agent_harness.models import ModelSet
+from agent_harness.models import ModelSet, exa_key
 from agent_harness.permissions import default_policy
 from agent_harness.runtime import (
     HarnessContext,
@@ -43,6 +43,7 @@ def new_session(
             "profile": ctx.models.profile.name,
             "models": ctx.models.describe(),
             "policy_hash": ctx.policy.hash,
+            "web": ctx.exa_key is not None,
             **meta,
         },
         directory=directory,
@@ -136,7 +137,9 @@ async def replay_command(bundle: Bundle, args: Any, role_models: dict[str, str])
         return 2
     task = CONTRACTS[bundle.subagents[name].input].model_validate(recorded["task"])
     recorder = TraceRecorder(prices=bundle.prices, base_meta=base_meta(bundle))
-    ctx = HarnessContext(bundle=bundle, models=models, cwd=cwd, recorder=recorder)
+    ctx = HarnessContext(
+        bundle=bundle, models=models, cwd=cwd, recorder=recorder, exa_key=exa_key()
+    )
     try:
         session_id, config = new_session(ctx, f"replay:{name}", replay_of=file.stem)
         result = await run_subagent(ctx, name, task, config=config)
@@ -193,6 +196,7 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         permissions=permissions,
         credentials=credentials,
         sandbox=sandbox,
+        exa_key=exa_key(),
     )
     try:
         if args.subagent:

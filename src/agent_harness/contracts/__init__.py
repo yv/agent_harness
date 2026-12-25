@@ -35,7 +35,7 @@ class Usage(Contract):
     cache_write: int = 0
     cost_usd: float = 0.0
     unpriced_calls: int = Field(
-        default=0, description="Model calls whose cost is unknown and not in cost_usd"
+        default=0, description="Paid calls whose cost is unknown and not in cost_usd"
     )
     llm_calls: int = 0
     tool_calls: int = 0

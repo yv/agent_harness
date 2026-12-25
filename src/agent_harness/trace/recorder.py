@@ -30,6 +30,8 @@ from agent_harness.models import usage_from_message
 AGENT_KEY = "harness_agent"
 HANDOFF_KEY = "harness_handoff"
 MODEL_KEY = "harness_model"
+# The events that carry what a paid call used and cost.
+BILLED = ("llm_call", "tool_cost")
 
 
 def state_dir() -> Path:
@@ -85,14 +87,33 @@ def _fingerprint(message: dict) -> str:
     return hashlib.sha1(json.dumps(message, sort_keys=True).encode()).hexdigest()
 
 
+def _billed_before(file: Path) -> dict[tuple[str, str | None], Usage]:
+    """The usage per agent run in an existing event log."""
+    usage: dict[tuple[str, str | None], Usage] = {}
+    if not file.is_file():
+        return usage
+    with file.open(encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue  # a line that was cut off when the process ended
+            if event.get("type") in BILLED and event.get("usage"):
+                key = (event.get("agent") or "unknown", event.get("handoff_id"))
+                usage.setdefault(key, Usage()).add(Usage.model_validate(event["usage"]))
+    return usage
+
+
 class _Session:
     def __init__(self, directory: Path) -> None:
         self.directory = directory
         directory.mkdir(parents=True, exist_ok=True)
+        earlier = _billed_before(directory / "events.jsonl")
         self.events = (directory / "events.jsonl").open("a", encoding="utf-8")
         self.acp = None
         self.seq = 0
-        self.usage: dict[tuple[str, str | None], Usage] = {}
+        # Per agent run. A session that is reopened goes on from what it had cost.
+        self.usage: dict[tuple[str, str | None], Usage] = earlier
         # Per agent run: fingerprints of the last logged conversation and that event's seq,
         # so the next call logs only the messages added since.
         self.conversations: dict[tuple[str, str | None], tuple[int, list[str]]] = {}
@@ -117,6 +138,8 @@ class TraceRecorder(BaseCallbackHandler):
         self._lock = threading.RLock()
         self._runs: dict[UUID, dict[str, Any]] = {}
         self._acp_requests: dict[Any, str] = {}
+        # Child sessions of the client protocol, and the session each belongs to.
+        self._parents: dict[str, str] = {}
 
     # Sessions --------------------------------------------------------------------------
 
@@ -139,6 +162,11 @@ class TraceRecorder(BaseCallbackHandler):
                 json.dumps(plain(merged), indent=2) + "\n", encoding="utf-8"
             )
             return session.directory
+
+    def adopt(self, child_id: str, thread_id: str) -> None:
+        """Record what the client is sent about a child session in its parent's trace."""
+        with self._lock:
+            self._parents[child_id] = thread_id
 
     def _session(self, thread_id: str | None) -> _Session:
         key = thread_id or "unattributed"
@@ -179,6 +207,9 @@ class TraceRecorder(BaseCallbackHandler):
     ) -> int:
         with self._lock:
             session = self._session(thread_id)
+            if kind in BILLED and payload.get("usage") is not None:
+                key = (agent or "unknown", handoff_id)
+                session.usage.setdefault(key, Usage()).add(payload["usage"])
             session.seq += 1
             event = {
                 "seq": session.seq,
@@ -223,7 +254,7 @@ class TraceRecorder(BaseCallbackHandler):
                         json.dumps({"ts": time.time(), "dir": direction, "message": message}) + "\n"
                     )
                 return
-            session = self._session(session_id)
+            session = self._session(self._parents.get(session_id, session_id))
             if session.acp is None:
                 session.acp = (session.directory / "acp.jsonl").open("a", encoding="utf-8")
             session.acp.write(
@@ -294,8 +325,6 @@ class TraceRecorder(BaseCallbackHandler):
                 # (its request followed by its response).
                 body["prefix_of"] = previous_seq
                 body["prefix_len"] = shared
-            if usage is not None:
-                session.usage.setdefault(key, Usage()).add(usage)
             seq = self.emit(
                 run["thread_id"],
                 "llm_call",
