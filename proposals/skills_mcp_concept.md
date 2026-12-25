@@ -1,14 +1,14 @@
 ---
 title: Skills and MCP servers from a common place
 kind: concept
-status: active
+status: done
 created: 2026-12-25
 updated: 2026-12-25
 related: [implementation_stages.md, shell_permissions_concept.md]
 ---
 # Skills and MCP servers from a common place
 
-Status: built on 2026-12-25, waiting for review. Tested with scripted models, a local MCP server over stdio and HTTP, and a local
+Status: done; built and merged into `main` on 2026-12-25 (pull request #2). Tested with scripted models, a local MCP server over stdio and HTTP, and a local
 authorization server; signed in to a public OAuth server (2026-12-25); not yet run with a live model.
 
 ## What was asked for
@@ -30,7 +30,7 @@ Checked against Codex 0.179 and Pi 1.5:
 So skills are read from the common directories, and MCP servers from a file of our own, `~/.config/agent-harness/mcp.json`,
 which `harness mcp add | remove | list` manages. Its format is that of Pi, Claude and Cursor, so entries can be copied.
 
-## Skills [review]
+## Skills [done]
 
 - The nearest skill of a name counts: working directory, then up to the repository root, then home. Skills with
   `disable-model-invocation` are left out, as there is no command to call them by.
@@ -38,7 +38,7 @@ which `harness mcp add | remove | list` manages. Its format is that of Pi, Claud
   middleware, but it needs a general `read_file` tool, which the explorer does not have.
 - `read_skill` stays in the directory of the skill, and does not show credential files.
 
-## MCP servers [review]
+## MCP servers [done]
 
 - Tools are called `mcp__<server>__<tool>`. A server runs once per workspace for as long as the harness process, so it
   can keep state (a browser, a database connection).
@@ -54,7 +54,7 @@ which `harness mcp add | remove | list` manages. Its format is that of Pi, Claud
 - Servers do not see the harness's API keys, only a basic environment and what their entry sets. `${VARIABLE}` in an entry
   is filled in from the environment or `~/.config/agent-harness/env`.
 
-## Opt-outs [review]
+## Opt-outs [done]
 
 `skills` and `mcp`, both `true` unless set, in three places: `orchestrator` and `subagent_defaults` in `harness.yaml`, and
 each `subagent.yaml`, which takes precedence over the defaults. A server that no agent uses is not started. Eval runs
@@ -63,7 +63,7 @@ have neither, whatever the bundle says: results would depend on the machine.
 The explorer has `mcp: false` (decided by the user on 2026-12-25): the tools would be in the prompt of each of its calls and
 do not help with exploring code.
 
-## OAuth for remote servers [review]
+## OAuth for remote servers [done]
 
 Asked for by the user on 2026-12-25. As built:
 
