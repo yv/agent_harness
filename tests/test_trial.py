@@ -29,20 +29,20 @@ needs_trial = pytest.mark.skipif(not can_try(), reason="commands cannot be tried
 @pytest.mark.parametrize(
     ("command", "trial"),
     [
-        ("node -e 'console.log(1)'", True),
-        ("python3 - <<'X'\nprint(1)\nX", True),
+        ("node -e 'x(1)'", True),
+        ("python3 - <<'X'\nimport io\nX", True),
         ("export PATH=/x:$PATH; node -v", True),
         ("git grep x $(cat revs) 2>&1 | head", True),
         # Known to do more than read, so a trial could only fail.
-        ("node -e 1 > out.txt", False),
-        ("mkdir x && node -e 1", False),
+        ("node -e x > out.txt", False),
+        ("mkdir x && node -e x", False),
         ("export PATH=/x:$PATH; npm test", False),
-        ("rm x; node -e 1", False),
-        ("curl https://example.com; node -e 1", False),
-        ("cat .env; node -e 1", False),
+        ("rm x; node -e x", False),
+        ("curl https://example.com; node -e x", False),
+        ("cat .env; node -e x", False),
         # No result to wait for, and a question that the sandbox answers wrongly.
         ("node server.js &", False),
-        ("[ -w x ] && node -e 1", False),
+        ("[ -w x ] && node -e x", False),
     ],
 )
 def test_what_is_tried(command, trial):
@@ -57,7 +57,7 @@ def test_what_is_tried(command, trial):
 
 def test_what_needs_no_question_is_not_tried():
     gate = default_policy().orchestrator_gate("auto", "/ws", contained=True, trial=True)
-    verdict = gate.check("node -e 1")
+    verdict = gate.check("node -e x")
     assert verdict.decision == "allow" and not verdict.trial
 
 
@@ -203,8 +203,11 @@ async def session(tmp_path, commands, answers=(), mode="ask"):
     return client, [m for m in model.seen[-1] if m.type == "tool"], events, workspace
 
 
-READ = "python3 -c \"print(open('a.txt').read() * 2)\""
-WRITE = "python3 -c \"open('made', 'a').write('x'); print('wrote')\" 2>/dev/null | cat"
+# With `io`, which is not on the lists, since the policy knows what a plain script does.
+READ = "python3 -c \"import io; print(io.open('a.txt').read() * 2)\""
+WRITE = (
+    "python3 -c \"import io; io.open('made', 'a').write('x'); print('wrote')\" 2>/dev/null | cat"
+)
 
 
 @needs_trial

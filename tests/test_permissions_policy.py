@@ -22,7 +22,7 @@ from agent_harness.permissions.policy import POLICY_PATH, TABLES_PATH
 COMMANDS = {
     "read": "grep -rn foo src | head",
     "write": "mkdir -p build && touch build/x",
-    "unknown": "python -c 'print(1)'",
+    "unknown": "python -c 'import socket'",
     "destructive": "rm -rf build",
 }
 # The table of the proposal, section "Policy".
@@ -82,8 +82,8 @@ def test_temporary_files_do_not_need_a_question_where_writes_do_not():
 
 def test_refusal_says_what_would_be_accepted():
     gate = default_policy().orchestrator_gate("strict", "/ws")
-    text = gate.check("python -c 'print(1)'").refusal_text()
-    assert text.startswith("Not run: `python -c 'print(1)'` cannot be classified")
+    text = gate.check("python -c 'import socket'").refusal_text()
+    assert text.startswith("Not run: `python -c 'import socket'` cannot be classified")
     assert "refused in a `strict` run" in text
     assert "Put the code in a file in the workspace" in text
     assert "Only paths inside the workspace" in gate.check("touch /etc/x").refusal_text()
@@ -107,7 +107,7 @@ def test_liberal_marks_what_strict_would_refuse():
         ("read", "grep -rn foo src | head", True),
         ("read", "touch x", False),
         ("read", "pytest -q", False),
-        ("read", "python -c 1", False),
+        ("read", "python -c x", False),
         ("scratch", "ls", True),
         ("scratch", "touch x && pytest -q", True),
         ("scratch", "rm -rf build", True),
@@ -117,7 +117,7 @@ def test_liberal_marks_what_strict_would_refuse():
         ("scratch", "touch /etc/x", False),
         ("scratch", "rm /tmp/x", False),
         ("scratch", "echo x > ../x", False),
-        ("scratch", "python -c 1", False),
+        ("scratch", "python -c x", False),
         ("scratch", "git push", False),
         ("scratch", "git push --force", False),
         ("scratch", "git reset --hard", False),
@@ -213,7 +213,7 @@ def test_user_file_adds_entries_and_changes_interactive_columns(tmp_path):
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        ("subagents:\n  explorer: scratch\n", "only commands, runners and orchestrator"),
+        ("subagents:\n  explorer: scratch\n", "only commands, runners, orchestrator and"),
         ("orchestrator:\n  strict: {unknown: allow}\n", "column 'strict'"),
         ("orchestrator:\n  auto: {unknown: maybe}\n", "not allow, ask or refuse"),
         ("orchestrator:\n  auto: {unknwon: ask}\n", "unknown class"),

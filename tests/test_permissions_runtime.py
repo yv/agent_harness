@@ -353,7 +353,7 @@ async def test_strict_refusal_goes_back_to_the_model_which_takes_another_step(tm
     model, final, workspace, trace = await headless(
         tmp_path,
         [
-            call("execute", command='python3 -c \'open("made.txt", "w")\''),
+            call("execute", command='python3 -c \'import io; io.open("made.txt", "w")\''),
             call("execute", call_id="c2", command="rm keep.txt"),
             call("execute", call_id="c3", command="touch made.txt && ls"),
             AIMessage("Created made.txt."),

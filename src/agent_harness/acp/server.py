@@ -355,6 +355,7 @@ class HarnessServer(AgentServerACP):
             path=workspace.path,
             unsandboxed=workspace.sandbox.unsandboxed if workspace.sandbox else (),
             targets=workspace.processes.targets,
+            sandboxed=workspace.sandbox is not None,
             mcp=self._capabilities.get(cwd, NO_CAPABILITIES).mcp_effects(
                 self._bundle.orchestrator_uses
             ),

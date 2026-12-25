@@ -35,6 +35,15 @@ from agent_harness.permissions.credentials import (
     mask_of,
     variable_exposure,
 )
+from agent_harness.permissions.lookups import split_statements
+from agent_harness.permissions.scripts import (
+    Look,
+    ScriptRules,
+    Text,
+    analyse,
+    default_script_rules,
+    known,
+)
 
 PROTECTED = "protected"
 SECRET = "secret"
@@ -84,6 +93,14 @@ class Part:
     # The effect on its own, if the part is `unknown` only because of what ran before it
     # (`export PATH=...`).
     untainted: Effect | None = None
+    # A script whose text was analysed and accepted. The analysis is not what holds it: it runs
+    # in the sandbox, like code that nobody was asked about.
+    script: bool = False
+    # It reads a database that SQLite can only open where it may write next to the file.
+    needs_writing: bool = False
+    # It reads a file that its text does not name: a read only where the sandbox keeps the
+    # credential files closed.
+    unnamed_file: bool = False
 
     @property
     def severity(self) -> int:
@@ -207,6 +224,12 @@ class ClassifierConfig:
     credentials: CredentialSources = NO_CREDENTIALS
     # The directories in the shell's `PATH`. Putting one of them first adds no program.
     path_dirs: frozenset[str] = frozenset()
+    # For scripts in the command line (`python3 -c`): what they may contain, and how to find out
+    # what their text does not say. Without `look` every such script is `unknown`.
+    scripts: ScriptRules = field(default_factory=default_script_rules)
+    look: Look | None = None
+    # Whether the sandbox can close the credential files to a script that reads unnamed files.
+    hides_credentials: bool = False
 
 
 def classify(
@@ -433,6 +456,10 @@ _GLOB_CHARS = set("*?[")
 _ASSIGNING_BUILTINS = {"read", "printf", "getopts", "mapfile", "readarray"}
 # Stages that hand on the file names they read.
 _NAME_FILTERS = {"sort", "head", "tail", "uniq", "cat"}
+_SQLITE_OPTIONS = frozenset(
+    ["-readonly", "-header", "-noheader", "-csv", "-json", "-column", "-line", "-list", "-table"]
+    + ["-box", "-markdown", "-tabs", "-bail", "-batch"]
+)
 _TRANSPARENT_WRAPPERS = {"env", "time", "timeout", "nohup", "nice", "command"}
 _FIND_WRITES = {"-fprint", "-fprint0", "-fprintf", "-fls"}
 
@@ -461,6 +488,65 @@ def _unescape(text: str) -> tuple[str, bool]:
     return "".join(out), glob
 
 
+# The delimiter of a here-document, and what may follow it on its line: redirects of the output,
+# then the end of the command. A `<` or another argument may not.
+_HEREDOC = re.compile(
+    r"<<(?P<dash>-?)[ \t]*(?P<quote>['\"]?)(?P<end>\w+)(?P=quote)(?P<rest>[^\n]*)\n"
+)
+_AFTER_HEREDOC = re.compile(
+    r"(?:\s*\d?>{1,2}\s*(?:&\d|[\w./-]+)(?=[\s|&;)]|$))*\s*(?:$|[|&;)#][^<]*)"
+)
+_BEFORE_HEREDOC = re.compile(r"\s*(?P<stdin>-?)\s*(?:2>&1|2>/dev/null)?\s*")
+
+
+def _heredocs(command: str, root: SgNode) -> dict[int, tuple[bool, str]]:
+    """The here-documents that are the standard input of one simple command, by the place where
+    that command starts: whether a `-` stands before the `<<`, and the text.
+
+    The grammar attaches a here-document to the whole list or pipeline, loses the `-`, and drops
+    blanks from the text, so this goes by the source. Whatever looks unusual is left out.
+    """
+    if "<<" not in command:
+        return {}
+    out = {}
+    commands = [c.range() for c in root.find_all(kind="command")]
+    for node in root.find_all(kind="heredoc_redirect"):
+        start = node.range().start.index
+        match = _HEREDOC.match(command, start)
+        line = command[command.rfind("\n", 0, start) + 1 : command.find("\n", start)]
+        if match is None or line.count("<") != 2:
+            continue
+        rest = match["rest"]
+        balanced = all(rest.count(q) % 2 == 0 for q in "'\"") and not rest.endswith("\\")
+        before = max((c for c in commands if c.start.index < start), key=lambda c: c.start.index)
+        between = _BEFORE_HEREDOC.fullmatch(command, before.end.index, start)
+        if not balanced or before.end.index > start or between is None:
+            continue
+        if not _AFTER_HEREDOC.fullmatch(rest):
+            continue
+        body, found = [], False
+        for text in command[match.end() :].split("\n"):
+            if text == match["end"]:
+                found = True
+                break
+            body.append(text)
+        code = "".join(f"{text}\n" for text in body)
+        if not found or (match["dash"] and re.search(r"^\t", code, re.MULTILINE)):
+            continue
+        if not match["quote"] and re.search(r"[$`\\]", code):
+            continue  # the shell changes the text
+        out[before.start.index] = (bool(between["stdin"]), code)
+    return out
+
+
+def _shown_code(arg: Arg) -> str | None:
+    """The text of `-c`, if the shell leaves it as the classifier reads it."""
+    if arg.value is None or arg.glob:
+        return None
+    plain = arg.text.startswith("'") and arg.text.count("'") == 2
+    return arg.value if plain or "\\\n" not in arg.text else None
+
+
 class _Walker:
     def __init__(self, config: ClassifierConfig) -> None:
         self.config = config
@@ -475,6 +561,11 @@ class _Walker:
         self.stage = _Stage(Effect.READ)
         self.key: str | None = None
         self.fed: tuple[str, ...] = ()
+        # Code on the standard input of commands, and of the one that is being classified.
+        self.heredocs: dict[int, tuple[bool, str]] = {}
+        self.stdin: tuple[bool, str] | None = None
+        # Set while a script is classified (`Part.unnamed_file`).
+        self.unnamed_file = False
 
     # --- entry ---------------------------------------------------------------------------
 
@@ -487,6 +578,8 @@ class _Walker:
             return [Part(command, Effect.UNKNOWN, f"parse error: {problem}")]
         self.depth = depth
         self.loop_rounds = 0
+        if self.config.look is not None:
+            self.heredocs = _heredocs(command, root)
         parts: list[Part] = []
         self._sequence(root.children(), st, parts)
         seen: set[tuple] = set()
@@ -1217,6 +1310,7 @@ class _Walker:
         self.stage = _Stage(Effect.UNKNOWN)
         self.key = None
         self.fed = st.names
+        self.stdin = self.heredocs.get(node.range().start.index)
         part = self._argv(name_arg, args, st, text, stdin_args=False)
         # Arguments from substitutions: what the command does with them decides.
         stage = replace(self.stage, effect=part.effect)
@@ -1329,6 +1423,8 @@ class _Walker:
         interpreter = re.sub(r"(?<=python3)\.\d+$", "", name)
         if interpreter in tables.interpreters:
             return self._interpreter(interpreter, tables.interpreters[interpreter], args, st, text)
+        if name == "sqlite3" and self.config.look is not None and not stdin_args:
+            return self._sqlite(args, st, text)
         if name == "sed":
             return self._sed(args, st, text, stdin_args)
         if name == "find":
@@ -1576,7 +1672,10 @@ class _Walker:
             effect, rule = Effect.UNKNOWN, f"{label} sets {tainted}"
         if floor and Effect(floor).rank > effect.rank:
             effect, rule = Effect(floor), f"{label}: {inner.rule}" if floor != "write" else rule
-        return Part(text, effect, rule, confined=confined)
+        if inner.script and label == "env" and args[0] is not rest[0] and args[0].is_option:
+            # `env -i` would take away what the sandbox sets for scripts.
+            effect, rule = Effect.UNKNOWN, f"{label} {args[0].value}: {inner.rule}"
+        return replace(inner, text=text, effect=effect, rule=rule, confined=confined)
 
     def _shell(self, name: str, args: list[Arg], st: _State, text: str) -> Part:
         self.key = None
@@ -1597,7 +1696,19 @@ class _Walker:
                     confined = False
                 elif any(p.confined for p in inner):
                     confined = True
-                return Part(text, effect, rule, confined=confined)
+                script = any(p.script for p in inner)
+                if script and any(not p.script and p.effect != Effect.READ for p in inner):
+                    effect = strictest(effect, Effect.UNKNOWN)
+                    rule = f"{name} -c: a script next to other commands"
+                return Part(
+                    text,
+                    effect,
+                    rule,
+                    confined=confined,
+                    script=script,
+                    needs_writing=any(p.needs_writing for p in inner),
+                    unnamed_file=any(p.unnamed_file for p in inner),
+                )
         return Part(text, Effect.UNKNOWN, f"{name} runs a script the command line does not show")
 
     def _interpreter(self, name: str, spec: dict, args: list[Arg], st: _State, text: str) -> Part:
@@ -1605,15 +1716,25 @@ class _Walker:
         rest = list(args)
         while rest and rest[0].value in skip:
             rest.pop(0)
-        if not rest:
-            return Part(text, Effect.UNKNOWN, f"{name} reads code from standard input")
+        stdin_code = self.stdin
+        if stdin_code is not None and stdin_code[0]:
+            rest.append(Arg("-", "-"))
+        if not rest or rest[0].value == "-":
+            rule = f"{name} reads code from standard input"
+            if stdin_code is None:
+                return Part(text, Effect.UNKNOWN, rule)
+            # Node counts the `-` as an argument of the script, Python does not.
+            argv = rest if name == "node" else rest[1:]
+            return self._script(name, rule, stdin_code[1], argv, st, text)
         first = rest[0]
         if first.value is None:
             return Part(text, Effect.UNKNOWN, f"{name}: argument is not literal")
-        if first.value == "-":
-            return Part(text, Effect.UNKNOWN, f"{name} reads code from standard input")
         if first.value in set(spec.get("inline") or ()):
-            return Part(text, Effect.UNKNOWN, f"{name} {first.value}: inline code")
+            rule = f"{name} {first.value}: inline code"
+            code = _shown_code(rest[1]) if len(rest) > 1 else None
+            if code is None:
+                return Part(text, Effect.UNKNOWN, rule)
+            return self._script(name, rule, code, rest[2:], st, text)
         if first.value == "-m" and spec.get("modules"):
             module = rest[1].value if len(rest) > 1 else None
             if module in spec["modules"]:
@@ -1624,6 +1745,179 @@ class _Walker:
         if not first.glob and self._locate([first], st) == "inside":
             return Part(text, Effect.WRITE, f"runner: {name} FILE")
         return Part(text, Effect.UNKNOWN, f"{name}: file is not a literal path in the workspace")
+
+    # --- scripts in the command line -------------------------------------------------------
+
+    def _script(
+        self, name: str, rule: str, code: str, args: list[Arg], st: _State, text: str
+    ) -> Part:
+        """Classify code by its text (`scripts.py`). `rule` says where the code is."""
+        look = self.config.look
+
+        def unknown(reason: str) -> Part:
+            return Part(text, Effect.UNKNOWN, f"{rule}, {reason}")
+
+        if look is None:
+            return Part(text, Effect.UNKNOWN, rule)
+        if name == "node" and any(a.may_expand_to_option or a.is_option for a in args):
+            return unknown("an argument may be an option")
+        if st.dirs is None:
+            return unknown("the directory is not known")
+        argv: list[str | None] = []
+        for arg in args:
+            # How many words another one becomes is not known, so neither are those after it.
+            clear = arg.value is not None and not arg.glob and None not in argv
+            argv.append(arg.value if clear else None)
+        script = analyse(
+            code,
+            "javascript" if name == "node" else "python",
+            tuple(argv),
+            self.config.scripts,
+            lambda module: any(look.is_project_module(d, module) for d in st.dirs or ()),
+        )
+        if script.reasons:
+            return unknown(str(script.reasons[0]))
+        if name != "node":
+            for directory in sorted(st.dirs):
+                shadow = look.shadowed(directory, script.modules)
+                if shadow is not None:
+                    return unknown(f"it would import `{shadow}` from the directory it runs in")
+        self.unnamed_file = False
+        problem = self._script_reads(script.reads, st)
+        if problem is None and script.databases:
+            problem = self._queries(script.databases, script.queries, st)
+        if problem is not None:
+            return unknown(problem)
+        where = name if self.stdin else rule.removesuffix(": inline code")
+        effect, shown, confined = Effect.READ, f"{where}: a script that only reads", None
+        writes = [self._path_arg(t) for t in script.writes]
+        writes = [w for w in writes if w.value is None or not self._is_null_target(w.value)]
+        if writes:
+            if any(w.glob for w in writes):
+                return unknown("it writes files that its text does not name")
+            label = f"{where}: a script that writes files"
+            confined, effect, shown = self._targets(writes, st, Effect.WRITE, label, False)
+        if script.project:
+            imports = [self._path_arg(t) for t in script.imports]
+            if self._locate(imports, st) != "inside":
+                return unknown("it imports a file outside the workspace")
+            if effect.rank <= Effect.WRITE.rank:
+                effect, shown = Effect.WRITE, f"runner: {where} imports code of the project"
+        return Part(
+            text,
+            effect,
+            shown,
+            confined=confined,
+            script=not script.project,
+            needs_writing=self._need_writing(script.databases, st),
+            unnamed_file=self.unnamed_file,
+        )
+
+    @staticmethod
+    def _path_arg(path: Text) -> Arg:
+        """A path in a script, as a word that names the same file."""
+        value = path.value
+        if value is None:
+            return Arg("...", None)
+        value = posixpath.normpath(value) if value else value
+        if value.startswith("-"):
+            value = f"./{value}"  # not an option
+        return Arg(value, value, path.glob)
+
+    def _script_reads(self, reads: tuple[Text, ...], st: _State) -> str | None:
+        """Note the credentials among the files that a script reads. The result says why the
+        files are not known."""
+        rules = self.rules.rules
+        for path in reads:
+            arg = self._path_arg(path)
+            if arg.value is None:
+                # `d + "/.env"` names a credential file, wherever it is.
+                last, ending = path.pieces[-1] or "", path.ending
+                sources = self.config.credentials.paths
+                if (last and (rules.is_file(last) or rules.is_file(f"x{last}"))) or (
+                    ending and any(p.lower().endswith(ending.lower()) for p in sources)
+                ):
+                    return f"it reads a file that ends in `{last}`, like a credential file"
+                if ending is None and not self.config.hides_credentials:
+                    return "it reads a file that its text does not name"
+                self.unnamed_file |= ending is None
+                continue
+            found = self.rules.named(arg, self._reader(st))
+            if path.hidden:
+                # `Path.glob`: `*` matches a leading dot too.
+                patterns = [
+                    p.replace("**/", "*").lower() for p in self._resolve(arg, st, True) or ()
+                ]
+                found += [
+                    self.rules.file(p, posixpath.basename(p))
+                    for p in self.config.credentials.paths
+                    if any(fnmatch.fnmatchcase(p.lower(), pattern) for pattern in patterns)
+                ]
+            self.exposures += found
+        return None
+
+    def _database_files(self, databases: tuple[Text, ...], st: _State) -> list[str] | None:
+        """The files, if all of them are in the workspace or temporary."""
+        out: list[str] = []
+        for database in databases:
+            arg = self._path_arg(database)
+            paths = None if arg.glob or arg.value == ":memory:" else self._resolve(arg, st)
+            if paths is None or not all(self._inside(p) or self._in_temp(p) for p in paths):
+                return None
+            out += paths
+        return out
+
+    def _queries(
+        self, databases: tuple[Text, ...], queries: tuple[Text, ...], st: _State
+    ) -> str | None:
+        """Check what the queries do, and note the credentials that they read. Which query goes
+        to which database is not known, so one of them has to fit."""
+        look = self.config.look
+        files = self._database_files(databases, st)
+        if files is None or look is None:
+            return "it opens a database that is not known to be one of the project"
+        for database in databases:
+            self.exposures += self.rules.named(self._path_arg(database), self._reader(st))
+        for query in queries:
+            results = [look.query(f, query, self.config.scripts.databases) for f in files]
+            fitting = [r for r in results if not r.problem]
+            if not fitting:
+                return results[0].problem
+            for column in dict.fromkeys(c for r in fitting for c in r.sensitive):
+                hint = (
+                    f"Name the columns that you need instead of `*`, without `{column}`, or ask "
+                    "for `count(*)`."
+                )
+                self.exposures.append(Exposure(column, False, hint))
+        return None
+
+    def _need_writing(self, databases: tuple[Text, ...], st: _State) -> bool:
+        look = self.config.look
+        files = self._database_files(databases, st) or ()
+        return look is not None and any(look.needs_writing(f) for f in files)
+
+    def _sqlite(self, args: list[Arg], st: _State, text: str) -> Part:
+        """`sqlite3 [OPTIONS] FILE "select ..."`."""
+        rest = list(args)
+        while rest and rest[0].value in _SQLITE_OPTIONS:
+            rest.pop(0)
+        if len(rest) < 2 or any(a.glob or a.value is None or a.is_option for a in rest):
+            return Part(text, Effect.UNKNOWN, "sqlite3 without a file and a query that are literal")
+        statements = [s for a in rest[1:] for s in split_statements(a.value or "")]
+        # `.shell`, `.output`.
+        if any(re.search(r"^\s*\.", a.value or "", re.MULTILINE) for a in rest[1:]):
+            return Part(text, Effect.UNKNOWN, "sqlite3 with a command of its own")
+        database = (known(rest[0].value or ""),)
+        problem = self._queries(database, tuple(known(s) for s in statements), st)
+        if problem is not None:
+            return Part(text, Effect.UNKNOWN, f"sqlite3: {problem}")
+        return Part(
+            text,
+            Effect.READ,
+            "sqlite3: a query that only reads",
+            script=True,
+            needs_writing=self._need_writing(database, st),
+        )
 
     def _sed(self, args: list[Arg], st: _State, text: str, stdin_args: bool) -> Part:
         if stdin_args or any(a.may_be_option for a in args):
@@ -1708,6 +2002,8 @@ class _Walker:
                 self.fed = reached
                 inner = self._argv(inner_args[0], inner_args[1:], st, text, stdin_args=found)
                 self.stage, self.key = replace(find_stage, names=()), None
+                if inner.script:
+                    inner = replace(inner, effect=Effect.UNKNOWN, rule="runs a script")
                 if inner.effect.rank > effect.rank:
                     effect, rule, confined = inner.effect, f"find {value}: {inner.rule}", False
             elif value == "-delete":
