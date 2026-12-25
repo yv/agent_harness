@@ -19,6 +19,25 @@ echo 'OPENROUTER_API_KEY=...' > ~/.config/agent-harness/env   # ANTHROPIC_API_KE
 
 A key already set in the environment takes precedence over that file.
 
+## Quickstart: run in Verre
+
+[Verre](https://github.com/EveningStudy/verre) is a desktop client for coding agents on macOS, Windows and Linux. With the
+setup above done:
+
+1. Install Verre from its [releases](https://github.com/EveningStudy/verre/releases). If macOS blocks it as unverified, run
+   `xattr -cr /Applications/Verre.app`.
+2. In **Settings → Agents**, under **Custom ACP agents**, choose **Add agent** and fill in:
+   - **Name**: `Agent Harness`
+   - **Command**: the absolute path of the launcher, which `echo "$PWD/bin/harness-acp"` prints in this repository
+   - **Extra arguments**: delete the `acp` that is filled in; the launcher adds it itself, and a second one stops the agent
+     from starting
+3. **Save**, then use **Add project** in the sidebar to add the folder of the repository you want to work on.
+4. Start a **New thread** in that project, select `Agent Harness` as the agent, and ask something, for example "Where are the
+   command line arguments parsed?".
+
+If the agent does not start, the thread's **Raw log** shows its error output. A missing `.venv` means that `uv sync` has not
+been run in this repository.
+
 ## Use from an ACP client
 
 The agent is a stdio ACP server. In the client, add a custom agent with:
