@@ -62,6 +62,12 @@ directory, and there is no network, no credential file and no system service suc
 that, you are not asked. Otherwise it is stopped at the first thing that is denied, and the request says what that was.
 This needs an administrator's account, which can follow the system's log; without it, and on Linux, you are asked first.
 
+Commands get the `PATH` that your login shell sets up in the project's directory, so `node` is the version that a new
+terminal has there, whichever version manager selects it. The shell is asked once, when the session starts. Setting
+`PATH` to directories that it already contains needs no approval.
+
+In the sandbox on macOS the services of the system are closed as well: the keychain, the clipboard, preferences.
+
 The tables are `src/agent_harness/permissions/commands.yaml` and `policy.yaml`. Your own
 additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, and the
 `orchestrator` columns `ask`, `accept_edits`, `auto`); they apply to interactive sessions

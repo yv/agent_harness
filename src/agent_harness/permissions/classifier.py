@@ -205,6 +205,8 @@ class ClassifierConfig:
     tables: Tables = field(default_factory=default_tables)
     # The credential files that exist, for reads that do not name their files.
     credentials: CredentialSources = NO_CREDENTIALS
+    # The directories in the shell's `PATH`. Putting one of them first adds no program.
+    path_dirs: frozenset[str] = frozenset()
 
 
 def classify(
@@ -828,6 +830,22 @@ class _Walker:
     def _taints(self, name: str) -> bool:
         return any(fnmatch.fnmatchcase(name, pat) for pat in self.tables.taint_variables)
 
+    def _known_path(self, assignment: str) -> bool:
+        """Whether `PATH=...` only names directories that are in `PATH` already."""
+        match = re.fullmatch(
+            r"PATH=(\"?)([^\"'\\`;*?\[{~]+)\1", assignment.replace("${PATH}", "$PATH")
+        )
+        if match is None or not self.config.path_dirs:
+            return False
+        home = self.config.home
+        for entry in match[2].split(":"):
+            if entry == "$PATH":
+                continue
+            path = re.sub(r"^\$HOME(?=/)", lambda _: home or "$HOME", entry)
+            if posixpath.normpath(path) not in self.config.path_dirs or "$" in path:
+                return False
+        return True
+
     def _assignments(self, node: SgNode, st: _State, parts: list[Part]) -> None:
         nodes = [node] if node.kind() == "variable_assignment" else node.children()
         for assignment in nodes:
@@ -840,7 +858,7 @@ class _Walker:
             st.secret_vars.discard(name)
             if any(self._secret_names(c, st) for c in children[1:]):
                 st.secret_vars.add(name)
-            if self._taints(name):
+            if self._taints(name) and not self._known_path(assignment.text()):
                 part = Part(assignment.text(), Effect.UNKNOWN, f"sets {name}", key=f"{name}=")
                 self._add(parts, st, part)
                 st.taint = f"{name} was set"
@@ -1125,7 +1143,7 @@ class _Walker:
             elif kind == "variable_assignment" and name_node is None:
                 name = re.match(r"\w*", child.text()).group(0)
                 self._words([c for c in child.children() if c.is_named()][1:], st, parts)
-                if self._taints(name):
+                if self._taints(name) and not self._known_path(child.text()):
                     prefix_taint = name
             elif kind in _REDIRECT_KINDS:
                 output = self._redirect(child, st, parts, inputs) or output

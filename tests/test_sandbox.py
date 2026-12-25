@@ -488,3 +488,36 @@ def test_bubblewrap_arguments():
     assert "/denied /etc/hosts" not in lifted
     online = Bubblewrap(dataclasses.replace(LIMITS, network=True), "/denied").arguments()
     assert "--unshare-net" not in online
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="services of macOS")
+@pytest.mark.parametrize("network", [False, True])
+def test_services_of_macos(tmp_path, network):
+    """Which services can be reached. None of them is used."""
+    names = [
+        "com.apple.SecurityServer",
+        "com.apple.securityd.xpc",
+        "com.apple.pasteboard.1",
+        "com.apple.cfprefsd.daemon",
+        "com.apple.coreservices.launchservicesd",
+        "com.apple.FSEvents",
+        "com.apple.SystemConfiguration.configd",
+        "com.apple.TrustEvaluationAgent",  # the system's curl checks certificates with it
+    ]
+    code = (
+        "import ctypes, sys\n"
+        "lib = ctypes.CDLL('/usr/lib/libSystem.dylib')\n"
+        "port = ctypes.c_uint.in_dll(lib, 'bootstrap_port')\n"
+        "for name in sys.argv[1:]:\n"
+        "    if lib.bootstrap_look_up(port, name.encode(), ctypes.byref(ctypes.c_uint())) == 0:\n"
+        "        print(name)\n"
+    )
+    sandbox = make_sandbox(tmp_path, network=network)
+    if sandbox is None:
+        pytest.skip("no process sandbox works on this machine")
+    command = shlex.join([sys.executable, "-c", code, *names])
+    done = subprocess.run(
+        sandbox.wrap(command), shell=True, capture_output=True, text=True, check=True
+    )
+    expected = names[-3:] if network else names[-3:-2]
+    assert done.stdout.split() == expected

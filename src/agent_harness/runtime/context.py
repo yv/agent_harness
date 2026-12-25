@@ -69,6 +69,8 @@ class HarnessContext:
     sandbox: Sandbox | None = None
     # The user of an interactive session, for questions while a command runs.
     approver: Approver | None = None
+    # `PATH` for shell commands; empty for that of this process.
+    path: str = ""
 
     @property
     def sandboxed(self) -> bool:

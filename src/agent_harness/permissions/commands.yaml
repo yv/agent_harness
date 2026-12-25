@@ -353,7 +353,7 @@ access:
   # Need the network, and often keys: the user is asked, and an approved one runs outside.
   network:
     [curl, wget, ssh, scp, sftp, rsync, gh, glab, nc, git push, git fetch, git pull, git clone,
-     git ls-remote, npm publish, npm install, npm i, npm add, npm update, pnpm add, pnpm publish,
+     git ls-remote, npm audit, npm view, npm info, npm show, npm outdated, npm search, npm publish, npm install, npm i, npm add, npm update, pnpm add, pnpm publish,
      yarn add, uv add, uv publish, uv pip, pip install, pip3 install, python -m pip,
      python3 -m pip, brew, cargo publish, cargo install, docker, podman, kubectl, aws, gcloud, az]
   # Fetch what a lock file or manifest of the project names: get the network without a question,

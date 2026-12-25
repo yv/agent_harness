@@ -488,3 +488,50 @@ def test_file_tools_on_git_hooks(tmp_path):
             assert verdict.decision == "refuse"
     gate = policy.orchestrator_gate("auto", tmp_path)
     assert gate.check_call("write_file", {"file_path": ".github/config"}) is None
+
+
+NODE = "/home/me/.fnm/v22/bin"
+
+
+@pytest.mark.parametrize(
+    ("command", "known"),
+    [
+        (f"export PATH={NODE}:$PATH && node_modules/x; git status", True),
+        (f'PATH="{NODE}:${{PATH}}"; git status', True),
+        (f"PATH={NODE}:$PATH git status", True),
+        (f"export PATH={NODE}/:/usr/bin; git status", True),
+        (f"export PATH=/evil:{NODE}:$PATH; git status", False),
+        (f"export PATH=.:{NODE}; git status", False),
+        (f"export PATH={NODE}/../x:$PATH; git status", False),
+        ("export PATH=$X:$PATH; git status", False),
+        ("export PATH=$(pwd):$PATH; git status", False),
+        ("export PATH=; git status", False),
+        (f"export PATH=/evil:$PATH; export PATH={NODE}:$PATH; git status", False),
+        (f"LD_PRELOAD={NODE} git status", False),
+    ],
+)
+def test_a_directory_that_is_in_the_path_already(command, known):
+    gate = default_policy().orchestrator_gate("ask", "/ws", path=f"{NODE}:/usr/bin:/bin")
+    parts = gate.check(command).classification.parts
+    assert (parts[-1].effect == "read") is known
+    # Without knowing the shell's `PATH`, every change of it counts.
+    gate = default_policy().orchestrator_gate("ask", "/ws")
+    assert gate.check(command).classification.parts[-1].effect == "unknown"
+
+
+def test_the_question_is_about_what_is_not_allowed_yet():
+    gate = default_policy().orchestrator_gate("accept_edits", "/ws", contained=True)
+    verdict = gate.check("export PATH=/x:$PATH; foo; bar | tail")
+    assert "`foo`" in verdict.request_text()
+    left = verdict.without(lambda key: key[0] in ("PATH=", "foo"))
+    assert "`bar`" in left.request_text() and [p.text for p in left.asked] == ["bar"]
+    assert verdict.without(lambda key: False) == verdict
+    # Never settled by an earlier answer.
+    verdict = gate.check("rm x; foo")
+    assert "`rm x`" in verdict.without(lambda key: True).request_text()
+
+
+def test_only_the_command_that_needs_the_network_asks_for_it():
+    gate = default_policy().orchestrator_gate("accept_edits", "/ws", contained=True)
+    verdict = gate.check("export PATH=/x:$PATH; npm install 2>&1 | tail -25")
+    assert verdict.access_keys == ("npm install",) and "tail" not in verdict.request_text()

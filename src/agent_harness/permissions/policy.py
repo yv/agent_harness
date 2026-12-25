@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cache
@@ -122,6 +123,7 @@ class Policy:
         writable: tuple[str, ...] | None = None,
         contained: bool = False,
         trial: bool = False,
+        path: str = "",
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -133,6 +135,7 @@ class Policy:
             writable=writable,
             contained=contained,
             trial=trial,
+            path=path,
         )
 
     def subagent_gate(
@@ -175,13 +178,35 @@ class Verdict:
     @property
     def access_keys(self) -> tuple[str, ...]:
         """The command names by which the user can allow the access for the session."""
-        return keys_of(self.code)
+        return keys_of(self._own_code)
+
+    @property
+    def _own_code(self) -> tuple[Part, ...]:
+        """Without the `tail` in `PATH=...; npm test | tail`, which is only unclear because of
+        what was set. It gets the access as well, but it is not what asks for it."""
+        return tuple(p for p in self.code if p.untainted != Effect.READ) or self.code
+
+    def without(self, allowed: Callable[[tuple[str, Effect]], bool]) -> Verdict:
+        """The same question, about a part that the user has not allowed for the session."""
+        if self.wants or self.part is None:
+            return self
+
+        def settled(part: Part) -> bool:
+            if part.flags or part.effect == Effect.DESTRUCTIVE or not part.key:
+                return False
+            return allowed((part.key, part.untainted or part.effect))
+
+        left = [p for p in self.asked if not settled(p)]
+        if not left or not settled(self.part):
+            return self
+        part = max(left, key=lambda p: p.severity)
+        return replace(self, part=part, reason=_describe(part), asked=tuple(left))
 
     def wanting(self, wants: frozenset[str], granted: frozenset[str] = frozenset()) -> Verdict:
         """The question whether this line may have `wants`, on top of what it has."""
         total = self.access | wants | granted
-        names = ", ".join(dict.fromkeys(f"`{_shorten(p.text)}`" for p in self.code))
-        verb = "asks for" if len(self.code) == 1 else "ask for"
+        names = ", ".join(dict.fromkeys(f"`{_shorten(p.text)}`" for p in self._own_code))
+        verb = "asks for" if len(self._own_code) == 1 else "ask for"
         if wants == {OUTSIDE}:
             verb = verb.removesuffix(" for")
         reason = f"{names} {verb} {describe_access(wants)}. {consequences(total)}"
@@ -344,6 +369,8 @@ class Gate:
     contained: bool = False
     # Commands that cannot be classified are tried read-only before the user is asked.
     trial: bool = False
+    # `PATH` of the shell that runs the commands.
+    path: str = ""
 
     @property
     def can_ask(self) -> bool:
@@ -356,6 +383,9 @@ class Gate:
             tables=self.policy.tables,
             protected=self.policy.protected,
             credentials=self.credentials,
+            path_dirs=frozenset(
+                os.path.normpath(p) for p in self.path.split(os.pathsep) if p.startswith("/")
+            ),
         )
         return classify(command, cwd or self.workspace, config)
 
@@ -579,7 +609,16 @@ class Gate:
                 # Among parts with the same decision, name the one with the worst class:
                 # the `rm`, not the `export PATH` in front of it.
                 worse = found == decision and part is not None
-                worse = worse and candidate.severity > part.severity
+                # And rather the command than the variable set for it.
+                worse = worse and (
+                    candidate.severity > part.severity
+                    or (
+                        candidate.severity == part.severity
+                        and is_assignment(part)
+                        and not is_assignment(candidate)
+                        and candidate.untainted not in (Effect.READ, Effect.WRITE)
+                    )
+                )
                 if found == Decision.ASK and candidate not in asked:
                     # What is only unclear because of an earlier part (`PATH=...`) is settled
                     # by the answer about that part.

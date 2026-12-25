@@ -26,7 +26,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer
 
 from agent_harness.bundle import DEFAULT_BUNDLE, Bundle
-from agent_harness.models import ModelSet, env_file
+from agent_harness.models import ModelSet, env_file, shell_env
 from agent_harness.permissions import (
     OUTSIDE,
     CredentialSources,
@@ -50,6 +50,7 @@ from agent_harness.runtime import (
 )
 from agent_harness.runtime.context import current_thread_id
 from agent_harness.runtime.sandbox import Sandbox
+from agent_harness.runtime.terminal import terminal_path
 from agent_harness.trace import TraceRecorder, git_commit, plain, state_dir
 
 _MODES = SessionModeState(
@@ -89,6 +90,7 @@ class _Workspace:
 
     credentials: CredentialSources
     sandbox: Sandbox | None
+    path: str
 
 
 class HarnessServer(AgentServerACP):
@@ -147,7 +149,9 @@ class HarnessServer(AgentServerACP):
         if cwd not in self._workspaces:
             credentials = workspace_credentials(self._policy, cwd)
             sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True)
-            self._workspaces[cwd] = _Workspace(credentials, sandbox)
+            env = shell_env()
+            path = terminal_path(cwd, env) or env.get("PATH", "")
+            self._workspaces[cwd] = _Workspace(credentials, sandbox, path)
         return self._workspaces[cwd]
 
     def _build(self, context: AgentSessionContext) -> CompiledStateGraph:
@@ -161,6 +165,7 @@ class HarnessServer(AgentServerACP):
             credentials=workspace.credentials,
             sandbox=workspace.sandbox,
             approver=self,
+            path=workspace.path,
         )
         if self._handoff_dir is not None:
             ctx.handoff_dir = self._handoff_dir
@@ -259,6 +264,7 @@ class HarnessServer(AgentServerACP):
             cwd,
             credentials=workspace.credentials,
             contained=workspace.sandbox is not None,
+            path=workspace.path,
         )
 
     async def _handle_interrupts(self, *, current_state, session_id, pending_interrupts=None):
@@ -307,6 +313,8 @@ class HarnessServer(AgentServerACP):
             names = [*(key for key, _ in keys), *(access_keys if wants else ())]
             return {"type": "approve", "allowed_before": names}
 
+        if verdict is not None:
+            verdict = verdict.without(lambda k: k[0] in allowed and allowed[k[0]].rank >= k[1].rank)
         chosen = await self._request(
             session_id,
             request_id,

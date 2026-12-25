@@ -804,4 +804,20 @@ Limits:
 - What the command reads goes to the model provider, as with `cat`. Credential files and logins are closed.
 - The format of the log and the profile language are not documented by Apple. A self-test at the start of a session turns trials
   off if either stops working.
-- The sandbox for tests and scripts (phase 7) still reaches the keychain and other system services on macOS.
+
+After the first use in a client (2026-12-25, one session, 47 commands, no wrong result found in the output of a trial):
+
+- [ ] [review] `PATH` of the user's login shell for shell commands (`runtime/terminal.py`), asked once per session
+- [ ] [review] services of macOS closed in every sandbox, not only in a trial
+- [ ] [open] `curl` to this machine, `ps`, `lsof` and `pkill`: the most frequent questions that are left
+
+- **`PATH`:** nearly every question named `export PATH=.../node/bin:$PATH`, because a client started from the Dock has no
+  `node`. The shell is started as for a terminal (`-i -l`) in the project's directory, which covers fnm, nvm, Volta and
+  what the start files add by hand. Relative entries are dropped. `PATH=...` with only directories that are in it already
+  is no longer asked for. Headless runs keep the `PATH` they are started with.
+- **Wording:** a question named `PATH=` though that was allowed for the session, and `tail` as asking for the network.
+  It now names a part that is not allowed yet, and the command that needs the network.
+- **`npm view`, `npm audit`** and the like are known to use the network, so they are not tried first.
+- **Services:** an allowlist (names of users, log, notifications, watching files; with the network also name servers and
+  certificates). Tried with Python, Node, npm, tsc, clang, Go, Rust, Ruby, git, make, and curl over HTTPS. Swift scripts
+  fail in the sandbox with or without it.

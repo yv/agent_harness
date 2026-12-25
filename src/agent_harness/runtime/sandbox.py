@@ -70,9 +70,10 @@ _HERE_DOCUMENTS = (
     '(allow file-write-data (literal "/private/tmp") (literal "/private/var/tmp"))',
 )
 
-# For a trial, what ordinary programs ask the system for when they only read. Every other
-# service stays closed: the clipboard, the keychain, preferences, starting applications.
-_TRIAL_SERVICES = (
+# The services of macOS that ordinary programs need: names of users, the log, notifications
+# about changed settings. Every other one stays closed, in all sandboxes: the clipboard, the
+# keychain, preferences, starting applications.
+_SERVICES = (
     "com.apple.logd",
     "com.apple.system.logger",
     "com.apple.system.notification_center",
@@ -80,11 +81,26 @@ _TRIAL_SERVICES = (
     "com.apple.system.opendirectoryd.membership",
     "com.apple.bsd.dirhelper",
 )
+# Outside a trial also watching files, for development servers and test runners.
+_WATCHING = ("com.apple.FSEvents",)
+# With the network: name servers, proxies and the check of certificates.
+_NETWORKING = (
+    "com.apple.SystemConfiguration.DNSConfiguration",
+    "com.apple.SystemConfiguration.configd",
+    "com.apple.dnssd.service",
+    "com.apple.networkd",
+    "com.apple.trustd",
+    "com.apple.trustd.agent",
+    # The same for the system's curl.
+    "com.apple.TrustEvaluationAgent",
+)
 # Asked for in passing by Node, Ruby and curl, which do the same without an answer.
 _TRIAL_IGNORED = (
     "com.apple.coreservices.launchservicesd",
     "com.apple.analyticsd.messagetracer",
     "com.apple.SystemConfiguration.configd",
+    # The name servers. Asking one is use of the network, and that is noticed.
+    "com.apple.SystemConfiguration.DNSConfiguration",
     # Every program tries it while somebody follows the system's log, as a trial does.
     "com.apple.diagnosticd",
 )
@@ -152,8 +168,17 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
         f"XDG_CACHE_HOME={cache_dir}",
         f"npm_config_cache={cache_dir}/npm",
         f"GOCACHE={cache_dir}/go-build",
-        # Without a network they would otherwise try again, npm for minutes.
-        *([] if limits.network else ["npm_config_fetch_retries=0", "UV_HTTP_RETRIES=0"]),
+        # Without a network they would otherwise try again, npm for minutes. And npm asks for
+        # its own latest version, whatever the command is.
+        *(
+            []
+            if limits.network
+            else [
+                "npm_config_fetch_retries=0",
+                "npm_config_update_notifier=false",
+                "UV_HTTP_RETRIES=0",
+            ]
+        ),
     ]
 
 
@@ -164,6 +189,10 @@ def _lifted(limits: Limits, network: bool, interactive: bool) -> Limits:
         shared_tmp=limits.shared_tmp or interactive,
         localhost=limits.localhost or interactive,
     )
+
+
+def _names(services: tuple[str, ...]) -> str:
+    return " ".join(f'(global-name "{s}")' for s in services)
 
 
 class Seatbelt:
@@ -207,8 +236,11 @@ class Seatbelt:
             "(deny appleevent-send)",
             "(deny job-creation)",
             "(deny lsopen)",
+            "(deny mach-lookup)",
+            f"(allow mach-lookup {_names(_SERVICES + _WATCHING)})",
         ]
         if limits.network:
+            lines.append(f"(allow mach-lookup {_names(_NETWORKING)})")
             lines += rule("deny network-outbound", "literal", limits.sockets)
             lines += rule("deny file-read-data", "subpath", limits.logins)
         else:
@@ -262,9 +294,6 @@ class Seatbelt:
         limits = self.limits
         logged = f'(with message "{tag}")'
 
-        def names(services: tuple[str, ...]) -> str:
-            return " ".join(f'(global-name "{s}")' for s in services)
-
         hidden = " ".join(
             [
                 *(f"(literal {self._quoted(p)})" for p in limits.unreadable),
@@ -283,8 +312,8 @@ class Seatbelt:
                 # `du` turns off downloads from iCloud for itself.
                 '(allow sysctl-write (sysctl-name "vfs.nspace.prevent_materialization"))',
                 "(allow signal (target same-sandbox))",
-                f"(allow mach-lookup {names(_TRIAL_SERVICES)})",
-                f"(deny mach-lookup {names(_TRIAL_IGNORED)} (with no-log))",
+                f"(allow mach-lookup {_names(_SERVICES)})",
+                f"(deny mach-lookup {_names(_TRIAL_IGNORED)} (with no-log))",
                 f"(allow file-write* (subpath {self._quoted(limits.tmp)}))",
                 '(allow file-write* file-ioctl (regex #"^/dev/(null|zero|tty|dtracehelper)$"))',
                 '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
@@ -672,9 +701,11 @@ class SandboxedShellBackend(LocalShellBackend):
         refused = own_loopback and _REFUSED.search(response.output)
         if not needs and not blocked and not waited and not refused:
             return response
+        on_mac = self.sandbox.name == Seatbelt.name
         where = "the workspace, /tmp" if access.interactive else "the workspace"
         note = (
             f"This command ran in a sandbox: it can write only to {where} and $TMPDIR, "
+            + ("macOS services such as the keychain are closed, " if on_mac else "")
             + ("" if access.credentials else "credential files cannot be read, ")
             + f"and the network is {'on' if network else 'off'}"
             + (
