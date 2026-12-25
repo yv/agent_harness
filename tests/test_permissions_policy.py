@@ -6,6 +6,7 @@ import pytest
 
 from agent_harness.headless import headless_permissions
 from agent_harness.permissions import (
+    CredentialSources,
     Decision,
     PolicyError,
     default_policy,
@@ -263,6 +264,22 @@ def test_a_credential_is_named_before_an_unknown_command():
     assert verdict.event()["parts"][0]["exposes"] == ".env"
     text = default_policy().orchestrator_gate("strict", "/ws").check("cat .env").refusal_text()
     assert "`cut -d= -f1 .env`" in text
+
+
+def test_a_search_says_which_file_it_includes():
+    sources = CredentialSources(("/ws/.env",), frozenset({"/ws/.env"}))
+    gate = default_policy().orchestrator_gate("ask", "/ws", credentials=sources)
+    verdict = gate.check(f"cat README.md && grep -rn '{'long|' * 60}' --exclude-dir=.git . | head")
+    text = verdict.request_text()
+    assert text.startswith(
+        "This search includes `.env`, so matching lines would show its values: `grep -rn"
+    )
+    assert "Leave it out with `--exclude=.env`." in verdict.rejection_text()
+    assert gate.check("rg -n KEY").decision == gate.check("git grep KEY").decision == "allow"
+    # A file that is named, and a question that is not about credentials.
+    assert gate.check("cat .env").request_text() == "`cat .env` exposes credentials"
+    assert "`cut -d= -f1 .env`" in gate.check("cat .env").rejection_text()
+    assert gate.check("rm x").rejection_text() is None
 
 
 def test_credentials_by_mode():

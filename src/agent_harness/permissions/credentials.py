@@ -62,6 +62,8 @@ class Exposure:
     path: str | None = None
     # The content goes further than standard output, so a later mask does not help.
     sent: bool = False
+    # The command does not name the file: it reads a directory that contains it.
+    included: bool = False
 
 
 @dataclass(frozen=True)
@@ -547,7 +549,7 @@ class ExposureRules:
 
     def found(self, path: str, base: str, hint: str) -> Exposure:
         relative = _below(base, path) or path
-        return Exposure(relative, self.rules.is_keyed(path), hint, path)
+        return Exposure(relative, self.rules.is_keyed(path), hint, path, included=True)
 
     def named(self, arg: Arg, resolve: Callable[[Arg], list[str] | None]) -> list[Exposure]:
         """Credential files that a word names: `.env`, `@.env`, `file=@.env`, `HEAD:.env`,

@@ -277,8 +277,8 @@ class HarnessServer(AgentServerACP):
                 decisions.append(await self._ask(session_id, gate, interrupt.id, action))
         if decisions:
             self._emit(session_id, "permission_request", requested=requested, decisions=decisions)
-        # Fields beyond the type are for the trace; the graph takes the type alone.
-        return [{"type": decision["type"]} for decision in decisions]
+        # The other fields are for the trace.
+        return [{k: d[k] for k in ("type", "message") if k in d} for d in decisions]
 
     async def _ask(
         self, session_id: str, gate: Gate, request_id: str, action: dict[str, Any]
@@ -332,7 +332,8 @@ class HarnessServer(AgentServerACP):
             decision="reject",
             decided_by="user",
         )
-        return {"type": "reject"}
+        message = verdict.rejection_text() if verdict else None
+        return {"type": "reject", **({"message": message} if message else {})}
 
     async def _request(
         self,

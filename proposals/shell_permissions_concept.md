@@ -612,6 +612,10 @@ As built (2026-12-25): `HarnessServer` handles the requests itself in place of t
 - `python -c` and `curl` can be allowed too, which covers any code or any address. The option names them.
 - File edits are remembered per tool, as before.
 - Kept in memory: a session reopened after a restart asks again.
+- After the first use in a client (2026-12-25): a recursive `grep` that covers `.env` was asked for with the reason cut
+  off. The question now starts with "This search includes `.env`, so matching lines would show its values". When the
+  user rejects a question about a credential, the model gets the reason and the form that works (`--exclude=.env`).
+  The orchestrator's prompt says to search with `grep` (the tool), `rg` or `git grep`, which skip ignored files.
 
 ### Phase 5: local sandbox [review]
 

@@ -213,6 +213,21 @@ async def test_request_shows_the_parts_and_offers_always_only_where_it_may(tmp_p
     assert "hunter2" not in str(model.seen)
 
 
+async def test_after_a_rejection_the_model_is_told_what_works(tmp_path):
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / ".env").write_text("API_KEY=hunter2\n")
+    replies = [
+        call("execute", command="grep -rn API ."),
+        call("execute", call_id="c2", command="rm x"),
+        AIMessage("done"),
+    ]
+    model, _, _, _ = await session(tmp_path, replies, answers=["reject", "reject"])
+    search, other = tool_results(model)
+    assert search.status == "error" and "Leave it out with `--exclude=.env`." in search.text
+    assert "do not repeat it as it is" in search.text
+    assert "Do not retry this tool call" in other.text
+
+
 async def test_always_allow_holds_for_the_command_name_and_class(tmp_path):
     replies = [
         call("execute", command="git init -q . && touch a.txt"),

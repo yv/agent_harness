@@ -203,6 +203,16 @@ class Verdict:
         """What the user is shown with a question."""
         return self.reason or "This command needs approval."
 
+    def rejection_text(self) -> str | None:
+        """What the model is told when the user says no, if the policy knows another way."""
+        if self.part is None or self.part.exposure is None:
+            return None
+        return (
+            "none given. The call was not executed; do not repeat it as it is. The permission "
+            f"check had asked because: {self.reason}. If you still need the rest of it: "
+            f"{self.part.exposure.hint}"
+        )
+
     def refusal_text(self) -> str:
         """The tool result the model gets instead of the command's output."""
         text = f"Not run: {self.reason}"
@@ -274,6 +284,10 @@ def _shorten(text: str) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
+def _included(exposure: Exposure) -> str:
+    return f"This search includes `{exposure.what}`, so matching lines would show its values"
+
+
 def _describe(part: Part) -> str:
     text = _shorten(part.text)
     if PROTECTED in part.flags:
@@ -281,6 +295,9 @@ def _describe(part: Part) -> str:
     if GIT_CONFIG in part.flags:
         return f"`{text}` {_GIT_REASON}"
     if part.exposure is not None:
+        if part.exposure.included:
+            # The file first: the command may be long, and does not show it.
+            return f"{_included(part.exposure)}: `{text}`"
         shown = "" if part.exposure.what in text else f" ({part.exposure.what})"
         return f"`{text}` exposes credentials{shown}"
     detail = "" if part.rule in (part.effect.value, text.split(" ")[0]) else f" ({part.rule})"
@@ -393,7 +410,7 @@ class Gate:
         return ExposureRules(self.policy.tables.credentials, self.credentials, self.home)
 
     def _exposed(self, what: str, exposure: Exposure) -> Verdict | None:
-        reason = f"{what} exposes credentials"
+        reason = _included(exposure) if exposure.included else f"{what} exposes credentials"
         part = Part(what, Effect.READ, "read", frozenset({SECRET}), exposure=exposure)
         if self.setting is None:
             return Verdict(Decision.REFUSE, part=part, reason=reason + ".")
