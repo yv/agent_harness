@@ -552,3 +552,16 @@ def test_services_of_macos(tmp_path, network):
     )
     expected = names[-3:] if network else names[-3:-2]
     assert done.stdout.split() == expected
+
+
+def test_a_workspace_that_is_closed_for_writing():
+    closed = dataclasses.replace(LIMITS, read_only_workspace=True)
+    workspace = LIMITS.workspace
+    assert f"--bind {workspace} {workspace}" in " ".join(Bubblewrap(LIMITS, "/denied").arguments())
+    arguments = Bubblewrap(closed, "/denied").arguments()
+    assert f"--ro-bind {workspace} {workspace}" in " ".join(arguments)
+    assert workspace not in closed.writable and closed.tmp in closed.writable
+    assert not any(
+        arguments[i] == "--bind" and arguments[i + 1].startswith(workspace)
+        for i in range(len(arguments) - 1)
+    )

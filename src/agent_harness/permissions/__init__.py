@@ -1,6 +1,12 @@
 """Automatic permission checks for shell commands (proposals/shell_permissions_concept.md)."""
 
-from agent_harness.permissions.access import CREDENTIALS, NETWORK, OUTSIDE, AccessRules
+from agent_harness.permissions.access import (
+    CREDENTIALS,
+    NETWORK,
+    OUTSIDE,
+    AccessRules,
+    only_scripts,
+)
 from agent_harness.permissions.classifier import (
     LOCAL_CURL,
     PROTECTED,
@@ -73,6 +79,7 @@ __all__ = [
     "find_credentials",
     "load_policy",
     "mcp_servers_file",
+    "only_scripts",
     "requested_access",
     "user_policy_file",
 ]

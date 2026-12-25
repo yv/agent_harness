@@ -158,7 +158,11 @@ async def run_subagent(
         # A subagent is never asked for: its shell profile allows or refuses. Without a
         # profile it has no shell at all.
         gate = ctx.policy.subagent_gate(
-            name, ctx.cwd, liberal=ctx.permissions == "liberal", credentials=ctx.credentials
+            name,
+            ctx.cwd,
+            liberal=ctx.permissions == "liberal",
+            credentials=ctx.credentials,
+            sandboxed=ctx.sandboxed,
         )
         tools = impl.tools(ctx, spec, tracker)
         if gate.profile == "none":

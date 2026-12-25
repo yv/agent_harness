@@ -20,7 +20,7 @@ from agent_harness.runtime.guard import GuardMiddleware, RunTracker
 from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
-from agent_harness.runtime.sandbox import SandboxedShellBackend, can_try
+from agent_harness.runtime.sandbox import PlainShellBackend, SandboxedShellBackend, can_try
 from agent_harness.runtime.subagent import delegation_tool
 from agent_harness.runtime.web import web_tools
 from agent_harness.trace import AGENT_KEY, MODEL_KEY
@@ -46,7 +46,7 @@ def shell_backend(ctx: HarnessContext) -> LocalShellBackend:
         env["PATH"] = ctx.path
     options: dict[str, Any] = {"root_dir": str(ctx.cwd), "virtual_mode": False, "env": env}
     if ctx.sandbox is None:
-        return LocalShellBackend(**options)
+        return PlainShellBackend(**options)
     return SandboxedShellBackend(**options, sandbox=ctx.sandbox)
 
 
@@ -91,6 +91,7 @@ def build_orchestrator(
             credentials=ctx.credentials,
             writable=ctx.sandbox.limits.writable if ctx.sandbox else None,
             mcp=mcp,
+            sandboxed=ctx.sandboxed,
         )
         interrupt_on: dict[str, Any] = {}
     else:
@@ -105,6 +106,7 @@ def build_orchestrator(
             unsandboxed=ctx.sandbox.unsandboxed if ctx.sandbox else (),
             targets=ctx.processes.targets,
             mcp=mcp,
+            sandboxed=ctx.sandboxed,
         )
         interrupt_on = execute_interrupts(gate, ask_for_edits=MODES[mode]["ask_for_edits"])
     permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask, approver=ctx.approver)

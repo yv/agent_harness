@@ -45,3 +45,16 @@ def test_report(tmp_path, monkeypatch, capsys):
     assert "1 hostname hostname is not in the tables" in out
     assert out.endswith("for review 'ls'")
     assert main(["trace", "permissions", "zzz"]) == 1
+
+
+def test_report_says_why_scripts_were_not_accepted(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    scripts = [
+        "python3 -c 'print(1)'",
+        "python3 -c 'import socket'",
+        "python3 -c '\nimport socket'",
+    ]
+    _session(tmp_path, "aaa", [{"type": "user_message", "text": "go"}, *map(_ran, scripts)])
+    assert main(["trace", "permissions"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "accepted by its text: 1" in out and "2 it imports `socket`" in out

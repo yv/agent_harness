@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -352,4 +353,6 @@ async def test_a_download_uses_the_login_of_its_tool_and_nothing_else_does(tmp_p
         download, other = results
         assert download.text.split()[0] == "7" and (token.parent / "model").exists()
         assert client.requests == []
-        assert "hunter2" not in other.text and "denied" in other.text.lower()
+        assert "hunter2" not in other.text
+        # `bwrap` and Seatbelt word it differently.
+        assert re.search("Permission denied|Operation not permitted", other.text)

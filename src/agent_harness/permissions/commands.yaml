@@ -210,11 +210,12 @@ wrappers:
 # Shells: `-c 'literal'` is parsed recursively, anything else is unknown.
 shells: [bash, sh, zsh, dash]
 
-# Interpreters: a file inside the workspace is project code (write); inline code is unknown.
+# Interpreters: a file inside the workspace is project code (write). Inline code is unknown, unless
+# its text passes the lists in scripts.yaml.
 interpreters:
   python: {inline: [-c], skip_options: [-u, -B, -O, -q, -I, -s, -E], modules: [pytest, unittest, mypy, ruff, compileall]}
   python3: python
-  node: {inline: [-e, --eval, -p, --print], skip_options: []}
+  node: {inline: [-e, --eval, -p, --print], skip_options: [--no-warnings, --input-type=module, --input-type=commonjs, --experimental-strip-types, --experimental-sqlite]}
 
 commands:
   # --- output and shell state -------------------------------------------------------------
