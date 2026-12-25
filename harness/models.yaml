@@ -1,23 +1,39 @@
-# Model profiles. Each maps a role to a "provider:model" string.
-# Ids are pinned snapshots, not "latest" aliases, so runs stay comparable.
-default_profile: default
+# Which models the agents use. Each entry is `tag: provider:model`.
+#
+# Agents ask for tags, not for models: the orchestrator in harness.yaml, each subagent in its
+# subagent.yaml. `model: [explore, weak]` takes the `explore` model, or `weak` where `explore`
+# is not filled.
+#
+# `models` is the default set. Every `models_NAME` is an alternative; the ACP client's model
+# selector offers them all, and `--profile NAME` picks one on the command line. A set stands
+# alone: a tag that it leaves out is not taken from `models`.
+#
+# `models` also declares the tags. To add one that the default set does not fill, leave its
+# value empty (`explore:`). A tag that is not listed there is an error, so typos do not pass.
+#
+# Ids are pinned snapshots where the provider has them, so runs stay comparable.
+models:
+  strong: openrouter:deepseek/deepseek-v4.1-flash-1214
+  weak: openrouter:deepseek/deepseek-v4.1-flash-1214
+  explore: openrouter:deepseek/deepseek-v4.1-flash-1214
+  advisor: openrouter:deepseek/deepseek-v4.1-flash-1214   # no agent asks for this yet
 
-profiles:
-  default:
-    label: DeepSeek V4.1 Flash + GLM 5.3 Flash
-    roles:
-      orchestrator: openrouter:deepseek/deepseek-v4.1-flash-1214
-      explorer: openrouter:z-ai/glm-5.3-flash
-  claude:
-    label: Claude Sonnet 5.6 + Haiku 5.5 (comparison)
-    roles:
-      orchestrator: anthropic:claude-sonnet-5-6
-      explorer: anthropic:claude-haiku-5-5
+models_anthropic:
+  strong: openrouter:anthropic/claude-sonnet-5.6
+  weak: openrouter:anthropic/claude-haiku-5.5
+
+models_openai:
+  strong: openrouter:openai/gpt-6.2-sol
+  weak: openrouter:openai/gpt-6-luna
 
 # USD per million tokens, from OpenRouter's model list on 2026-12-25. Used only when the
 # provider's response does not report a cost itself (OpenRouter does report one).
 prices:
   openrouter:deepseek/deepseek-v4.1-flash-1214: {input: 0.02, output: 0.10, cache_read: 0.018}
-  openrouter:z-ai/glm-5.3-flash: {input: 0.075, output: 0.25, cache_read: 0.015}
+  openrouter:anthropic/claude-sonnet-5.6: {input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50}
+  openrouter:anthropic/claude-haiku-5.5: {input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125}
+  openrouter:openai/gpt-6.2-sol: {input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50}
+  openrouter:openai/gpt-6-luna: {input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125}
+  # Not in a set above; for calling Anthropic directly, which does not report the cost.
   anthropic:claude-sonnet-5-6: {input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50}
   anthropic:claude-haiku-5-5: {input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125}

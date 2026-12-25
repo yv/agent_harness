@@ -207,6 +207,21 @@ async def test_session_can_be_reopened_after_restart(tmp_path):
     assert "The discount bug is in pricing.py." in client.text()
 
 
+async def test_model_selector_offers_every_set_in_models_yaml(tmp_path):
+    model = ScriptedModel(replies=[])
+    server = HarnessServer(load_bundle(), models={"orchestrator": model, "explorer": model})
+    client = FakeClient()
+    server.on_connect(client)
+    await server.initialize(protocol_version=1)
+    session = await server.new_session(cwd=str(FIXTURE_REPO))
+    options = {o["id"]: o for o in (c.model_dump() for c in session.config_options)}
+    choices = {o["value"]: o for o in options["model"]["options"]}
+    assert options["model"]["current_value"] == "default"
+    assert list(choices) == ["default", "anthropic", "openai"]
+    assert choices["anthropic"]["name"] == "anthropic: claude-sonnet-5.6 + claude-haiku-5.5"
+    assert "explorer: openrouter:anthropic/claude-haiku-5.5" in choices["anthropic"]["description"]
+
+
 async def test_missing_api_key_is_reported_in_the_conversation(monkeypatch, tmp_path):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     # With stored sessions the agent is assembled when the session is created, before any

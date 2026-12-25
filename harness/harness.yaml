@@ -1,7 +1,9 @@
 # Harness manifest. Every key is checked on load; an unknown key is an error.
-schema: 1
+schema: 2
 
 orchestrator:
+  # Tags from models.yaml; the first one that the chosen set fills is used.
+  model: [strong]
   # Limits for one user turn, including everything delegated in it.
   budget:
     max_steps: 80
@@ -9,9 +11,19 @@ orchestrator:
     max_cost_usd: 2.00
   loop_guard:
     repeat_limit: 3
+  # Whether it gets the user's skills (~/.agents/skills, .agents/skills) and the tools of the
+  # user's MCP servers (`harness mcp list`). `false` opts out.
+  skills: true
+  mcp: true
 
 # Subagents the orchestrator can delegate to; each has a directory under subagents/.
 subagents: [explorer]
+
+# The same settings for all subagents. One subagent can differ: `skills` and `mcp` in its
+# subagent.yaml take precedence. Subagents only get MCP tools that are declared read-only.
+subagent_defaults:
+  skills: true
+  mcp: true
 
 tool_results:
   # Longer tool results are cut before the model sees them; the trace keeps them whole.

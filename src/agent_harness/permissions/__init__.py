@@ -34,6 +34,7 @@ from agent_harness.permissions.policy import (
     Verdict,
     default_policy,
     load_policy,
+    mcp_servers_file,
     requested_access,
     user_policy_file,
 )
@@ -71,6 +72,7 @@ __all__ = [
     "default_tables",
     "find_credentials",
     "load_policy",
+    "mcp_servers_file",
     "requested_access",
     "user_policy_file",
 ]

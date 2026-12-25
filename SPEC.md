@@ -47,7 +47,7 @@ confirmed by whoever implements that part.
 | Orchestration | Hybrid: LLM orchestrator plus pipelines exposed as composite subagents | Section 5 |
 | Delegation | One typed tool per subagent; final results through a `submit_report` tool | S1, M2: tool schemas are the most reliable structured interface across low-cost models |
 | Guard rails | One middleware for budget, loop guard, truncation and result repair, applied to orchestrator and subagents alike | Section 5.6 |
-| Models | Each role names a model in config; OpenRouter and Anthropic supported from day one. Default profile: DeepSeek V4.1 Flash orchestrator with GLM 5.3 Flash subagents. Claude Sonnet with Haiku is a comparison profile only | `langchain-openrouter` (0.3.1), `langchain-anthropic`; section 4.1 |
+| Models | Each agent names model tags, and config fills the tags; OpenRouter and Anthropic supported from day one. Default profile: DeepSeek V4.1 Flash for all agents. Variants: Claude Sonnet with Haiku (`anthropic`), GPT Sol with Luna (`openai`) | `langchain-openrouter` (0.3.1), `langchain-anthropic`; section 4.1 |
 | Benchmarks | SWE-bench Verified subset is primary; Terminal-Bench 2 is secondary | Section 9.2 |
 | Benchmark host | End-to-end suites run on a Linux x86-64 server reached over ssh, with rootless Podman behind the `docker` command as the task sandbox | Section 9.2 |
 | Trace | Native append-only event log; ATIF as the primary export | Section 8 |
@@ -91,6 +91,7 @@ src/agent_harness/
   workflows/                 resolve_issue pipeline
   tools/                     code search, read, exec, patch
   backends/                  ACP client backend, scratch workspace
+  capabilities/              the user's skills and MCP servers (section 4.2)
   acp/                       server, translator, sessions, permissions
   trace/                     recorder, schema, exporters, replay
   eval/                      suites, runner, metrics, experiment store
@@ -110,9 +111,9 @@ Python code holds mechanisms; the bundle holds policy and text.
 harness/
   harness.yaml               manifest: bundle schema version, orchestrator, subagent list,
                              workflow list, middleware parameters, global budgets
-  models.yaml                role → model string and parameters; price table
+  models.yaml                sets of models by tag; price table
   orchestrator/prompt.md
-  subagents/<name>/subagent.yaml    description shown to the orchestrator, model role, tool list,
+  subagents/<name>/subagent.yaml    description shown to the orchestrator, model tags, tool list,
                                     input/output contract names, default strategy, budgets
   subagents/<name>/prompt.md
   subagents/explorer/strategies/<strategy>.md
@@ -132,21 +133,27 @@ Requirements:
 
 ### 4.1 Models
 
-`models.yaml` holds named *profiles*. A profile maps roles (`orchestrator`, `explorer`,
-`reproducer`, `fixer`, `judge`, `reviewer`, `runner`, `proposer`) to `provider:model` strings —
-`openrouter:<vendor>/<model>` or `anthropic:<model-id>` — plus temperature, max tokens and
-thinking settings.
+`models.yaml` holds sets of models. A set maps tags (`strong`, `weak`, `explore`, `advisor`) to
+`provider:model` strings — `openrouter:<vendor>/<model>` or `anthropic:<model-id>`. The key `models`
+is the default set, `models_NAME` a variant; each is a *profile* (`default`, `NAME`). Agents name
+tags, not models: `model: [explore, weak]` in `subagent.yaml` (and under `orchestrator` in
+`harness.yaml`) takes the first tag that the profile fills.
 
-| Profile | Orchestrator | All subagent roles |
+| Profile | `strong` (orchestrator) | `explore`, else `weak` (explorer) |
 |---|---|---|
-| `default` | `openrouter:deepseek/deepseek-v4.1-flash-1214` | `openrouter:z-ai/glm-5.3-flash` |
-| `claude` (comparison only) | `anthropic:claude-sonnet-5-6` | `anthropic:claude-haiku-5-5` |
+| `default` | `openrouter:deepseek/deepseek-v4.1-flash-1214` | the same |
+| `anthropic` | `openrouter:anthropic/claude-sonnet-5.6` | `openrouter:anthropic/claude-haiku-5.5` |
+| `openai` | `openrouter:openai/gpt-6.2-sol` | `openrouter:openai/gpt-6-luna` |
 
-Model ids are pinned to dated snapshots, never `latest` aliases, so results stay comparable.
-Both default models report tool calling, structured output and reasoning support on OpenRouter.
+A variant never falls back to `models`, so that it cannot use another vendor unnoticed. `models`
+declares the tags (an empty value declares without filling); a tag that is not declared there, or an
+agent left without a model in any profile, is a load error. `advisor` is declared but not used yet.
+
+Model ids are pinned snapshots where the provider has them, never `latest` aliases, so results stay
+comparable.
 
 - **M1** A role resolves to a LangChain chat model through one place, `ModelSet.resolve(role)`, which
-  applies the profile, then per-role overrides.
+  applies the profile, then per-role overrides. A role is the name of an agent.
 - **M2** Every model must support tool calling; nothing else is assumed. A subagent's final result
   is always obtained through a mandatory `submit_report` tool whose schema is the output contract,
   so the harness does not depend on provider-specific structured output. Models carry no
@@ -163,6 +170,19 @@ Both default models report tool calling, structured output and reasoning support
   must not assume a strong orchestrator: task validation (S1), budgets and the loop guard apply to
   it as they do to subagents.
 - The `proposer` role (section 9.3) has no default and must be set explicitly.
+
+### 4.2 Skills and MCP servers
+
+Design and reasons: `proposals/skills_mcp_concept.md`.
+
+- **K1** Skills come from `.agents/skills` in the workspace and its parents up to the repository root, then
+  `~/.agents/skills`. An agent loads one with the `read_skill` tool, whose description lists them.
+- **K2** MCP servers come from `$XDG_CONFIG_HOME/agent-harness/mcp.json` only, never from a repository. Their tools
+  are named `mcp__<server>__<tool>` and get a class from the server's annotations, which the permission policy decides
+  on. Subagents only get tools declared read-only.
+- **K3** Remote servers can use OAuth. `harness mcp login` signs in; a session only reports that it is needed.
+- **K4** `skills: false` and `mcp: false` opt out, under `orchestrator` or `subagent_defaults` in `harness.yaml`, or in a
+  `subagent.yaml`, which takes precedence. Eval runs have neither.
 
 ## 5. Subagents and workflows
 
@@ -405,6 +425,9 @@ harness run   TEXT|@FILE [--cwd DIR] [--mode auto|accept_edits|ask]
                                                             cost and trace path on stderr
 harness eval  SUITE [--split dev|holdout] [--limit N] [--tasks ID,ID] [--repeats N]
               [--parallel N] [--resume RUN_DIR] [--remote HOST]
+harness mcp   add NAME (--url URL | -- COMMAND ...) | remove NAME | list
+              | login NAME [--scope SCOPES] | logout NAME
+                                                            the user's MCP servers (section 4.2)
 harness trace list                                         recorded sessions, newest first
 harness trace show SESSION [--events]                      per-agent cost table, handoffs, guard events
 harness trace replay HANDOFF_ID [--cwd DIR]                run a subagent again on a recorded task
@@ -527,7 +550,7 @@ emitted as a patch for human review and never applied automatically.
 | Child-session support varies by client (Zed and Verre claim it; VS Code extensions unchecked) | A4 fallback; test against at least two clients |
 | Cheap models produce invalid structured output | M2 `submit_result` path, S3 repair, measured by the `handoff` suite |
 | Results depend on OpenRouter's choice of upstream provider for a model | Pin provider order in the profile where OpenRouter allows it; record the serving provider per call in the trace |
-| A low-cost orchestrator delegates badly or loops | M6; measured on `tb2`; the `claude` profile shows how much is model and how much is harness |
+| A low-cost orchestrator delegates badly or loops | M6; measured on `tb2`; the `anthropic` profile shows how much is model and how much is harness |
 | Subagent summaries drop what the orchestrator needs | S2 full payload on demand; evidence pointers mandatory |
 
 ## 11. Work packages
@@ -607,7 +630,7 @@ traces and cost; headless runs and the localization benchmark; explorer depth).
 - That four-task run scored 1.00 on file and function recall at $0.0064 per task. Four tasks from
   one repository say the pipeline works; they say nothing yet about localization quality.
 
-**Not verified:** the full dev split, the `claude` profile live, any client other than Verre, and
+**Not verified:** the full dev split, any client other than Verre, and
 languages other than Python in the benchmark.
 
 **Built as specified:** sections 4 (bundle, strict loading, profiles, prices), 5.2 (contracts and
