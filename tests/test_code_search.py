@@ -99,3 +99,20 @@ def test_tools_use_bundle_descriptions_and_return_errors_as_text():
     assert tools["read_span"].invoke({"path": "../x"}).startswith("Error:")
     tools["read_span"].invoke({"path": "pkg/pricing.py", "start": 1, "end": 2})
     assert shown == [("pkg/pricing.py", 1, 2)]
+
+
+def test_credential_files_are_left_out_of_content_searches(tmp_path):
+    (tmp_path / "a.py").write_text("API_KEY = 1\n")
+    (tmp_path / "server.key").write_text("API_KEY\n")
+    (tmp_path / ".env").write_text("API_KEY=hunter2\n")
+    for glob in ("", "*", ".env", "*.key"):
+        text = cs.search_text(tmp_path, "API_KEY", glob=glob).text
+        assert "hunter2" not in text and "server.key" not in text
+    assert cs.files_mentioning(tmp_path, "API_KEY") == ["a.py"]
+    for path in (".env", "server.key"):
+        with pytest.raises(cs.ToolInputError, match="credential file"):
+            cs.read_span(tmp_path, path)
+        with pytest.raises(cs.ToolInputError, match="credential file"):
+            cs.search_text(tmp_path, "API", path=path)
+    # Names may be shown.
+    assert "server.key" in cs.list_dir(tmp_path).text

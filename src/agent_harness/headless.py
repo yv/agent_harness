@@ -15,7 +15,15 @@ from agent_harness.acp.server import base_meta
 from agent_harness.bundle import Bundle
 from agent_harness.contracts import CONTRACTS, ExplorerTask, SubagentResult
 from agent_harness.models import ModelSet
-from agent_harness.runtime import HarnessContext, build_orchestrator, render_handoff, run_subagent
+from agent_harness.permissions import default_policy
+from agent_harness.runtime import (
+    HarnessContext,
+    build_orchestrator,
+    render_handoff,
+    run_subagent,
+    session_sandbox,
+    workspace_credentials,
+)
 from agent_harness.trace import TraceRecorder, git_commit, state_dir
 from agent_harness.trace.show import read_events, total_usage
 
@@ -64,9 +72,9 @@ def headless_permissions(
         return requested or "liberal", None
     if not no_sandbox:
         return None, (
-            "no sandbox is available for shell commands (the local sandbox is not built "
-            "yet), and a run without one is not started by default. Pass --no-sandbox to "
-            "run on your own files under `strict` permissions: commands the policy cannot "
+            "no sandbox works on this machine (macOS: sandbox-exec; Linux: bwrap with user "
+            "namespaces), and a run without one is not started by default. Pass --no-sandbox "
+            "to run on your own files under `strict` permissions: commands the policy cannot "
             "classify and destructive commands are refused."
         )
     if requested == "liberal":
@@ -80,8 +88,10 @@ async def run_orchestrator(ctx: HarnessContext, text: str) -> tuple[str, str]:
     Nothing is asked: `ctx.permissions` decides what runs.
     """
     assert ctx.permissions is not None
+    sandbox = ctx.sandbox
+    stamp = {"sandbox": sandbox.name, "network": sandbox.limits.network} if sandbox else {}
     session_id, config = new_session(
-        ctx, "headless", permissions=ctx.permissions, sandbox=ctx.sandboxed
+        ctx, "headless", permissions=ctx.permissions, **{"sandbox": False, **stamp}
     )
     graph = build_orchestrator(ctx, checkpointer=MemorySaver())
     ctx.emit("user_message", agent="orchestrator", thread_id=session_id, text=text)
@@ -159,10 +169,16 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         return 2
 
     permissions = None
+    credentials = workspace_credentials(default_policy(), cwd)
+    sandbox = None
     if not args.subagent:
         # Only the orchestrator has a shell; a subagent run needs no setting.
+        if not args.no_sandbox:
+            sandbox = session_sandbox(
+                default_policy(), cwd, credentials, interactive=False, network=args.network
+            )
         permissions, problem = headless_permissions(
-            args.permissions, sandboxed=False, no_sandbox=args.no_sandbox
+            args.permissions, sandboxed=sandbox is not None, no_sandbox=args.no_sandbox
         )
         if problem:
             print(f"harness: {problem}", file=sys.stderr)
@@ -170,7 +186,13 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
 
     recorder = TraceRecorder(prices=bundle.prices, base_meta=base_meta(bundle))
     ctx = HarnessContext(
-        bundle=bundle, models=models, cwd=cwd, recorder=recorder, permissions=permissions
+        bundle=bundle,
+        models=models,
+        cwd=cwd,
+        recorder=recorder,
+        permissions=permissions,
+        credentials=credentials,
+        sandbox=sandbox,
     )
     try:
         if args.subagent:

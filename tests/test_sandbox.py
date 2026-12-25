@@ -1,0 +1,490 @@
+"""The process sandbox for shell commands: Seatbelt on macOS, bubblewrap on Linux."""
+
+import asyncio
+import contextlib
+import dataclasses
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fakes import FIXTURE_REPO, ScriptedModel, call
+from langchain_core.messages import AIMessage
+
+from agent_harness.bundle import load_bundle
+from agent_harness.headless import run_orchestrator
+from agent_harness.models import ModelSet
+from agent_harness.permissions import CredentialSources, default_policy
+from agent_harness.runtime import HarnessContext, session_sandbox
+from agent_harness.runtime.sandbox import (
+    Bubblewrap,
+    Limits,
+    SandboxedShellBackend,
+    Seatbelt,
+    ShellAccess,
+    available_sandbox,
+    lacking,
+    make_sandbox,
+    shell_access,
+)
+
+needs_sandbox = pytest.mark.skipif(
+    available_sandbox() is None, reason="no process sandbox works on this machine"
+)
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    root = tmp_path.resolve() / "ws"
+    root.mkdir()
+    (root / ".env").write_text("API_KEY=hunter2\n")
+    (root / "a.txt").write_text("hello\n")
+    return root
+
+
+@pytest.fixture
+def elsewhere():
+    """A directory outside the workspace that is not below /tmp, which has rules of its own
+    (and is where pytest works on Linux)."""
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
+        yield Path(directory).resolve()
+
+
+def shell(workspace, **options):
+    options.setdefault("unreadable", (str(workspace / ".env"),))
+    sandbox = make_sandbox(workspace, **options)
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "SSH_AUTH_SOCK": "/x"}
+    return SandboxedShellBackend(
+        root_dir=str(workspace), virtual_mode=False, env=env, sandbox=sandbox
+    )
+
+
+@needs_sandbox
+def test_writes_stay_in_the_workspace_and_the_temporary_directory(workspace, elsewhere):
+    backend = shell(workspace)
+    assert backend.sandboxed
+    done = backend.execute(
+        "echo x > made.txt && mkdir -p d && mv made.txt d && rm a.txt && ls d "
+        '&& echo t > "$TMPDIR/t" && cat "$TMPDIR/t" && echo gone > /dev/null'
+    )
+    assert (done.exit_code, done.output) == (0, "made.txt\nt\n")
+    outside = elsewhere / "outside.txt"
+    done = backend.execute(f"echo x > {shlex.quote(str(outside))}")
+    assert done.exit_code != 0 and not outside.exists()
+    assert "ran in a sandbox" in done.output and "network is off" in done.output
+    # A link inside the workspace does not lead out.
+    done = backend.execute(f"ln -s {elsewhere} up && echo x > up/outside.txt")
+    assert done.exit_code != 0 and not outside.exists()
+
+
+@needs_sandbox
+def test_credentials_cannot_be_read_by_any_program(workspace):
+    backend = shell(workspace)
+    for command in (
+        "cat .env",
+        f"{shlex.quote(sys.executable)} -c \"print(open('.env').read())\"",
+        "mv .env x; cat x",
+        "ln .env y; cat y",
+        "cp .env z; cat z",
+        "ln -s .env l; cat l",
+    ):
+        done = backend.execute(command)
+        assert done.exit_code != 0 and "hunter2" not in done.output, command
+    assert (workspace / ".env").read_text() == "API_KEY=hunter2\n"
+    assert backend.execute("test -f .env && ls -l .env").exit_code == 0
+
+
+@needs_sandbox
+def test_access_opens_the_sandbox_for_one_command(workspace):
+    backend = shell(workspace)
+    path = str(workspace / ".env")
+    with shell_access(ShellAccess(readable=frozenset({path}))):
+        assert backend.execute("cut -d= -f1 .env").output == "API_KEY\n"
+    outside = workspace.parent / "outside.txt"
+    with shell_access(ShellAccess(outside=True)):
+        assert backend.execute(f"echo x > {shlex.quote(str(outside))}").exit_code == 0
+    assert outside.exists()
+    assert backend.execute("cut -d= -f1 .env").exit_code != 0
+
+
+@needs_sandbox
+@pytest.mark.parametrize("network", [False, True])
+def test_network_is_off_unless_asked_for(workspace, network):
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+
+    def accept():
+        with contextlib.suppress(OSError):  # closed without a connection
+            server.accept()[0].close()
+
+    threading.Thread(target=accept, daemon=True).start()
+    code = f"import socket; socket.create_connection(('127.0.0.1', {port}), 5); print('reached')"
+    done = shell(workspace, network=network).execute(shlex.join([sys.executable, "-c", code]))
+    server.close()
+    assert (done.output == "reached\n") is network
+
+
+@needs_sandbox
+def test_other_processes_cannot_be_stopped(workspace):
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        assert shell(workspace).execute(f"kill {other.pid}").exit_code != 0
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+    assert shell(workspace).execute("sleep 30 & kill $!").exit_code == 0
+
+
+@needs_sandbox
+def test_git_is_writable_for_the_orchestrator_only(workspace):
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    commit = "git add a.txt && git -c user.name=t -c user.email=t@example.com commit -qm x"
+    assert shell(workspace, git_writable=False).execute(commit).exit_code != 0
+    assert shell(workspace).execute(commit).exit_code == 0
+
+
+@needs_sandbox
+def test_nothing_is_left_in_git_that_runs_later(workspace):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=workspace, check=True)
+
+    git("init", "-q")
+    git("config", "user.name", "t")
+    git("config", "user.email", "t@example.com")
+    config = (workspace / ".git" / "config").read_text()
+    backend = shell(workspace)
+    for command in (
+        "echo x > .git/hooks/pre-commit",
+        "mkdir -p .git/hooks && touch .git/hooks/post-commit",
+        "git config core.fsmonitor ./x",
+        "echo '[core]' >> .git/config",
+        "rm -f .git/config && echo x > .git/config",
+        "mv .git g && echo x > g/hooks/pre-commit; mv g .git",
+        "mv .git/hooks h && mkdir .git/hooks",
+        "echo ../other > .git/commondir",
+    ):
+        assert backend.execute(command).exit_code != 0, command
+    assert (workspace / ".git" / "config").read_text() == config
+    assert not (workspace / ".git" / "hooks" / "pre-commit").exists()
+    # Ordinary work with git goes on.
+    done = backend.execute(
+        "git add a.txt && git commit -qm x && git switch -qc other && echo y >> a.txt "
+        "&& git stash -q && git stash pop -q && git commit -qam y && git merge -q HEAD~1 "
+        "&& git tag t && git gc -q && git log --oneline | wc -l"
+    )
+    assert done.exit_code == 0 and done.output.strip() == "2", done.output
+
+
+@needs_sandbox
+def test_a_worktree_keeps_its_link_and_a_new_repository_can_be_made(workspace):
+    assert shell(workspace).execute("git init -q . && test -f .git/config").exit_code == 0
+    shutil.rmtree(workspace / ".git")
+    (workspace / ".git").write_text("gitdir: /elsewhere\n")
+    assert shell(workspace).execute("echo 'gitdir: x' > .git").exit_code != 0
+
+
+@needs_sandbox
+def test_hooks_cannot_be_made_where_there_are_none(workspace):
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    shutil.rmtree(workspace / ".git" / "hooks")
+    backend = shell(workspace)
+    assert backend.execute("mkdir -p .git/hooks && echo x > .git/hooks/pre-commit").exit_code != 0
+    assert not (workspace / ".git" / "hooks" / "pre-commit").exists()
+    assert backend.execute("git status --short").exit_code == 0
+
+
+@needs_sandbox
+def test_logins_of_other_tools_with_the_network(workspace, monkeypatch, tmp_path):
+    home = tmp_path.resolve() / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id_test").write_text("hunter2")
+    (home / ".git-credentials").write_text("hunter2")
+    monkeypatch.setenv("HOME", str(home))
+    backend = shell(workspace, network=True)
+    for name in (".ssh/id_test", ".git-credentials"):
+        done = backend.execute(f"cat {shlex.quote(str(home / name))}")
+        assert done.exit_code != 0 and "hunter2" not in done.output
+
+
+@needs_sandbox
+@pytest.mark.skipif(not os.path.isdir("/run/user"), reason="no runtime directories here")
+@pytest.mark.parametrize("network", [False, True])
+def test_sockets_of_the_users_services_are_hidden(workspace, network):
+    """The session bus and the socket of rootless podman would start programs outside."""
+    done = shell(workspace, network=network).execute("ls -A /run/user")
+    assert (done.exit_code, done.output) == (0, "<no output>")
+
+
+@needs_sandbox
+def test_ssh_agent_is_not_passed_in(workspace):
+    assert shell(workspace).execute('echo "[$SSH_AUTH_SOCK]"').output == "[]\n"
+
+
+@needs_sandbox
+def test_exit_code_and_timeout_come_through(workspace):
+    backend = shell(workspace)
+    assert backend.execute("exit 3").exit_code == 3
+    done = backend.execute("echo before; sleep 30", timeout=1)
+    assert done.exit_code == 124 and "before" in done.output
+
+
+@needs_sandbox
+async def test_a_running_command_is_cancelled(workspace):
+    backend = shell(workspace)
+    task = asyncio.create_task(backend.aexecute("sleep 2; touch late.txt"))
+    await asyncio.sleep(0.5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(2)
+    assert not (workspace / "late.txt").exists()
+
+
+@needs_sandbox
+def test_the_tests_of_a_repository_pass_inside(tmp_path):
+    root = tmp_path.resolve() / "repo"
+    shutil.copytree(FIXTURE_REPO, root)
+    (root / "test_sandboxed.py").write_text(
+        "from pkg import pricing\n\n"
+        "def test_it(tmp_path):\n"
+        "    (tmp_path / 'x').write_text(pricing.__name__)\n"
+    )
+    done = shell(root, unreadable=()).execute(
+        shlex.join([sys.executable, "-m", "pytest", "-q", "test_sandboxed.py"])
+    )
+    assert done.exit_code == 0, done.output
+    assert "1 passed" in done.output
+
+
+@needs_sandbox
+def test_policy_files_are_hidden_only_without_a_user(workspace):
+    guarded = workspace / "policy.yaml"
+    guarded.write_text("x: 1\n")
+    policy = dataclasses.replace(default_policy(), protected=(str(guarded),))
+    for interactive in (True, False):
+        sandbox = session_sandbox(policy, workspace, CredentialSources(), interactive=interactive)
+        backend = SandboxedShellBackend(
+            root_dir=str(workspace), virtual_mode=False, env=dict(os.environ), sandbox=sandbox
+        )
+        assert (backend.execute("cat policy.yaml").exit_code == 0) is interactive
+        assert backend.execute("echo y > policy.yaml").exit_code != 0
+
+
+@needs_sandbox
+async def test_liberal_run_in_the_real_sandbox(tmp_path, workspace):
+    outside = tmp_path.resolve() / "outside.txt"
+    bundle = load_bundle()
+    python = shlex.quote(sys.executable)
+    model = ScriptedModel(
+        replies=[
+            call("execute", command=f"{python} -c \"open('made.txt','w').write('x')\""),
+            call("execute", call_id="c2", command=f"{python} -c \"open('{outside}','w')\""),
+            call("execute", call_id="c3", command=f"{python} -c \"print(open('.env').read())\""),
+            call("execute", call_id="c4", command="cut -d= -f1 .env"),
+            call("execute", call_id="c5", command="rm a.txt"),
+            AIMessage("done"),
+        ]
+    )
+    credentials = CredentialSources((str(workspace / ".env"),))
+    ctx = HarnessContext(
+        bundle=bundle,
+        models=ModelSet(bundle, bundle.profile(None), instances={"orchestrator": model}),
+        cwd=workspace,
+        handoff_dir=tmp_path / "handoffs",
+        permissions="liberal",
+        credentials=credentials,
+        sandbox=session_sandbox(default_policy(), workspace, credentials, interactive=False),
+        recorder=_recorder(tmp_path),
+    )
+    await run_orchestrator(ctx, "go")
+    results = [m for m in model.seen[-1] if m.type == "tool"]
+    assert (workspace / "made.txt").exists() and not outside.exists()
+    assert "hunter2" not in str(model.seen)
+    assert results[3].text.strip().startswith("API_KEY")
+    assert not (workspace / "a.txt").exists()
+
+
+def _recorder(tmp_path):
+    from agent_harness.trace import TraceRecorder
+
+    return TraceRecorder(tmp_path / "sessions")
+
+
+# --- access in an interactive session ----------------------------------------------------
+
+
+@needs_sandbox
+def test_access_lifts_single_limits(workspace):
+    code = "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)"
+    connect = shlex.join([sys.executable, "-c", code + ".connect(('192.0.2.1', 9))"])
+    backend = shell(workspace)
+
+    def run(command, **options):
+        access = ShellAccess(interactive=True, blocked=set(), **options)
+        with shell_access(access):
+            return backend.execute(command), access.blocked
+
+    assert run(connect)[1] == {"network"}
+    assert run(connect, credentials=True)[1] == {"network"}
+    done, blocked = run(connect, network=True)
+    assert (done.exit_code, blocked) == (0, set())
+    done, blocked = run("cat .env", network=True)
+    assert blocked == {"credentials"} and "hunter2" not in done.output
+    assert "network is on" in done.output and "argument `access`" in done.output
+    assert run("cat .env", credentials=True)[0].output == "API_KEY=hunter2\n"
+    # The exit code of a pipeline is that of its last command.
+    assert run("cat .env 2>&1 | tail -1")[1] == {"credentials"}
+    # Nothing is blamed on the sandbox if the command succeeded or failed by itself.
+    assert run("echo connect EPERM") == (backend.execute("echo connect EPERM"), set())
+    assert run("exit 3")[0].output == backend.execute("exit 3").output
+
+
+@needs_sandbox
+def test_servers_on_this_machine_without_the_network(workspace):
+    (workspace / "local.py").write_text(
+        "import socket\n"
+        "for host in ('', '127.0.0.1'):\n"
+        "    server = socket.create_server((host, 0))\n"
+        "    socket.create_connection(('localhost', server.getsockname()[1]), 5)\n"
+        "own = socket.socket(socket.AF_UNIX)\n"
+        "own.bind('own.sock')\n"
+        "print('ok')\n"
+        "try:\n"
+        "    socket.getaddrinfo('example.com', 80)\n"
+        "except OSError:\n"
+        "    print('no names')\n"
+    )
+    command = shlex.join([sys.executable, "local.py"])
+    with shell_access(ShellAccess(interactive=True, blocked=set())):
+        assert shell(workspace).execute(command).output == "ok\nno names\n"
+
+
+@needs_sandbox
+def test_a_server_that_already_runs(workspace):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        code = f"import socket; socket.create_connection(('127.0.0.1', {server.getsockname()[1]}))"
+        with shell_access(ShellAccess(interactive=True, blocked=set())):
+            done = shell(workspace).execute(shlex.join([sys.executable, "-c", code]))
+    if sys.platform == "darwin":
+        assert done.exit_code == 0
+    else:  # it has a loopback of its own, and the agent is told
+        assert done.exit_code != 0
+        assert "except for servers that the command itself starts" in done.output
+
+
+@needs_sandbox
+@pytest.mark.skipif(sys.platform == "darwin", reason="only bwrap has its own process namespace")
+def test_background_processes_end_with_the_command(workspace):
+    script = "import time; time.sleep(1); open('late', 'w')"
+    command = shlex.join([sys.executable, "-c", script]) + " > /dev/null 2>&1 &"
+    assert shell(workspace).execute(command).exit_code == 0
+    time.sleep(1.5)
+    assert not (workspace / "late").exists()
+
+
+@needs_sandbox
+def test_tmp_is_writable_in_an_interactive_session(workspace):
+    backend = shell(workspace)
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        command = f"echo x > {directory}/out"
+        if sys.platform == "darwin":  # with bwrap, /tmp is the directory of the run
+            assert backend.execute(command).exit_code != 0
+        with shell_access(ShellAccess(interactive=True)):
+            assert backend.execute(command).exit_code == 0
+        assert os.path.exists(f"{directory}/out")
+
+
+@pytest.mark.parametrize(
+    ("output", "needs"),
+    [
+        ("Error: connect EPERM 127.0.0.1:5432 - Local (0.0.0.0:0)", {"network"}),
+        ("Error: listen EPERM: operation not permitted 0.0.0.0:3000", {"network"}),
+        (
+            (
+                "PermissionError: [Errno 1] Operation not permitted (while attempting to bind on "
+                "address ('127.0.0.1', 0))"
+            ),
+            {"network"},
+        ),
+        ("getaddrinfo ENOTFOUND registry.npmjs.org", {"network"}),
+        ("curl: (6) Could not resolve host: example.com", {"network"}),
+        (
+            "    sock.connect(sa)\n    ~~~~^^^^\nPermissionError: [Errno 1] Operation not permitted",
+            {"network"},
+        ),
+        ("PermissionError: [Errno 1] Operation not permitted: '.env'", {"credentials"}),
+        ("Error: EPERM: operation not permitted, open '/ws/.env'", {"credentials"}),
+        ("cat: /ws/.env.local: Operation not permitted", set()),
+        ("touch: /etc/x: Operation not permitted", set()),
+        ("AssertionError: 1 != 2, see .env", set()),
+    ],
+)
+def test_what_a_failed_command_lacked(output, needs):
+    assert lacking(output, network=False, unreadable=("/ws/.env",)) == needs
+    assert lacking(output, network=True, unreadable=()) == set()
+
+
+# --- the translation, on any platform ----------------------------------------------------
+
+LIMITS = Limits(
+    workspace="/ws",
+    tmp="/run-dir/tmp",
+    unreadable=("/etc/hosts",),
+    read_only=("/etc/passwd",),
+    sockets=("/etc/shells",),
+)
+
+
+def test_seatbelt_profile():
+    profile = Seatbelt(LIMITS).profile()
+    assert '(allow file-write* (subpath "/ws") (subpath "/run-dir/tmp"))' in profile
+    assert '(deny file-read-data (literal "/etc/hosts"))' in profile
+    assert profile.endswith("(deny network*)")
+    assert "file-read-data" not in Seatbelt(LIMITS).profile(frozenset({"/etc/hosts"}))
+    online = Seatbelt(dataclasses.replace(LIMITS, network=True)).profile()
+    assert "(deny network*)" not in online
+    assert '(deny network-outbound (literal "/etc/shells"))' in online
+    odd = Seatbelt(dataclasses.replace(LIMITS, workspace='/w"s')).profile()
+    assert '(subpath "/w\\"s")' in odd
+
+
+def test_logins_are_closed_while_the_network_is_on():
+    limits = dataclasses.replace(LIMITS, logins=("/usr/lib", "/etc/group"))
+    online = dataclasses.replace(limits, network=True)
+    rule = '(deny file-read-data (subpath "/usr/lib") (subpath "/etc/group"))'
+    assert rule in Seatbelt(online).profile() and rule not in Seatbelt(limits).profile()
+    arguments = " ".join(Bubblewrap(online, "/denied").arguments())
+    assert "--tmpfs /usr/lib --ro-bind /denied /etc/group" in arguments
+    assert "/etc/group" not in " ".join(Bubblewrap(limits, "/denied").arguments())
+
+
+def test_bubblewrap_with_the_shared_tmp():
+    shared = dataclasses.replace(LIMITS, shared_tmp=True)
+    arguments = " ".join(Bubblewrap(shared, "/denied").arguments())
+    assert "--bind /tmp /tmp --bind /ws /ws --bind /run-dir/tmp /run-dir/tmp" in arguments
+    assert '(subpath "/private/tmp")' in Seatbelt(shared).profile()
+    assert '(subpath "/private/tmp")' not in Seatbelt(LIMITS).profile()
+
+
+def test_bubblewrap_arguments():
+    arguments = " ".join(Bubblewrap(LIMITS, "/denied").arguments())
+    assert "--unshare-net" in arguments and "--ro-bind / /" in arguments
+    assert "--bind /run-dir/tmp /tmp --bind /ws /ws" in arguments
+    assert "--ro-bind /etc/passwd /etc/passwd" in arguments
+    assert "--ro-bind /denied /etc/hosts" in arguments
+    assert "--ro-bind /denied /etc/shells" in arguments
+    git = dataclasses.replace(LIMITS, pinned=("/ws/.git",), read_only=("/ws/.git/hooks",))
+    arguments = " ".join(Bubblewrap(git, "/denied").arguments())
+    assert "--bind /ws/.git /ws/.git --tmpfs /ws/.git/hooks --remount-ro" in arguments
+    lifted = " ".join(Bubblewrap(LIMITS, "/denied").arguments(frozenset({"/etc/hosts"})))
+    assert "/denied /etc/hosts" not in lifted
+    online = Bubblewrap(dataclasses.replace(LIMITS, network=True), "/denied").arguments()
+    assert "--unshare-net" not in online

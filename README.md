@@ -40,31 +40,52 @@ when the tables cannot tell), and the mode decides what is asked:
 | file edits | ask | run | run |
 | `read` commands (`grep`, `ls`, `git status`) | run | run | run |
 | `write` commands (`mkdir`, `git commit`, `pytest`) | ask | run | run |
-| `unknown` commands (`python -c`, `curl`) | ask | ask | run |
+| `unknown` commands (`python -c`, `./script.sh`) | ask | ask | run |
 | `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace and `/tmp`) | ask | ask | ask |
+| writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
+| commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
+| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool) | ask | ask | ask |
+
+A request says which part of the command it is about. "Always allow" remembers the command name
+and subcommand (`git commit`) for the session; it is not offered for destructive commands and
+credentials. Commands that mask the values (`cut -d= -f1 .env`) are ordinary reads. `read` commands
+run in a sandbox where the machine has one, so that a wrong table entry cannot write. The API keys of
+the harness itself are not in the shell's environment.
+
+Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`) also run in the sandbox: no network
+except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
+are asked whether it may run again with it, once or for the session. `npm ci`, `uv sync` and similar get the network
+without a question, but no credentials. Which commands get what is in the section `access` of `commands.yaml`.
 
 The tables are `src/agent_harness/permissions/commands.yaml` and `policy.yaml`. Your own
 additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, and the
 `orchestrator` columns `ask`, `accept_edits`, `auto`); they apply to interactive sessions
 only. A change to one of these files by the agent is always asked for.
- Sessions are stored, so a chat can be reopened after a restart from
+
+Sessions are stored, so a chat can be reopened after a restart from
 the folder it was started in.
 
 ## Use from the command line
 
 ```sh
-uv run harness run "Why does the total go up with SAVE10?" --cwd path/to/repo --no-sandbox
+uv run harness run "Why does the total go up with SAVE10?" --cwd path/to/repo
 uv run harness run --subagent explorer --kind edit_localization "..." --cwd path/to/repo
 uv run harness trace list
 uv run harness trace show <session-id-prefix> --events
 uv run harness trace replay <handoff-id>        # rerun a subagent on a recorded task
+uv run harness trace permissions                # what the shell policy does with recorded commands
 ```
 
 `harness run` without `--subagent` runs the orchestrator. Nobody can be asked, so a
 permissions setting takes the place of the mode: `strict` refuses `unknown` and `destructive`
 commands and tells the model why; `liberal` runs and records them, and is offered only
-inside a sandbox. The sandbox is not built yet, so for now the run stops unless you pass
-`--no-sandbox`, which runs on your files under `strict`. File edits are not asked for.
+inside a sandbox, where it is the default. Credentials are refused in both.
+
+The sandbox is the operating system's own: `sandbox-exec` on macOS, `bwrap` (bubblewrap) on Linux.
+Commands can write to the workspace and to `$TMPDIR` only, cannot read
+credential files, and have no network unless you pass `--network`; install a project's dependencies
+before the run. Where no sandbox works, the run stops unless you pass `--no-sandbox`, which runs on
+your files under `strict`. File edits are not asked for.
 
 ## Benchmark the explorer
 
@@ -89,12 +110,12 @@ grouped by cause, and each task's full trace.
 |---|---|
 | `harness/` | The bundle: model profiles and prices, prompts, subagent settings, explorer strategies, tool descriptions. Edit these to change behaviour; every run is stamped with the bundle's hash |
 | `src/agent_harness/contracts/` | Typed tasks and results |
-| `src/agent_harness/runtime/` | Orchestrator, subagent runner, budget and loop guard |
+| `src/agent_harness/runtime/` | Orchestrator, subagent runner, budget and loop guard, sandbox for shell commands |
 | `src/agent_harness/subagents/explorer/` | Explorer: strategy selection, pre-passes, evidence check |
 | `src/agent_harness/tools/code_search.py` | The eight search tools |
 | `src/agent_harness/acp/` | ACP server, on top of `deepagents-acp` |
 | `src/agent_harness/trace/` | Trace recorder and `trace` commands |
-| `src/agent_harness/permissions/` | Permission policy for shell commands: classifier, command tables (`commands.yaml`), decisions per mode and subagent profiles (`policy.yaml`) |
+| `src/agent_harness/permissions/` | Permission policy for shell commands: classifier, credential rules, command tables (`commands.yaml`), decisions per mode and subagent profiles (`policy.yaml`) |
 | `src/agent_harness/eval/` | Benchmark runner, localization suite, experiment store |
 | `proposals/` | One file per proposal, holding the reasoning and the state of the work; convention in [proposals/README.md](proposals/README.md) |
 | `scripts/proposals_board.py` | Board over the proposals: `--check` lints them, `--serve` shows them on 127.0.0.1:8765, `--html PATH` writes one read-only page |

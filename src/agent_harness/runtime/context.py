@@ -10,7 +10,15 @@ from langgraph.config import get_config
 
 from agent_harness.bundle import Bundle
 from agent_harness.models import ModelSet
-from agent_harness.permissions import Policy, default_policy
+from agent_harness.permissions import (
+    NO_CREDENTIALS,
+    CredentialSources,
+    Policy,
+    default_policy,
+    find_credentials,
+)
+from agent_harness.runtime.permissions import Approver
+from agent_harness.runtime.sandbox import Sandbox, make_sandbox
 from agent_harness.trace import TraceRecorder, state_dir
 
 
@@ -20,6 +28,27 @@ def current_thread_id() -> str | None:
         return get_config().get("configurable", {}).get("thread_id")
     except RuntimeError:
         return None
+
+
+def workspace_credentials(policy: Policy, cwd: Path | str) -> CredentialSources:
+    return find_credentials(cwd, policy.tables.credentials, Path.home())
+
+
+def session_sandbox(
+    policy: Policy,
+    cwd: Path | str,
+    credentials: CredentialSources,
+    *,
+    interactive: bool,
+    network: bool = False,
+) -> Sandbox | None:
+    """The orchestrator's sandbox, or None where none works.
+
+    The policy files cannot be written in any session. In a run without a user they cannot be
+    read either; an interactive session may show them, as `cat` on them is allowed there.
+    """
+    hidden = credentials.paths if interactive else (*credentials.paths, *policy.protected)
+    return make_sandbox(cwd, unreadable=hidden, read_only=policy.protected, network=network)
 
 
 @dataclass
@@ -34,8 +63,17 @@ class HarnessContext:
     policy: Policy = field(default_factory=default_policy)
     # For a run without a user: `strict` or `liberal`. None in an interactive session.
     permissions: str | None = None
-    # True if shell commands run inside a sandbox (the condition for `liberal`).
-    sandboxed: bool = False
+    # The credential files of the workspace, found once per session.
+    credentials: CredentialSources = NO_CREDENTIALS
+    # The sandbox for shell commands; None if they run directly on the machine.
+    sandbox: Sandbox | None = None
+    # The user of an interactive session, for questions while a command runs.
+    approver: Approver | None = None
+
+    @property
+    def sandboxed(self) -> bool:
+        """The condition for `liberal`."""
+        return self.sandbox is not None
 
     def emit(
         self,

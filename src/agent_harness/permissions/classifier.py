@@ -23,7 +23,22 @@ from typing import Any
 import yaml
 from ast_grep_py import SgNode, SgRoot
 
+from agent_harness.permissions.credentials import (
+    MASKS_ALL,
+    MASKS_VALUES,
+    NO_CREDENTIALS,
+    CredentialRules,
+    CredentialSources,
+    Exposure,
+    ExposureRules,
+    environment_exposure,
+    mask_of,
+    variable_exposure,
+)
+
 PROTECTED = "protected"
+SECRET = "secret"
+GIT_CONFIG = "git_config"
 TABLES_PATH = Path(__file__).with_name("commands.yaml")
 
 MAX_LOOP_WORDS = 32
@@ -61,6 +76,19 @@ class Part:
     # For a part that writes or deletes paths: True if every target is a literal path inside
     # the workspace, False if one is outside or cannot be resolved. None without targets.
     confined: bool | None = None
+    # The credential whose content the part shows; set together with the flag `secret`.
+    exposure: Exposure | None = None
+    # Command name and subcommand (`git commit`), by which the user can allow it for a
+    # session. None where that would not say what is allowed.
+    key: str | None = None
+    # The effect on its own, if the part is `unknown` only because of what ran before it
+    # (`export PATH=...`).
+    untainted: Effect | None = None
+
+    @property
+    def severity(self) -> int:
+        """Which of several parts to name: a flag counts like a destructive effect."""
+        return max(self.effect.rank, Effect.DESTRUCTIVE.rank if self.flags else 0)
 
 
 @dataclass(frozen=True)
@@ -69,6 +97,8 @@ class Classification:
     effect: Effect
     parts: tuple[Part, ...]
     flags: frozenset[str] = frozenset()
+    # Credential files that the line reads without showing their values.
+    masked: tuple[str, ...] = ()
 
     @property
     def deciding(self) -> Part | None:
@@ -87,6 +117,7 @@ class Tables:
     standard_dirs: frozenset[str]
     null_targets: frozenset[str]
     temp_dirs: tuple[str, ...] = ()
+    credentials: CredentialRules = field(default_factory=CredentialRules)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Tables:
@@ -111,6 +142,7 @@ class Tables:
             standard_dirs=frozenset(data.get("standard_dirs") or ()),
             null_targets=frozenset(data.get("null_targets") or ()),
             temp_dirs=tuple(posixpath.normpath(d) for d in data.get("temp_dirs") or ()),
+            credentials=CredentialRules.from_dict(data.get("credentials") or {}),
         )
 
 
@@ -165,6 +197,8 @@ class ClassifierConfig:
     # or deletes one of them carries the flag `protected`.
     protected: tuple[str, ...] = ()
     tables: Tables = field(default_factory=default_tables)
+    # The credential files that exist, for reads that do not name their files.
+    credentials: CredentialSources = NO_CREDENTIALS
 
 
 def classify(
@@ -181,6 +215,7 @@ def classify(
         effect=strictest(*(p.effect for p in parts)),
         parts=tuple(parts),
         flags=frozenset().union(*(p.flags for p in parts)),
+        masked=tuple(sorted(walker.masked)),
     )
 
 
@@ -194,6 +229,8 @@ class Arg:
     text: str
     value: str | None
     glob: bool = False
+    # Credential variables that the word expands.
+    secrets: tuple[str, ...] = ()
 
     @property
     def is_option(self) -> bool:
@@ -218,9 +255,39 @@ class _State:
     taint: str | None = None
     # Inside a pipeline a `cd` may run in a subshell: it adds a directory, it does not replace.
     cd_adds: bool = False
+    # Variables that were given the value of a credential variable.
+    secret_vars: set[str] = field(default_factory=set)
+    # In a pipeline: the command reads a pipe, and the credential files the stage before names.
+    piped: bool = False
+    names: tuple[str, ...] = ()
 
     def copy(self) -> _State:
-        return _State(self.dirs, dict(self.vars), self.taint, self.cd_adds)
+        return _State(
+            self.dirs,
+            dict(self.vars),
+            self.taint,
+            self.cd_adds,
+            set(self.secret_vars),
+            self.piped,
+            self.names,
+        )
+
+
+@dataclass(frozen=True)
+class _Stage:
+    """What a statement does with the content it gets from a pipe or an input redirect."""
+
+    effect: Effect
+    mask: str | None = None
+    # It does not print its input at all (`read`, `test`).
+    swallows: bool = False
+    # Nor its arguments.
+    silent: bool = False
+    # Credential files whose names it prints, for an `xargs` behind it.
+    names: tuple[str, ...] = ()
+    # Where its standard output goes if redirected: `kept` (nowhere, or a file in the
+    # workspace) or `sent` (anywhere else).
+    output: str | None = None
 
 
 _WORD_KINDS = {
@@ -268,9 +335,13 @@ _CLOSERS = {
     "test_command": ("]",),
 }
 
+_REDIRECT_KINDS = {"file_redirect", "herestring_redirect", "heredoc_redirect"}
 _BLOCK_KINDS = {"if_statement", "elif_clause", "else_clause", "do_group", "negated_command"}
 _GLOB_CHARS = set("*?[")
 _ASSIGNING_BUILTINS = {"read", "printf", "getopts", "mapfile", "readarray"}
+# Stages that hand on the file names they read.
+_NAME_FILTERS = {"sort", "head", "tail", "uniq", "cat"}
+_TRANSPARENT_WRAPPERS = {"env", "time", "timeout", "nohup", "nice", "command"}
 _FIND_WRITES = {"-fprint", "-fprint0", "-fprintf", "-fls"}
 
 _SED_ADDRESS = r"(?:\d+|\$|/(?:[^/\\]|\\.)*/)"
@@ -305,6 +376,13 @@ class _Walker:
         self.workspace = posixpath.normpath(config.workspace)
         self.protected = tuple(posixpath.normpath(p) for p in config.protected)
         self.flags: set[str] = set()
+        self.rules = ExposureRules(self.tables.credentials, config.credentials, config.home)
+        self.masked: set[str] = set()
+        # Set while one simple command is classified, read when its part is built.
+        self.exposures: list[Exposure] = []
+        self.stage = _Stage(Effect.READ)
+        self.key: str | None = None
+        self.fed: tuple[str, ...] = ()
 
     # --- entry ---------------------------------------------------------------------------
 
@@ -322,11 +400,18 @@ class _Walker:
         seen: set[tuple] = set()
         unique = []
         for p in parts:
-            key = (p.text, p.effect, p.rule, p.confined)
+            key = (p.text, p.effect, p.rule, p.confined, p.flags)
             if key not in seen:
                 seen.add(key)
                 unique.append(p)
         return unique
+
+    def _inner(self, script: str, st: _State) -> list[Part]:
+        """The parts of a command line inside this one (`bash -c`, `eval`, a backtick)."""
+        walker = _Walker(self.config)
+        parts = walker.line(script, st.copy(), self.depth + 1)
+        self.masked |= walker.masked
+        return parts
 
     def _malformed(self, node: SgNode) -> str | None:
         kind = node.kind()
@@ -349,7 +434,12 @@ class _Walker:
 
     def _add(self, parts: list[Part], st: _State, part: Part) -> None:
         if st.taint and part.effect.rank < Effect.UNKNOWN.rank:
-            part = replace(part, effect=Effect.UNKNOWN, rule=f"{part.rule}, after {st.taint}")
+            part = replace(
+                part,
+                effect=Effect.UNKNOWN,
+                rule=f"{part.rule}, after {st.taint}",
+                untainted=part.effect,
+            )
         parts.append(part)
 
     def _sequence(self, nodes: list[SgNode], st: _State, parts: list[Part]) -> None:
@@ -362,21 +452,19 @@ class _Walker:
             if st.dirs != before:
                 st.dirs = _union(before, st.dirs)
 
-    def _statement(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+    def _statement(self, node: SgNode, st: _State, parts: list[Part]) -> _Stage | None:
+        """Add the parts of a statement. The stage is None for a compound statement."""
         kind = node.kind()
         if kind == "comment":
-            return
+            return None
         if kind == "command":
-            self._command(node, st, parts)
+            return self._command(node, st, parts)
         elif kind == "list":
             self._list(node, st, parts)
         elif kind == "pipeline":
-            was = st.cd_adds
-            st.cd_adds = True
-            self._sequence(node.children(), st, parts)
-            st.cd_adds = was
+            return self._pipeline(node, st, parts)
         elif kind == "redirected_statement":
-            self._redirected(node, st, parts)
+            return self._redirected(node, st, parts)
         elif kind in ("subshell", "command_substitution", "process_substitution"):
             inner = st.copy()
             self._sequence(node.children(), inner, parts)
@@ -394,7 +482,9 @@ class _Walker:
         elif kind == "case_statement":
             self._case(node, st, parts)
         elif kind == "test_command":
+            start = len(parts)
             self._words(node.children(), st, parts)
+            self._absorb(parts, start, _Stage(Effect.READ, swallows=True))
         elif kind in ("variable_assignment", "variable_assignments"):
             self._assignments(node, st, parts)
         elif kind == "declaration_command":
@@ -410,6 +500,46 @@ class _Walker:
                 st.vars.pop(child.text(), None)
         else:
             self._add(parts, st, Part(node.text(), Effect.UNKNOWN, f"unhandled: {kind}"))
+        return None
+
+    def _pipeline(self, node: SgNode, st: _State, parts: list[Part]) -> _Stage | None:
+        outer = (st.cd_adds, st.piped, st.names)
+        st.cd_adds = True
+        start = len(parts)
+        stage = None
+        stages = [c for c in node.children() if c.is_named() and c.kind() != "comment"]
+        for i, child in enumerate(stages):
+            before, here = st.dirs, len(parts)
+            stage = self._statement(child, st, parts)
+            if st.dirs != before:
+                st.dirs = _union(before, st.dirs)
+            if stage is None:
+                stage = _Stage(strictest(*(p.effect for p in parts[here:])))
+            if i:
+                self._absorb(parts, start, stage, here)
+            st.piped, st.names = True, stage.names
+        st.cd_adds, st.piped, st.names = outer
+        # A redirect behind a pipeline belongs to its last command.
+        return stage
+
+    def _absorb(self, parts: list[Part], start: int, stage: _Stage, end: int | None = None) -> None:
+        """Let `stage` read what the parts from `start` to `end` print."""
+        for i in range(start, len(parts) if end is None else end):
+            exposure = parts[i].exposure
+            if exposure is None or exposure.sent:
+                continue
+            masks = stage.mask == MASKS_ALL or (stage.mask == MASKS_VALUES and exposure.keyed)
+            if masks or stage.swallows or stage.output == "kept":
+                if exposure.path:
+                    self.masked.add(exposure.path)
+                parts[i] = replace(parts[i], flags=parts[i].flags - {SECRET}, exposure=None)
+            elif stage.effect != Effect.READ or stage.output == "sent":
+                parts[i] = replace(parts[i], exposure=replace(exposure, sent=True))
+
+    def _take_over(self, inner: list[Part]) -> None:
+        """Carry the flags of an inner command line over to the command that runs it."""
+        self.flags.update(*(p.flags for p in inner))
+        self.exposures += [p.exposure for p in inner if p.exposure]
 
     def _list(self, node: SgNode, st: _State, parts: list[Part]) -> None:
         children = node.children()
@@ -499,7 +629,24 @@ class _Walker:
         )
         if value is not None and braces:
             value = None
-        return Arg(text, value, glob)
+        return Arg(text, value, glob, self._secret_names(node, st))
+
+    def _secret_names(self, node: SgNode, st: _State) -> tuple[str, ...]:
+        """Credential variables whose value the word shows. `${X:+set}` and `${#X}` do not."""
+        kind = node.kind()
+        if kind in ("command_substitution", "process_substitution"):
+            return ()  # classified as a command of its own
+        out: list[str] = []
+        if kind in ("simple_expansion", "expansion"):
+            match = re.match(r"\$\{?(#?)!?(\w+)(:?\+)?", node.text().strip())
+            if match and not match.group(1) and not match.group(3):
+                name = match.group(2)
+                known = name in st.vars
+                if not known and (name in st.secret_vars or self.rules.rules.is_variable(name)):
+                    out.append(name)
+        for child in node.children():
+            out += self._secret_names(child, st)
+        return tuple(dict.fromkeys(out))
 
     def _literal(self, node: SgNode, st: _State) -> tuple[str | None, bool]:
         kind = node.kind()
@@ -570,8 +717,12 @@ class _Walker:
             name = re.match(r"\w*", assignment.text()).group(0)
             st.vars.pop(name, None)
             self._words(children[1:], st, parts)
+            st.secret_vars.discard(name)
+            if any(self._secret_names(c, st) for c in children[1:]):
+                st.secret_vars.add(name)
             if self._taints(name):
-                self._add(parts, st, Part(assignment.text(), Effect.UNKNOWN, f"sets {name}"))
+                part = Part(assignment.text(), Effect.UNKNOWN, f"sets {name}", key=f"{name}=")
+                self._add(parts, st, part)
                 st.taint = f"{name} was set"
 
     def _declaration(self, node: SgNode, st: _State, parts: list[Part]) -> None:
@@ -596,23 +747,60 @@ class _Walker:
                 if not child.text().startswith("-"):
                     assigned = True
         if not assigned:
-            # `export -p` and a bare `export` print the environment (phase 3: flag `secret`).
-            self._add(parts, st, Part(node.text(), Effect.UNKNOWN, "prints variables"))
+            # `export -p` and a bare `export` print the environment.
+            part = Part(node.text(), Effect.READ, "prints variables")
+            self._add(parts, st, self._exposing(part, [environment_exposure()]))
 
     # --- redirects -----------------------------------------------------------------------
 
-    def _redirected(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+    def _redirected(self, node: SgNode, st: _State, parts: list[Part]) -> _Stage | None:
+        start = len(parts)
+        stage = None
+        output = None
+        inputs: list[Part] = []
         for child in node.children():
             if not child.is_named():
                 continue
-            self._redirect_or_statement(child, st, parts)
+            if child.kind() in _REDIRECT_KINDS:
+                output = self._redirect(child, st, parts, inputs) or output
+            else:
+                stage = self._statement(child, st, parts)
+        return self._settle(parts, start, stage, output, inputs, st)
 
-    def _redirect_or_statement(self, child: SgNode, st: _State, parts: list[Part]) -> None:
+    def _settle(
+        self,
+        parts: list[Part],
+        start: int,
+        stage: _Stage | None,
+        output: str | None,
+        inputs: list[Part],
+        st: _State,
+    ) -> _Stage | None:
+        """Apply the redirects of a statement to the credentials that go through it."""
+        here = len(parts)
+        for part in inputs:
+            self._add(parts, st, part)
+        if inputs:
+            worst = strictest(*(p.effect for p in parts[start:here]))
+            self._absorb(parts, here, stage or _Stage(worst))
+        if output is None:
+            return stage
+        # Only where the content goes matters here, not what the command does to its input.
+        self._absorb(parts, start, _Stage(Effect.READ, output=output))
+        return replace(stage or _Stage(Effect.READ), output=output)
+
+    def _redirect(
+        self, child: SgNode, st: _State, parts: list[Part], inputs: list[Part]
+    ) -> str | None:
+        """Classify a redirect. Credentials it feeds in are added to `inputs`; the result says
+        where it sends standard output (see `_Stage.output`)."""
         kind = child.kind()
+        output = None
         if kind == "file_redirect":
-            self._file_redirect(child, st, parts)
+            output = self._file_redirect(child, st, parts, inputs)
         elif kind == "herestring_redirect":
             self._words(child.children(), st, parts)
+            self._feed(child, st, inputs)
         elif kind == "heredoc_redirect":
             for sub in child.children():
                 if not sub.is_named() or sub.kind() in ("heredoc_start", "heredoc_end"):
@@ -622,10 +810,30 @@ class _Walker:
                         [c for c in sub.children() if c.kind() != "heredoc_content"], st, parts
                     )
                     self._heredoc_backticks(child, sub, st, parts)
+                    self._feed(sub, st, inputs)
+                elif sub.kind() in _REDIRECT_KINDS:
+                    output = self._redirect(sub, st, parts, inputs) or output
                 else:
-                    self._redirect_or_statement(sub, st, parts)
-        else:
-            self._statement(child, st, parts)
+                    # `cat <<EOF | sh`: the grammar puts the rest of the line in here.
+                    here = len(parts)
+                    stage = self._statement(sub, st, parts)
+                    worst = strictest(*(p.effect for p in parts[here:]))
+                    self._absorb(inputs, 0, stage or _Stage(worst))
+        return output
+
+    def _feed(self, node: SgNode, st: _State, inputs: list[Part]) -> None:
+        """Credential variables in the text of a here-document or here-string."""
+        exposures = [variable_exposure(name) for name in self._secret_names(node, st)]
+        if exposures:
+            part = Part(node.text(), Effect.READ, "text for the command")
+            inputs.append(self._exposing(part, exposures))
+
+    @staticmethod
+    def _exposing(part: Part, exposures: list[Exposure]) -> Part:
+        """Flag a part. Of several credentials, name the one that is hardest to mask."""
+        shown = min(exposures, key=lambda e: e.keyed)
+        shown = replace(shown, sent=any(e.sent for e in exposures))
+        return replace(part, flags=part.flags | {SECRET}, exposure=shown)
 
     def _heredoc_backticks(
         self, redirect: SgNode, body: SgNode, st: _State, parts: list[Part]
@@ -639,36 +847,53 @@ class _Walker:
             self._add(parts, st, Part(body.text(), Effect.UNKNOWN, "unfinished backtick"))
             return
         for inner in pieces[1::2]:
-            for part in _Walker(self.config).line(inner, st.copy(), self.depth + 1):
+            for part in self._inner(inner, st):
                 self._add(parts, st, part)
 
-    def _file_redirect(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+    def _file_redirect(
+        self, node: SgNode, st: _State, parts: list[Part], inputs: list[Part]
+    ) -> str | None:
         text = node.text()
         named = [c for c in node.children() if c.is_named() and c.kind() != "file_descriptor"]
         self._words(named, st, parts)
         operator = re.match(r"\d*\s*([<>&|]+)", text)
         op = operator.group(1) if operator else ""
         if named and op in ("<", "<&"):
-            return  # input
+            exposures = self.rules.named(self._arg(named[0], st), self._reader(st))
+            if exposures:
+                part = Part(text, Effect.READ, "input from a file")
+                inputs.append(self._exposing(part, exposures))
+            return None
         if not named or ">" not in op:
             self._add(parts, st, Part(text, Effect.UNKNOWN, "unhandled: redirect"))
-            return
+            return None
         target = named[0]
         if "&" in op and target.kind() == "number":
-            return  # to a file descriptor
+            return None  # to a file descriptor
         arg = self._arg(target, st)
         if arg.value == "-" and "&" in op:
-            return
+            return None
+        descriptor = re.match(r"\d*", text).group(0)
+        standard = descriptor in ("", "1")
         if arg.value is not None and not arg.glob and self._is_null_target(arg.value):
-            return
+            return "kept" if standard and arg.value == "/dev/null" else None
         where = self._locate([arg], st)
         self._note_protected([arg], st)
         flags = self._take_flags()
         if where == "inside":
-            part = Part(text, Effect.WRITE, "redirect to a file", flags, confined=True)
+            part = Part(
+                text, Effect.WRITE, "redirect to a file", flags, confined=True, key="> FILE"
+            )
             self._add(parts, st, part)
         elif where == "temp":
-            part = Part(text, Effect.WRITE, "redirect to a temporary file", flags, confined=False)
+            part = Part(
+                text,
+                Effect.WRITE,
+                "redirect to a temporary file",
+                flags,
+                confined=False,
+                key="> FILE",
+            )
             self._add(parts, st, part)
         elif where == "outside":
             self._add(
@@ -682,18 +907,25 @@ class _Walker:
                 st,
                 Part(text, Effect.UNKNOWN, "redirect target is not literal", confined=False),
             )
+        if not standard:
+            return None
+        return "kept" if where == "inside" else "sent"
 
     def _is_null_target(self, path: str) -> bool:
         return path in self.tables.null_targets or path.startswith("/dev/fd/")
 
     # --- paths ---------------------------------------------------------------------------
 
-    def _resolve(self, arg: Arg, st: _State) -> list[str] | None:
+    def _reader(self, st: _State):
+        """How the credential rules resolve a word: a glob may match `..`."""
+        return lambda arg: self._resolve(arg, st, reading=True)
+
+    def _resolve(self, arg: Arg, st: _State, reading: bool = False) -> list[str] | None:
         """Absolute paths `arg` may name, one per possible directory; None if not literal."""
         value = arg.value
         if value is None or value == "":
             return None
-        if arg.glob:
+        if arg.glob and not reading:
             # A pattern stays inside the directory it is written in, unless a component can
             # match `..` (`.*` does in older shells).
             for component in value.split("/"):
@@ -710,6 +942,8 @@ class _Walker:
         """Remember that a write or delete target is, contains or may match a protected path."""
         for arg in args:
             for path in self._resolve(arg, st) or ():
+                if is_git_config(path, glob=arg.glob):
+                    self.flags.add(GIT_CONFIG)
                 for guarded in self.protected:
                     hit = path == guarded or guarded.startswith(path.rstrip("/") + "/")
                     hit = hit or path.startswith(guarded + "/")
@@ -753,8 +987,11 @@ class _Walker:
 
     # --- simple commands -----------------------------------------------------------------
 
-    def _command(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+    def _command(self, node: SgNode, st: _State, parts: list[Part]) -> _Stage | None:
         text = node.text()
+        start = len(parts)
+        output = None
+        inputs: list[Part] = []
         name_node = None
         arg_nodes: list[SgNode] = []
         prefix_taint = None
@@ -770,24 +1007,73 @@ class _Walker:
                 self._words([c for c in child.children() if c.is_named()][1:], st, parts)
                 if self._taints(name):
                     prefix_taint = name
-            elif kind in ("file_redirect", "herestring_redirect", "heredoc_redirect"):
-                self._redirect_or_statement(child, st, parts)
+            elif kind in _REDIRECT_KINDS:
+                output = self._redirect(child, st, parts, inputs) or output
             else:
                 self._words([child], st, parts)
                 arg_nodes.append(child)
         if name_node is None:
-            return
+            return None
         inner = [c for c in name_node.children() if c.is_named()]
         name_arg = self._arg(inner[0], st) if len(inner) == 1 else Arg(name_node.text(), None)
         args = [self._arg(n, st) for n in arg_nodes]
         self.flags.clear()
+        self.exposures = []
+        self.stage = _Stage(Effect.UNKNOWN)
+        self.key = None
+        self.fed = st.names
         part = self._argv(name_arg, args, st, text, stdin_args=False)
+        # Arguments from substitutions: what the command does with them decides.
+        stage = replace(self.stage, effect=part.effect)
+        self._absorb(parts, start, replace(stage, mask=None, swallows=stage.silent))
         flags = self._take_flags()
-        if flags:
-            part = replace(part, flags=part.flags | flags)
+        part = replace(part, flags=part.flags | flags, key=self.key)
+        if self.exposures:
+            if part.effect != Effect.READ:
+                self.exposures = [replace(e, sent=True) for e in self.exposures]
+            part = self._exposing(part, self.exposures)
         if prefix_taint and part.effect.rank < Effect.UNKNOWN.rank:
             part = replace(part, effect=Effect.UNKNOWN, rule=f"sets {prefix_taint} for the command")
         self._add(parts, st, part)
+        return self._settle(parts, start, stage, output, inputs, st)
+
+    def _note_command(self, name: str, args: list[Arg], st: _State, stdin_args: bool) -> None:
+        """Work out the credentials a command shows, what it masks, and its key."""
+        rules = self.rules.rules
+        listed = next((a.value for a in args if not a.is_option), None) if name == "git" else None
+        label = f"git {listed}" if listed else name
+        exposures = self.rules.of_command(
+            name,
+            args,
+            resolve=self._reader(st),
+            outside=lambda arg: self._locate([arg], st) != "inside",
+            piped=st.piped,
+            fed=self.fed if stdin_args else (),
+        )
+        mask = mask_of(name, args)
+        for exposure in exposures:
+            if mask == MASKS_ALL or (mask == MASKS_VALUES and exposure.keyed):
+                if exposure.path:
+                    self.masked.add(exposure.path)
+            else:
+                self.exposures.append(exposure)
+        names: tuple[str, ...] = ()
+        if name in _NAME_FILTERS and not any(not a.is_option for a in args):
+            names = st.names
+        elif name in ("ls", "echo", "printf") or (mask == MASKS_ALL and name != "wc"):
+            shown = [e for a in args for e in self.rules.named(a, self._reader(st))]
+            names = tuple(e.path for e in (*shown, *exposures) if e.path)
+        self.stage = _Stage(
+            Effect.READ,
+            # With xargs the input is arguments, not text that the command filters.
+            mask=None if stdin_args else mask,
+            swallows=not stdin_args
+            and name != "tee"
+            and (name in rules.silent or label in rules.no_content),
+            silent=name in rules.silent,
+            names=names,
+        )
+        self.key = _command_key(self.tables, name, args)
 
     def _argv(
         self, name_arg: Arg, args: list[Arg], st: _State, text: str, stdin_args: bool
@@ -795,13 +1081,20 @@ class _Walker:
         """Classify a command given as name and arguments. May change `st` (cd, taint)."""
         tables = self.tables
         name = name_arg.value
+        base_name = posixpath.basename(name or "")
+        if base_name not in tables.wrappers and not (base_name == "uv" and "run" in _values(args)):
+            self._note_command(base_name, args, st, stdin_args)
         if name is None or name_arg.glob or name == "":
+            self.key = None
             return Part(text, Effect.UNKNOWN, "command name is not literal")
         if "/" in name:
             directory, base = posixpath.split(name)
             if directory not in tables.standard_dirs:
+                self.key = name
                 return Part(text, Effect.UNKNOWN, "command given by path")
             name = base
+        if name == "git" and _sets_git_config(args):
+            self.flags.add(GIT_CONFIG)
         if name in tables.shell_state_commands:
             part = Part(text, Effect.UNKNOWN, f"{name} changes the shell")
             if name in ("eval", "trap") and args and not stdin_args:
@@ -809,8 +1102,8 @@ class _Walker:
                 words = args if name == "eval" else args[:1]
                 if all(a.value is not None and not a.glob for a in words):
                     script = " ".join(a.value for a in words)
-                    inner = _Walker(self.config).line(script, st.copy(), self.depth + 1)
-                    self.flags.update(*(p.flags for p in inner))
+                    inner = self._inner(script, st)
+                    self._take_over(inner)
                     worst = strictest(*(p.effect for p in inner))
                     if worst == Effect.DESTRUCTIVE:
                         deciding = next(p for p in inner if p.effect == worst)
@@ -825,6 +1118,7 @@ class _Walker:
                 st.vars.pop(arg.value, None)
                 if self._taints(arg.value):
                     st.taint = st.taint or f"{arg.value} was set"
+                    self.key = None
                     return Part(text, Effect.UNKNOWN, f"sets {arg.value}")
         if stdin_args and (name in tables.shells or name in tables.interpreters):
             return Part(text, Effect.UNKNOWN, f"{name} with arguments the line does not show")
@@ -994,12 +1288,17 @@ class _Walker:
             if rest:
                 rest.pop(0)
         if not rest:
+            self.key = label
+            if label == "env":
+                self.exposures.append(environment_exposure())
             if "empty" in spec:
                 return Part(text, Effect(spec["empty"]), label)
             effect = strictest(Effect.UNKNOWN, Effect(floor or "read"))
             return Part(text, effect, f"{label} without a command")
         stdin_args = stdin_args or bool(spec.get("stdin_args"))
         inner = self._argv(rest[0], rest[1:], st, text, stdin_args=stdin_args)
+        if label not in _TRANSPARENT_WRAPPERS and self.key:
+            self.key = f"{label} {self.key}"
         effect, rule, confined = inner.effect, f"{label}: {inner.rule}", inner.confined
         if spec.get("keep_unlisted") and not stdin_args:
             # An entry point or a script of the project: its code is in the workspace.
@@ -1015,6 +1314,7 @@ class _Walker:
         return Part(text, effect, rule, confined=confined)
 
     def _shell(self, name: str, args: list[Arg], st: _State, text: str) -> Part:
+        self.key = None
         for i, arg in enumerate(args):
             if arg.value is None or not arg.is_option:
                 break
@@ -1022,9 +1322,8 @@ class _Walker:
                 script = args[i + 1] if i + 1 < len(args) else None
                 if script is None or script.value is None:
                     return Part(text, Effect.UNKNOWN, f"{name} -c: command line is not literal")
-                depth = self.depth
-                inner = _Walker(self.config).line(script.value, st.copy(), depth + 1)
-                self.flags.update(*(p.flags for p in inner))
+                inner = self._inner(script.value, st)
+                self._take_over(inner)
                 effect = strictest(*(p.effect for p in inner))
                 deciding = next((p for p in inner if p.effect == effect), None)
                 rule = f"{name} -c: {deciding.rule}" if deciding else f"{name} -c"
@@ -1121,6 +1420,12 @@ class _Walker:
                 break
             starts.append(arg)
         effect, rule, confined = Effect.READ, "find", None
+        origins = [(a.value, p) for a in starts for p in self._resolve(a, st, True) or ()]
+        if not starts:
+            origins = [(".", d) for d in sorted(st.dirs or ())]
+        reached = self.rules.find_reaches(origins, args[len(starts) :])
+        self.stage = replace(self.stage, names=reached)
+        find_stage = self.stage
         i = len(starts)
         while i < len(args):
             value = args[i].value
@@ -1135,7 +1440,9 @@ class _Walker:
                 i = end + 1
                 if not inner_args:
                     return Part(text, Effect.UNKNOWN, f"find {value} without a command")
+                self.fed = reached
                 inner = self._argv(inner_args[0], inner_args[1:], st, text, stdin_args=found)
+                self.stage, self.key = replace(find_stage, names=()), None
                 if inner.effect.rank > effect.rank:
                     effect, rule, confined = inner.effect, f"find {value}: {inner.rule}", False
             elif value == "-delete":
@@ -1177,3 +1484,102 @@ def _option_matches(key: str, value: str) -> bool:
     if len(key) == 2:
         return not value.startswith("--") and key[1] in value[1:]
     return value == key
+
+
+# What git runs or obeys the next time it is called: hooks, and programs named in the
+# configuration. `commondir` and `gitdir` send it elsewhere for both, and the last two hold the
+# same files for submodules and worktrees.
+_GIT_CONFIG = ("hooks", "config", "config.worktree", "commondir", "gitdir", "modules", "worktrees")
+
+
+def is_git_config(path: str, *, glob: bool = False) -> bool:
+    """Whether writing or moving `path` changes the hooks or the configuration of a repository.
+
+    `.git` as a whole counts: it can be replaced, and in a worktree it is a file that says where
+    the repository is. The comparison ignores case, as the file system may.
+    """
+    names = path.lower().split("/")
+
+    def matches(name: str, pattern: str) -> bool:
+        if not glob:
+            return name == pattern
+        # In the shell `*` does not match a leading dot.
+        return pattern[:1] in (".", *name[:1], *"*?[") and fnmatch.fnmatchcase(name, pattern)
+
+    for i, name in enumerate(names):
+        if matches(".git", name) and name.startswith("."):
+            below = names[i + 1] if i + 1 < len(names) else ""
+            if not below or any(matches(entry, below) for entry in _GIT_CONFIG):
+                return True
+    return False
+
+
+_GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"}
+
+
+def _sets_git_config(args: list[Arg]) -> bool:
+    """`git config` in any form that is not known to only read."""
+    rest = list(args)
+    while rest and rest[0].is_option:
+        takes_value = rest.pop(0).value in ("-C", "-c", "--git-dir", "--work-tree")
+        if takes_value and rest:
+            rest.pop(0)
+    if not rest or rest[0].value != "config":
+        return False
+    if any(a.value is None for a in rest):
+        return True
+    values = [a.value for a in rest[1:]]
+    if _GIT_CONFIG_READS & set(values) or values[:1] in (["get"], ["list"]):
+        return False
+    options = [v for v in values if v.startswith("-")]
+    scopes = {"--global", "--local", "--system", "--worktree", "--show-origin", "--show-scope"}
+    # `git config user.name` prints the value.
+    return bool(set(options) - scopes) or len(values) - len(options) != 1
+
+
+def _values(args: list[Arg]) -> list[str | None]:
+    return [a.value for a in args[:1]]
+
+
+def _command_key(tables: Tables, name: str, args: list[Arg]) -> str | None:
+    """Command name and subcommand, as the user would say what to allow."""
+    if name in tables.shell_state_commands and name not in ("source", "."):
+        return None
+    entry = tables.commands.get(name)
+    words = [name]
+    rest = list(args)
+    while entry is not None and "subcommands" in entry:
+        while rest and rest[0].is_option and rest[0].value not in entry["subcommands"]:
+            rest.pop(0)
+        if not rest:
+            break
+        if rest[0].value is None:
+            return None
+        words.append(rest[0].value)
+        entry = entry["subcommands"].get(rest.pop(0).value, {})
+    if words[1:] == ["run"] and name in ("npm", "pnpm", "yarn"):
+        # The script is what runs, not npm.
+        if not rest or rest[0].value is None:
+            return None
+        words.append(rest[0].value)
+    elif name == "make" and rest and not rest[0].is_option:
+        if rest[0].value is None:
+            return None
+        words.append(rest[0].value)
+    elif name in tables.interpreters:
+        inline = tables.interpreters[name].get("inline") or ()
+        shown = [a.value for a in rest]
+        first = next((i for i, a in enumerate(rest) if not a.is_option or a.value in inline), None)
+        if "-m" in shown[:first]:
+            words += ["-m", *shown[shown.index("-m") + 1 :][:1]]
+        elif first is not None:
+            words.append(shown[first])
+        if None in words:
+            return None
+    elif entry is None and name not in ("sed", "find") and rest and not rest[0].is_option:
+        # A command that is not in the tables may have subcommands.
+        if rest[0].value is None:
+            return None
+        words.append(rest[0].value)
+    key = " ".join(words)
+    return key if len(key) <= 80 and "\n" not in key else None

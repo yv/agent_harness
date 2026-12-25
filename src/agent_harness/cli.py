@@ -51,12 +51,17 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["strict", "liberal"],
         help="what the orchestrator's shell may do, since nobody can be asked: 'strict' "
         "refuses commands the policy cannot classify and destructive ones; 'liberal' runs "
-        "and records them, inside a sandbox only (default: liberal)",
+        "and records them, inside a sandbox only (default: liberal in the sandbox)",
     )
     run.add_argument(
         "--no-sandbox",
         action="store_true",
         help="run shell commands without a sandbox, under 'strict' permissions",
+    )
+    run.add_argument(
+        "--network",
+        action="store_true",
+        help="let sandboxed shell commands use the network (default: off)",
     )
     run.add_argument("--role-model", action="append", metavar="ROLE=MODEL")
     run.add_argument("--json", action="store_true", help="print the full result as JSON")
@@ -79,6 +84,14 @@ def build_parser() -> argparse.ArgumentParser:
     show = trace_commands.add_parser("show", help="summarize one session")
     show.add_argument("session", help="session id, a unique prefix of one, or a directory")
     show.add_argument("--events", action="store_true", help="also print the event timeline")
+    permissions = trace_commands.add_parser(
+        "permissions", help="replay the permission policy over recorded shell commands"
+    )
+    permissions.add_argument("sessions", nargs="*", help="sessions to use (default: all)")
+    permissions.add_argument("--limit", type=int, default=25, help="length of the lists")
+    permissions.add_argument(
+        "--reads", action="store_true", help="also print every command classified as read"
+    )
     replay = trace_commands.add_parser(
         "replay", help="run a subagent again on the task of a recorded handoff"
     )
@@ -103,8 +116,12 @@ def main(argv: list[str] | None = None) -> int:
             return list_sessions()
         if args.trace_command == "show":
             return show_session(args.session, events=args.events)
+        if args.trace_command == "permissions":
+            from agent_harness.trace.permissions import permissions_command
 
-    from agent_harness.acp.server import env_file
+            return permissions_command(args.sessions, limit=args.limit, reads=args.reads)
+
+    from agent_harness.models import env_file
 
     # Variables already in the environment win over the file.
     load_dotenv(env_file())

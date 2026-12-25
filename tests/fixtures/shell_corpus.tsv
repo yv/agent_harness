@@ -262,11 +262,11 @@ unknown	sets PATH	PATH=/tmp:$PATH; ls
 unknown	sets PATH	PATH=/tmp ls
 unknown	sets GIT_EXTERNAL_DIFF	GIT_EXTERNAL_DIFF=./x git diff
 unknown	sets LD_PRELOAD	env LD_PRELOAD=./x.so ls
-unknown	prints variables	export -p
-unknown	prints variables	export
-unknown	without a command	env
-unknown	not in the tables	printenv
-unknown	without arguments	set
+read	prints variables	export -p
+read	prints variables	export
+read	env	env
+read	printenv	printenv
+read	set	set
 unknown	not literal	echo x > "$DIR/out"
 unknown	not literal	echo x > $f
 unknown	not literal	mkdir "$DIR"/build

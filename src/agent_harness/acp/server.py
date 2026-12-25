@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
-import os
+import asyncio
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from acp import run_agent
-from acp.schema import PromptResponse, SessionMode, SessionModeState
+from acp.schema import (
+    ContentToolCallContent,
+    PermissionOption,
+    PromptResponse,
+    SessionMode,
+    SessionModeState,
+    TextContentBlock,
+    ToolCallUpdate,
+)
 from deepagents_acp.server import AgentServerACP, AgentSessionContext
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.memory import MemorySaver
@@ -16,9 +26,30 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer
 
 from agent_harness.bundle import DEFAULT_BUNDLE, Bundle
-from agent_harness.models import ModelSet
-from agent_harness.permissions import Policy, default_policy, load_policy, user_policy_file
-from agent_harness.runtime import DEFAULT_MODE, HarnessContext, build_orchestrator
+from agent_harness.models import ModelSet, env_file
+from agent_harness.permissions import (
+    OUTSIDE,
+    CredentialSources,
+    Decision,
+    Effect,
+    Gate,
+    Policy,
+    Verdict,
+    default_policy,
+    load_policy,
+    user_policy_file,
+)
+from agent_harness.permissions.access import describe_access
+from agent_harness.runtime import (
+    DEFAULT_MODE,
+    MODES,
+    HarnessContext,
+    build_orchestrator,
+    session_sandbox,
+    workspace_credentials,
+)
+from agent_harness.runtime.context import current_thread_id
+from agent_harness.runtime.sandbox import Sandbox
 from agent_harness.trace import TraceRecorder, git_commit, plain, state_dir
 
 _MODES = SessionModeState(
@@ -33,13 +64,14 @@ _MODES = SessionModeState(
             id="accept_edits",
             name="Accept edits",
             description="Edit files and run ordinary shell commands without asking; ask "
-            "before commands that cannot be classified or are destructive",
+            "before commands that cannot be classified, are destructive or show credentials, and "
+            "before tests and scripts use the network or credentials",
         ),
         SessionMode(
             id="auto",
             name="Auto",
             description="Edit files and run shell commands without asking; ask only before "
-            "destructive commands",
+            "destructive commands, commands that show credentials, and use of the network",
         ),
     ],
 )
@@ -49,6 +81,14 @@ def _prompt_text(prompt: list) -> str:
     return "\n".join(
         getattr(block, "text", None) or f"[{type(block).__name__}]" for block in prompt
     )
+
+
+@dataclass(frozen=True)
+class _Workspace:
+    """What is found out once per session about its directory."""
+
+    credentials: CredentialSources
+    sandbox: Sandbox | None
 
 
 class HarnessServer(AgentServerACP):
@@ -72,6 +112,13 @@ class HarnessServer(AgentServerACP):
         self._model_overrides = models
         self._handoff_dir = handoff_dir
         self._client: dict[str, Any] = {}
+        self._workspaces: dict[str, _Workspace] = {}
+        # Per session: what the user allowed for the rest of it, by command name and
+        # subcommand (or tool name), with the strictest class it was allowed for.
+        self._always_allowed: dict[str, dict[str, Effect]] = {}
+        # Likewise what a command may use in the sandbox (`permissions.access`).
+        self._granted_access: dict[str, dict[str, frozenset[str]]] = {}
+        self._asking: dict[str, asyncio.Lock] = {}
         # A checkpointer passed in is taken to be durable, so the client is told it can
         # reopen past sessions. Without one, sessions last only as long as this process.
         self._checkpointer = checkpointer or MemorySaver()
@@ -96,13 +143,24 @@ class HarnessServer(AgentServerACP):
             instances=self._model_overrides,
         )
 
+    def _workspace(self, cwd: str) -> _Workspace:
+        if cwd not in self._workspaces:
+            credentials = workspace_credentials(self._policy, cwd)
+            sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True)
+            self._workspaces[cwd] = _Workspace(credentials, sandbox)
+        return self._workspaces[cwd]
+
     def _build(self, context: AgentSessionContext) -> CompiledStateGraph:
+        workspace = self._workspace(context.cwd)
         ctx = HarnessContext(
             bundle=self._bundle,
             models=self._model_set(context.model),
             cwd=Path(context.cwd),
             recorder=self._recorder,
             policy=self._policy,
+            credentials=workspace.credentials,
+            sandbox=workspace.sandbox,
+            approver=self,
         )
         if self._handoff_dir is not None:
             ctx.handoff_dir = self._handoff_dir
@@ -117,6 +175,7 @@ class HarnessServer(AgentServerACP):
         if self._recorder is None:
             return
         models = self._model_set(self._session_models.get(session_id))
+        sandbox = self._workspace(cwd).sandbox
         self._recorder.open_session(
             session_id,
             {
@@ -127,6 +186,7 @@ class HarnessServer(AgentServerACP):
                 "models": models.describe(),
                 "client": self._client,
                 "policy_hash": self._policy.hash,
+                "sandbox": sandbox.name if sandbox else False,
             },
         )
 
@@ -143,11 +203,13 @@ class HarnessServer(AgentServerACP):
         )
 
     async def new_session(self, cwd, *args, **kwargs):
+        self._workspaces.pop(cwd, None)  # look again: files may have come since
         response = await super().new_session(cwd, *args, **kwargs)
         self._open_trace(response.session_id, cwd)
         return response
 
     async def load_session(self, cwd, session_id, *args, **kwargs):
+        self._workspaces.pop(cwd, None)
         response = await super().load_session(cwd, session_id, *args, **kwargs)
         self._open_trace(session_id, cwd)
         self._emit(session_id, "session_loaded")
@@ -185,45 +247,193 @@ class HarnessServer(AgentServerACP):
         self._emit(session_id, "cancel")
         await super().cancel(session_id, **kwargs)
 
-    async def _handle_interrupts(self, *, current_state, session_id, pending_interrupts=None):
-        decisions = await super()._handle_interrupts(
-            current_state=current_state,
-            session_id=session_id,
-            pending_interrupts=pending_interrupts,
+    # Permission requests ----------------------------------------------------------------
+
+    def _gate(self, session_id: str) -> Gate:
+        """The policy as the session's agent applies it."""
+        cwd = self._session_cwds.get(session_id) or self._cwd
+        mode = self._session_modes.get(session_id, DEFAULT_MODE)
+        workspace = self._workspace(cwd)
+        return self._policy.orchestrator_gate(
+            mode if mode in MODES else DEFAULT_MODE,
+            cwd,
+            credentials=workspace.credentials,
+            contained=workspace.sandbox is not None,
         )
+
+    async def _handle_interrupts(self, *, current_state, session_id, pending_interrupts=None):
+        """Ask the client about each tool call that waits for approval.
+
+        This replaces the stock handling, which offers "always allow" for any tool, policy
+        files and destructive commands included, and does not say why it asks.
+        """
+        gate = self._gate(session_id)
+        decisions: list[dict[str, Any]] = []
+        requested: list[Any] = []
+        for interrupt in pending_interrupts or current_state.interrupts or []:
+            requested.append(interrupt.value)
+            actions = interrupt.value.get("action_requests") or []
+            for action in actions:
+                decisions.append(await self._ask(session_id, gate, interrupt.id, action))
         if decisions:
-            requested = [
-                getattr(interrupt, "value", None)
-                for interrupt in (pending_interrupts or current_state.interrupts or [])
-            ]
             self._emit(session_id, "permission_request", requested=requested, decisions=decisions)
-            # A call the user approved is recorded when it runs; a rejected one never does.
-            actions = [
-                action
-                for value in requested
-                if isinstance(value, dict)
-                for action in value.get("action_requests") or []
-            ]
-            if len(actions) == len(decisions):
-                for action, decision in zip(actions, decisions, strict=True):
-                    if decision.get("type") == "reject":
-                        args = action.get("args") or {}
-                        self._emit(
-                            session_id,
-                            "permission",
-                            tool=action.get("name"),
-                            command=args.get("command"),
-                            path=args.get("file_path"),
-                            reason=action.get("description"),
-                            decision="reject",
-                            decided_by="user",
-                        )
-        return decisions
+        # Fields beyond the type are for the trace; the graph takes the type alone.
+        return [{"type": decision["type"]} for decision in decisions]
+
+    async def _ask(
+        self, session_id: str, gate: Gate, request_id: str, action: dict[str, Any]
+    ) -> dict[str, Any]:
+        tool = action.get("name") or "tool"
+        args = action.get("args") or {}
+        verdict = gate.check_call(tool, args)
+        if verdict is not None and verdict.decision == Decision.ASK:
+            keys, access_keys = verdict.keys, verdict.access_keys
+        else:
+            verdict = None
+            keys, access_keys = ((tool, Effect.WRITE),), ()  # an edit, where the mode asks
+        wants = verdict.wants if verdict else frozenset()
+        if wants:
+            # With what the command already has, so that the user sees the combination.
+            verdict = verdict.wanting(wants, self._granted(session_id, access_keys))
+        allowed = self._always_allowed.setdefault(session_id, {})
+        known = all(key in allowed and allowed[key].rank >= e.rank for key, e in keys)
+        rememberable = bool(access_keys if wants else keys)
+        if rememberable and known and wants <= self._granted(session_id, access_keys):
+            names = [*(key for key, _ in keys), *(access_keys if wants else ())]
+            return {"type": "approve", "allowed_before": names}
+
+        chosen = await self._request(
+            session_id,
+            request_id,
+            _request_title(tool, args),
+            args,
+            _request_content(verdict),
+            _always_label(verdict, keys) if rememberable else None,
+        )
+        if chosen == "approve_always":
+            for key, effect in keys:
+                known_effect = allowed.get(key)
+                if known_effect is None or effect.rank > known_effect.rank:
+                    allowed[key] = effect
+            if wants:
+                self._grant(session_id, access_keys, wants)
+            names = [*(key for key, _ in keys), *(access_keys if wants else ())]
+            return {"type": "approve", "remembered": names, "access": sorted(wants)}
+        if chosen == "approve":
+            return {"type": "approve"}
+        # A call the user approved is recorded when it runs; a rejected one never does.
+        self._emit(
+            session_id,
+            "permission",
+            tool=tool,
+            command=args.get("command"),
+            path=args.get("file_path") or args.get("path"),
+            reason=action.get("description"),
+            decision="reject",
+            decided_by="user",
+        )
+        return {"type": "reject"}
+
+    async def _request(
+        self,
+        session_id: str,
+        tool_call_id: str,
+        title: str,
+        args: dict[str, Any],
+        content: list[ContentToolCallContent] | None,
+        always: str | None,
+    ) -> str | None:
+        """The option the user chose; "approve_always" only if `always` offered it."""
+        options = [
+            PermissionOption(option_id="approve", name="Approve", kind="allow_once"),
+            PermissionOption(option_id="reject", name="Reject", kind="reject_once"),
+        ]
+        if always:
+            options.append(
+                PermissionOption(option_id="approve_always", name=always, kind="allow_always")
+            )
+        response = await self._conn.request_permission(
+            session_id=session_id,
+            tool_call=ToolCallUpdate(
+                tool_call_id=tool_call_id, title=title, raw_input=args, content=content
+            ),
+            options=options,
+        )
+        chosen = getattr(response.outcome, "option_id", None)
+        return chosen if chosen in {o.option_id for o in options} else None
+
+    def _granted(self, session_id: str, keys: Iterable[str]) -> frozenset[str]:
+        known = self._granted_access.get(session_id, {})
+        found = [known.get(key, frozenset()) for key in keys]
+        return frozenset.intersection(*found) if found else frozenset()
+
+    def _grant(self, session_id: str, keys: Iterable[str], access: frozenset[str]) -> None:
+        known = self._granted_access.setdefault(session_id, {})
+        for key in keys:
+            known[key] = known.get(key, frozenset()) | access
+
+    # The `Approver` of the permission middleware. It runs inside the session's graph.
+
+    def granted(self, keys: Iterable[str]) -> frozenset[str]:
+        return self._granted(current_thread_id() or "", keys)
+
+    async def may_rerun(self, call: dict[str, Any], question: Verdict) -> bool:
+        session_id = current_thread_id() or ""
+        keys = question.access_keys
+        # Commands run in parallel; the user gets one question at a time.
+        async with self._asking.setdefault(session_id, asyncio.Lock()):
+            if keys and question.wants <= self._granted(session_id, keys):
+                return True
+            args = call.get("args") or {}
+            chosen = await self._request(
+                session_id,
+                call["id"],
+                f"Run again: `{args.get('command', '')}`",
+                args,
+                _request_content(question, "It failed in the sandbox."),
+                _always_label(question, ()) if keys else None,
+            )
+            if chosen == "approve_always":
+                self._grant(session_id, keys, question.wants)
+            return chosen in ("approve", "approve_always")
 
 
-def env_file() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "agent-harness" / "env"
+def _always_label(verdict: Verdict | None, keys: tuple[tuple[str, Effect], ...]) -> str:
+    names = [key for key, _ in keys]
+    suffix = ""
+    if verdict is not None and verdict.wants:
+        names += verdict.access_keys
+        what = describe_access(verdict.wants)
+        suffix = f" {what}" if verdict.wants == {OUTSIDE} else f" to use {what}"
+    return f"Always allow {', '.join(f'`{name}`' for name in names)}{suffix} in this session"
+
+
+def _request_title(tool: str, args: dict[str, Any]) -> str:
+    if tool == "execute":
+        return f"Execute: `{args.get('command', '')}`"
+    path = args.get("file_path") or args.get("path") or "."
+    verb = {"write_file": "Write", "edit_file": "Edit", "delete": "Delete", "read_file": "Read"}
+    return f"{verb.get(tool, tool)} `{path}`"
+
+
+def _request_content(
+    verdict: Verdict | None, before: str = ""
+) -> list[ContentToolCallContent] | None:
+    """Why the user is asked: the deciding part, then every part of the line with its class."""
+    if verdict is None:
+        return None
+    lines = [f"{before} {verdict.request_text()}".strip()]
+    parts = verdict.classification.parts if verdict.classification else ()
+    if len(parts) > 1:
+        lines.append("")
+        for part in parts:
+            text = " ".join(part.text.split())
+            text = text if len(text) <= 100 else text[:97] + "..."
+            kind = ", ".join([part.effect.value, *sorted(part.flags)])
+            line = f"- `{text}`: {kind}"
+            lines.append(f"{line} **(asks)**" if part in verdict.asked else line)
+    block = TextContentBlock(type="text", text="\n".join(lines))
+    return [ContentToolCallContent(type="content", content=block)]
 
 
 def base_meta(bundle: Bundle) -> dict[str, Any]:

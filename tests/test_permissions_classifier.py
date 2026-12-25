@@ -1,9 +1,18 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from agent_harness.permissions import ClassifierConfig, Effect, Tables, classify, default_tables
+from agent_harness.permissions import (
+    ClassifierConfig,
+    CredentialSources,
+    Effect,
+    Tables,
+    classify,
+    default_tables,
+    find_credentials,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CONFIG = ClassifierConfig(workspace="/ws", home="/home/u")
@@ -171,3 +180,132 @@ def test_every_read_entry_has_a_corpus_line():
         if entry.get("effect") == "read" and "subcommands" not in entry and name not in words
     ]
     assert missing == []
+
+
+# --- credentials -------------------------------------------------------------------------
+
+SOURCES = ("/ws/.env", "/ws/conf/server.key")
+WITH_SOURCES = ClassifierConfig(
+    workspace="/ws", home="/home/u", credentials=CredentialSources(SOURCES)
+)
+
+
+def _credential_lines():
+    lines = (FIXTURES / "shell_credentials.tsv").read_text().splitlines()
+    for number, line in enumerate(lines, 1):
+        if not line.startswith("#"):
+            expected, command = line.split("\t", 1)
+            yield pytest.param(expected, command.replace("⏎", "\n"), id=f"{number}:{command}")
+
+
+@pytest.mark.parametrize(("expected", "command"), list(_credential_lines()))
+def test_credentials(expected, command):
+    result = classify(command, "/ws", WITH_SOURCES)
+    found = "secret" if "secret" in result.flags else "masked" if result.masked else "-"
+    assert found == expected, [(p.text, p.exposure) for p in result.parts]
+    for part in result.parts:
+        assert ("secret" in part.flags) == (part.exposure is not None)
+
+
+def test_files_ignored_by_git_are_not_reached_by_ripgrep():
+    config = ClassifierConfig(
+        workspace="/ws", credentials=CredentialSources(SOURCES, frozenset(SOURCES))
+    )
+    for command, flags in {
+        "rg --hidden KEY": set(),
+        "git grep KEY": set(),
+        "rg --hidden --no-ignore KEY": {"secret"},
+        "rg KEY .env": {"secret"},
+        # grep does not read .gitignore.
+        "grep -rn KEY .": {"secret"},
+    }.items():
+        assert classify(command, "/ws", config).flags == flags, command
+
+
+def test_exposure_says_how_to_mask_or_leave_out():
+    def hint(command):
+        return classify(command, "/ws", WITH_SOURCES).parts[0].exposure.hint
+
+    assert "`cut -d= -f1 .env`" in hint("cat .env")
+    assert "cut" not in hint("cat conf/server.key")
+    assert "`--exclude=.env`" in hint("grep -rn KEY . --exclude-dir=conf")
+    assert "`-g '!.env'`" in hint("rg --hidden KEY -g '!conf'")
+    assert "`${API_KEY:+set}`" in hint("echo $API_KEY")
+    assert "`env | cut -d= -f1`" in hint("env")
+
+
+def test_recommended_commands_are_accepted():
+    """What a refusal tells the model to do must not be refused in turn."""
+    for command in (
+        "cut -d= -f1 .env",
+        "sed 's/=.*/=<redacted>/' .env",
+        "ls -l conf/server.key",
+        "env | cut -d= -f1",
+        "echo ${API_KEY:+set}",
+        "grep -rn KEY . --exclude=.env --exclude=server.key",
+        "rg --hidden KEY -g '!.env' -g '!server.key'",
+        "git grep KEY -- ':!.env' ':!server.key'",
+    ):
+        result = classify(command, "/ws", WITH_SOURCES)
+        assert result.effect == Effect.READ and not result.flags, command
+
+
+def test_find_credentials(tmp_path):
+    workspace, home = tmp_path / "ws", tmp_path / "home"
+    for path in (
+        workspace / ".env",
+        workspace / ".env.example",
+        workspace / "conf" / "a.key",
+        workspace / ".venv" / "cacert.pem",
+        workspace / "src" / "a.py",
+        home / ".netrc",
+        home / ".ssh" / "id_ed25519",
+        home / ".ssh" / "id_ed25519.pub",
+        home / ".aws" / "credentials",
+        home / "other" / ".env",
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    (workspace / ".gitignore").write_text(".env\n")
+    found = find_credentials(workspace, default_tables().credentials, home)
+    root = tmp_path.resolve()
+    assert {str(Path(p).relative_to(root)) for p in found.paths} == {
+        "ws/.env",
+        "ws/conf/a.key",
+        "home/.netrc",
+        "home/.ssh/id_ed25519",
+        "home/.aws/credentials",
+    }
+    assert found.ignored == {str(root / "ws/.env")}
+
+
+@pytest.mark.parametrize(
+    ("command", "key"),
+    [
+        ("git commit -m x", "git commit"),
+        ("git --no-pager push origin", "git push"),
+        ("cargo build --release", "cargo build"),
+        ("npm run build", "npm run build"),
+        ("npx eslint src", "npx eslint"),
+        ("touch a b", "touch"),
+        ("terraform plan", "terraform plan"),
+        ("node -e 'x'", "node -e"),
+        ("node /tmp/a.mjs", "node /tmp/a.mjs"),
+        ("uv run pytest -q", "uv run pytest"),
+        ("timeout 5 make all", "make all"),
+        ("ls | xargs touch", "xargs touch"),
+        ("echo x > a", "> FILE"),
+        ('PATH="/x:$PATH"', "PATH="),
+        ("$CMD x", None),
+        ("bash -c 'touch a'", None),
+        ("eval 'touch a'", None),
+        ("find . -exec touch {} +", None),
+        ("foo $X", None),
+        ("curl -m 10 https://x.y", "curl"),
+        ("python -m pip install x", "python -m pip"),
+        ("sed -i 's/a/b/' f", "sed"),
+    ],
+)
+def test_key_of_a_command(command, key):
+    assert classify(command, "/ws", CONFIG).deciding.key == key

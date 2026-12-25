@@ -5,7 +5,7 @@ import json
 
 import pytest
 from acp.schema import TextContentBlock
-from fakes import FIXTURE_REPO, FakeClient, ScriptedModel, call
+from fakes import FIXTURE_REPO, FakeClient, OpenSandbox, ScriptedModel, call
 from langchain_core.messages import AIMessage
 from langchain_core.tools import StructuredTool
 
@@ -188,6 +188,122 @@ async def test_session_meta_records_the_policy_hash(tmp_path):
     assert json.loads((trace / "meta.json").read_text())["policy_hash"] == default_policy().hash
 
 
+async def test_request_shows_the_parts_and_offers_always_only_where_it_may(tmp_path):
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / ".env").write_text("API_KEY=hunter2\n")
+    replies = [
+        call("execute", command="ls && touch a.txt && hostname"),
+        call("execute", call_id="c2", command="rm a.txt"),
+        call("execute", call_id="c3", command="cat .env"),
+        AIMessage("done"),
+    ]
+    model, client, _, _ = await session(tmp_path, replies, answers=["reject"] * 3)
+    first, second, third = client.requests
+    assert first.title == "Execute: `ls && touch a.txt && hostname`"
+    assert first.content[0].content.text == (
+        "`hostname` cannot be classified (hostname is not in the tables)\n\n"
+        "- `ls`: read\n- `touch a.txt`: write **(asks)**\n- `hostname`: unknown **(asks)**"
+    )
+    assert client.options[0]["approve_always"] == (
+        "Always allow `touch`, `hostname` in this session"
+    )
+    assert second.content[0].content.text == "`rm a.txt` is destructive"
+    assert third.content[0].content.text == "`cat .env` exposes credentials"
+    assert "approve_always" not in client.options[1] and "approve_always" not in client.options[2]
+    assert "hunter2" not in str(model.seen)
+
+
+async def test_always_allow_holds_for_the_command_name_and_class(tmp_path):
+    replies = [
+        call("execute", command="git init -q . && touch a.txt"),
+        call("execute", call_id="c2", command="touch b.txt && ls"),
+        # The same name with a target that cannot be resolved is a class above.
+        call("execute", call_id="c3", command='touch "$X.txt"'),
+        call("execute", call_id="c4", command="mkdir d"),
+        call("execute", call_id="c5", command="touch /etc/x"),
+        AIMessage("done"),
+    ]
+    _, client, workspace, trace = await session(
+        tmp_path, replies, answers=["approve_always", "reject", "reject", "reject"]
+    )
+    assert [r.title for r in client.requests] == [
+        "Execute: `git init -q . && touch a.txt`",
+        'Execute: `touch "$X.txt"`',
+        "Execute: `mkdir d`",
+        "Execute: `touch /etc/x`",
+    ]
+    assert (workspace / "b.txt").exists()
+    requests = [e["decisions"][0] for e in events_of(trace, "permission_request")]
+    assert requests[0]["remembered"] == ["git init", "touch"]
+    assert requests[1]["allowed_before"] == ["touch"]
+
+
+async def test_always_allow_an_edit_does_not_cover_policy_files_or_delete(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    guarded = workspace / "policy.yaml"
+    guarded.write_text("x: 1\n")
+    policy = dataclasses.replace(default_policy(), protected=(str(guarded.resolve()),))
+    replies = [
+        call("write_file", file_path=str(workspace / "a.md"), content="a"),
+        call("write_file", call_id="c2", file_path=str(workspace / "b.md"), content="b"),
+        call("write_file", call_id="c3", file_path=str(guarded), content="x: 2\n"),
+        call("delete", call_id="c4", file_path=str(workspace / "a.md")),
+        AIMessage("done"),
+    ]
+    _, client, _, _ = await session(
+        tmp_path, replies, answers=["approve_always", "reject", "reject"], policy=policy
+    )
+    assert [r.title for r in client.requests] == [
+        f"Write `{workspace / 'a.md'}`",
+        f"Write `{guarded}`",
+        f"Delete `{workspace / 'a.md'}`",
+    ]
+    assert "approve_always" not in client.options[1] and "approve_always" not in client.options[2]
+    assert (workspace / "b.md").exists() and (workspace / "a.md").exists()
+    assert guarded.read_text() == "x: 1\n"
+
+
+async def test_file_tools_on_a_credential_are_asked_like_cat(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / ".env").write_text("API_KEY=hunter2\n")
+    (workspace / "a.py").write_text("API_KEY = 1\n")
+    replies = [
+        call("read_file", file_path=str(workspace / ".env")),
+        call("grep", call_id="c2", pattern="API_KEY", output_mode="content"),
+        call("grep", call_id="c3", pattern="API_KEY"),
+        call("grep", call_id="c4", pattern="API_KEY", output_mode="content", glob="*.py"),
+        call("read_file", call_id="c5", file_path=str(workspace / "a.py")),
+        AIMessage("done"),
+    ]
+    model, client, _, trace = await session(
+        tmp_path, replies, answers=["reject", "reject"], mode="auto"
+    )
+    assert [r.title for r in client.requests] == [f"Read `{workspace / '.env'}`", "grep `.`"]
+    assert "hunter2" not in str(model.seen)
+    assert [m.status for m in tool_results(model)] == ["error"] * 2 + ["success"] * 3
+    assert [e["tool"] for e in events_of(trace)] == ["read_file", "grep"]
+
+
+async def test_the_shell_does_not_get_the_harness_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-provider")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-other")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "sk-from-file")
+    monkeypatch.setenv("PROJECT_NAME", "from-file")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    (tmp_path / "config" / "agent-harness").mkdir(parents=True)
+    (tmp_path / "config" / "agent-harness" / "env").write_text(
+        "LANGSMITH_API_KEY=x\nPROJECT_NAME=y\n"
+    )
+    model, _, _, _ = await session(
+        tmp_path, [call("execute", command="env"), AIMessage("done")], answers=["approve"]
+    )
+    output = tool_results(model)[0].text
+    assert "PROJECT_NAME=from-file" in output and "PATH=" in output
+    assert "sk-" not in output
+
+
 # --- runs without a user -----------------------------------------------------------------
 
 
@@ -208,6 +324,7 @@ async def headless(tmp_path, replies, permissions):
         recorder=recorder,
         handoff_dir=tmp_path / "handoffs",
         permissions=permissions,
+        sandbox=OpenSandbox(workspace) if permissions == "liberal" else None,
     )
     final, session_id = await run_orchestrator(ctx, "go")
     recorder.close()
@@ -291,6 +408,7 @@ async def test_headless_run_edits_files_but_not_the_policy(tmp_path):
         handoff_dir=tmp_path / "handoffs",
         policy=dataclasses.replace(default_policy(), protected=(str(guarded.resolve()),)),
         permissions="liberal",
+        sandbox=OpenSandbox(workspace),
     )
     await run_orchestrator(ctx, "go")
     assert (workspace / "notes.md").read_text() == "hi"
@@ -299,8 +417,66 @@ async def test_headless_run_edits_files_but_not_the_policy(tmp_path):
     assert refusal.status == "error" and "permission policy file" in refusal.text
 
 
+async def test_strict_refuses_credentials_and_says_what_to_do(tmp_path):
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / ".env").write_text("API_KEY=hunter2\n")
+    model, _, _, trace = await headless(
+        tmp_path,
+        [
+            call("execute", command="cat .env"),
+            call("read_file", call_id="c2", file_path=str(tmp_path / "ws" / ".env")),
+            call("delete", call_id="c3", file_path=str(tmp_path / "ws" / ".env")),
+            call("execute", call_id="c4", command="cut -d= -f1 .env"),
+            AIMessage("done"),
+        ],
+        "strict",
+    )
+    shell, tool, delete, masked = tool_results(model)
+    assert shell.text.startswith(
+        "Not run: `cat .env` exposes credentials, which is refused in a `strict` run. "
+        "To see which keys are set use `cut -d= -f1 .env`"
+    )
+    assert tool.status == delete.status == "error" and "exposes credentials" in tool.text
+    assert masked.text.startswith("API_KEY\n")
+    assert (tmp_path / "ws" / ".env").exists()
+    assert [e["decision"] for e in events_of(trace)] == ["refuse"] * 3 + ["allow"]
+
+
+async def test_sandboxed_run_writes_files_only_in_the_workspace(tmp_path):
+    outside = tmp_path / "outside.txt"
+    model, _, workspace, _ = await headless(
+        tmp_path,
+        [
+            call("write_file", file_path=str(outside), content="x"),
+            call(
+                "write_file", call_id="c2", file_path=str(tmp_path / "ws" / "in.txt"), content="x"
+            ),
+            AIMessage("done"),
+        ],
+        "liberal",
+    )
+    assert "outside the workspace" in tool_results(model)[0].text
+    assert not outside.exists() and (workspace / "in.txt").exists()
+
+
+async def test_liberal_does_not_start_without_a_sandbox(tmp_path):
+    bundle = load_bundle()
+    model = ScriptedModel(replies=[])
+    ctx = HarnessContext(
+        bundle=bundle,
+        models=ModelSet(bundle, bundle.profile(None), instances={"orchestrator": model}),
+        cwd=tmp_path,
+        recorder=TraceRecorder(tmp_path / "sessions"),
+        handoff_dir=tmp_path / "handoffs",
+        permissions="liberal",
+    )
+    with pytest.raises(ValueError, match="need a sandbox"):
+        await run_orchestrator(ctx, "go")
+
+
 def test_run_stops_without_a_sandbox_unless_told_to_go_on(capsys, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    monkeypatch.setattr("agent_harness.runtime.sandbox.available_sandbox", lambda: None)
     assert main(["run", "hi", "--cwd", str(FIXTURE_REPO)]) == 2
     assert "--no-sandbox" in capsys.readouterr().err
     assert (
@@ -407,3 +583,20 @@ async def test_subagent_with_the_read_profile_is_refused_not_asked(tmp_path, exp
         ("explorer", "refuse", "destructive"),
     ]
     assert all(e["handoff_id"] == result.handoff_id for e in events)
+
+
+async def test_subagent_cannot_read_a_credential_with_its_search_tools(tmp_path):
+    model, result, trace = await run_explorer(
+        tmp_path,
+        [
+            call("read_span", path=".env"),
+            call("search_text", call_id="c2", regex="KEY", path=".env"),
+            call("read_span", call_id="c4", path="pkg/pricing.py", start=4, end=8),
+            REPORT,
+        ],
+        None,
+    )
+    assert result.status == "ok"
+    refused = [m for m in model.seen[-1] if m.type == "tool"][:2]
+    assert all(m.status == "error" and "exposes credentials" in m.text for m in refused)
+    assert [e["decision"] for e in events_of(trace)] == ["refuse", "refuse"]
