@@ -109,3 +109,9 @@ uv run pytest
 ```
 
 Tests use scripted models and need no API key or network.
+
+## License
+
+MIT, see `LICENSE`. The dependencies are installed, not copied into this repository, and keep their own licenses: MIT for
+DeepAgents, LangChain and LangGraph, Apache 2.0 for the Agent Client Protocol SDK. Two indirect ones (`certifi`, `meteorjson`)
+are under the MPL 2.0, which matters to whoever ships them along, for example in a container image.
