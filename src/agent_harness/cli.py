@@ -15,7 +15,9 @@ from agent_harness.permissions import PolicyError
 
 def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--bundle", help="bundle directory (default: the repository's harness/)")
-    parser.add_argument("--profile", help="model profile from models.yaml (default: its default)")
+    parser.add_argument(
+        "--profile", help="model set from models.yaml: NAME for `models_NAME` (default: `models`)"
+    )
 
 
 def _role_models(values: list[str] | None) -> dict[str, str]:

@@ -132,7 +132,14 @@ class HarnessServer(AgentServerACP):
         names = [self._default_profile] + [
             name for name in bundle.profiles if name != self._default_profile
         ]
-        choices = [{"value": name, "name": bundle.profiles[name].label} for name in names]
+        choices = [
+            {
+                "value": name,
+                "name": bundle.profiles[name].label,
+                "description": bundle.profiles[name].description,
+            }
+            for name in names
+        ]
         super().__init__(
             agent=self._build,
             modes=_MODES,

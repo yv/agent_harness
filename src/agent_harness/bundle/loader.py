@@ -17,6 +17,9 @@ from agent_harness.contracts import CONTRACTS
 
 DEFAULT_BUNDLE = Path(__file__).resolve().parents[3] / "harness"
 
+# The set of models under the plain key `models`; `models_NAME` is called NAME.
+DEFAULT_PROFILE = "default"
+
 STRATEGY_CONDITIONS = (
     "has_stacktrace",
     "has_symbols",
@@ -51,19 +54,29 @@ class Price:
 
 @dataclass(frozen=True)
 class Profile:
+    """One set of models from models.yaml, and what each agent gets from it."""
+
     name: str
-    label: str
+    # The filled tags of the set.
+    tags: dict[str, str]
+    # Agent name -> model, resolved from the tags the agent asks for.
     roles: dict[str, str]
 
     def model_for(self, role: str) -> str:
         try:
             return self.roles[role]
         except KeyError:
-            raise BundleError(f"models.yaml: profile '{self.name}' has no role '{role}'") from None
+            raise BundleError(f"models.yaml: no agent '{role}' in this bundle") from None
 
     @property
-    def providers(self) -> set[str]:
-        return {model.split(":", 1)[0] for model in self.roles.values()}
+    def label(self) -> str:
+        """The name with the models in use, for a selector: `openai: gpt-6.2-sol + gpt-6-luna`."""
+        models = dict.fromkeys(model.split(":", 1)[1] for model in self.roles.values())
+        return f"{self.name}: {' + '.join(model.rsplit('/', 1)[-1] for model in models)}"
+
+    @property
+    def description(self) -> str:
+        return ", ".join(f"{role}: {model}" for role, model in self.roles.items())
 
 
 @dataclass(frozen=True)
@@ -76,7 +89,7 @@ class StrategyRule:
 class SubagentSpec:
     name: str
     description: str
-    model_role: str
+    model: tuple[str, ...]
     input: str
     output: str
     tools: tuple[str, ...]
@@ -93,7 +106,6 @@ class SubagentSpec:
 class Bundle:
     path: Path
     hash: str
-    default_profile: str
     profiles: dict[str, Profile]
     prices: dict[str, Price]
     orchestrator_prompt: str
@@ -104,7 +116,7 @@ class Bundle:
     tool_descriptions: dict[str, str]
 
     def profile(self, name: str | None) -> Profile:
-        key = name or self.default_profile
+        key = name or DEFAULT_PROFILE
         if key not in self.profiles:
             known = ", ".join(sorted(self.profiles))
             raise BundleError(f"models.yaml: unknown profile '{key}' (known: {known})")
@@ -157,6 +169,10 @@ class _Section:
             raise BundleError(f"{self.where}: '{key}' has the wrong type")
         return value
 
+    def remaining(self) -> list[str]:
+        """The keys not taken yet."""
+        return [str(key) for key in self._data]
+
     def section(self, key: str) -> _Section:
         return _Section(self.take(key, dict), f"{self.where}: {key}")
 
@@ -189,25 +205,23 @@ def _repeat_limit(section: _Section) -> int:
     return limit
 
 
-def _load_models(root: Path) -> tuple[str, dict[str, Profile], dict[str, Price]]:
+def _load_models(root: Path) -> tuple[dict[str, dict[str, str | None]], dict[str, Price]]:
+    """The model sets by name, with None for a tag that is declared but not filled; prices."""
     models = _load_yaml(root / "models.yaml")
-    profiles: dict[str, Profile] = {}
-    for name, entry in models.take("profiles", dict).items():
-        section = _Section(entry, f"models.yaml: profiles.{name}")
-        roles = section.take("roles", dict)
-        label = section.take("label", str, name)
-        section.done()
-        for role, model in roles.items():
-            if not isinstance(model, str) or ":" not in model:
-                raise BundleError(
-                    f"models.yaml: {name}.{role} must be 'provider:model', got {model!r}"
-                )
-        profiles[name] = Profile(name=name, label=label, roles=dict(roles))
-    if not profiles:
-        raise BundleError("models.yaml: no profiles defined")
-    default_profile = models.take("default_profile", str, next(iter(profiles)))
-    if default_profile not in profiles:
-        raise BundleError(f"models.yaml: default_profile '{default_profile}' is not defined")
+    sets = {DEFAULT_PROFILE: _model_set(models, "models")}
+    for key in models.remaining():
+        if not key.startswith("models_"):
+            continue
+        name = key.removeprefix("models_")
+        if not name or name in sets:
+            raise BundleError(f"models.yaml: '{key}' is not a usable name for a set of models")
+        sets[name] = _model_set(models, key)
+        unknown = sorted(set(sets[name]) - set(sets[DEFAULT_PROFILE]))
+        if unknown:
+            raise BundleError(
+                f"models.yaml: {key}: unknown tag(s) {', '.join(unknown)}; a tag must be "
+                "listed under 'models' too, if only with an empty value"
+            )
 
     prices: dict[str, Price] = {}
     for model, entry in models.take("prices", dict, {}).items():
@@ -221,7 +235,44 @@ def _load_models(root: Path) -> tuple[str, dict[str, Profile], dict[str, Price]]
         )
         section.done()
     models.done()
-    return default_profile, profiles, prices
+    return sets, prices
+
+
+def _model_set(models: _Section, key: str) -> dict[str, str | None]:
+    tags = models.take(key, dict)
+    for tag, model in tags.items():
+        if not isinstance(tag, str):
+            raise BundleError(f"models.yaml: {key}: tag {tag!r} is not a string")
+        if model is None:
+            continue
+        provider, _, name = model.partition(":") if isinstance(model, str) else ("", "", "")
+        if not provider or not name:
+            raise BundleError(f"models.yaml: {key}.{tag} must be 'provider:model', got {model!r}")
+    return dict(tags)
+
+
+def _model_tags(section: _Section) -> tuple[str, ...]:
+    """The tags an agent asks for, in order of preference."""
+    tags = section.take("model", list)
+    if not tags or not all(isinstance(tag, str) for tag in tags):
+        raise BundleError(f"{section.where}: 'model' must be a list of tags from models.yaml")
+    return tuple(tags)
+
+
+def _profile(
+    name: str, models: dict[str, str | None], agents: dict[str, tuple[str, ...]]
+) -> Profile:
+    """Give each agent the model of the first of its tags that the set fills."""
+    roles = {}
+    for agent, tags in agents.items():
+        model = next((models[tag] for tag in tags if models.get(tag)), None)
+        if model is None:
+            key = "models" if name == DEFAULT_PROFILE else f"models_{name}"
+            raise BundleError(
+                f"models.yaml: {key} has no model for {agent}, which asks for [{', '.join(tags)}]"
+            )
+        roles[agent] = model
+    return Profile(name=name, tags={t: m for t, m in models.items() if m}, roles=roles)
 
 
 def _load_subagent(root: Path, name: str, tool_descriptions: dict[str, str]) -> SubagentSpec:
@@ -265,7 +316,7 @@ def _load_subagent(root: Path, name: str, tool_descriptions: dict[str, str]) -> 
     result = SubagentSpec(
         name=name,
         description=spec.take("description", str).strip(),
-        model_role=spec.take("model_role", str),
+        model=_model_tags(spec),
         input=contracts["input"],
         output=contracts["output"],
         tools=tools,
@@ -286,16 +337,19 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
     if not root.is_dir():
         raise BundleError(f"bundle directory not found: {root}")
 
-    default_profile, profiles, prices = _load_models(root)
+    # First, so that a bundle in an older format is reported as that.
+    manifest = _load_yaml(root / "harness.yaml")
+    if manifest.take("schema", int) != 2:
+        raise BundleError("harness.yaml: this version reads only schema 2")
+
+    model_sets, prices = _load_models(root)
     tool_descriptions = {
         file.stem: file.read_text(encoding="utf-8").strip()
         for file in sorted((root / "tools").glob("*.md"))
     }
 
-    manifest = _load_yaml(root / "harness.yaml")
-    if manifest.take("schema", int) != 1:
-        raise BundleError("harness.yaml: this version reads only schema 1")
     orchestrator = manifest.section("orchestrator")
+    agents = {"orchestrator": _model_tags(orchestrator)}
     orchestrator_budget = _budget(orchestrator.section("budget"))
     orchestrator_repeat_limit = _repeat_limit(orchestrator.section("loop_guard"))
     orchestrator.done()
@@ -308,15 +362,16 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
     }
     manifest.done()
 
-    for profile in profiles.values():
-        profile.model_for("orchestrator")
-        for spec in subagents.values():
-            profile.model_for(spec.model_role)
+    agents |= {name: spec.model for name, spec in subagents.items()}
+    for agent, tags in agents.items():
+        for tag in tags:
+            if tag not in model_sets[DEFAULT_PROFILE]:
+                raise BundleError(f"{agent} asks for model tag '{tag}', not listed in models.yaml")
+    profiles = {name: _profile(name, models, agents) for name, models in model_sets.items()}
 
     return Bundle(
         path=root,
         hash=bundle_hash(root),
-        default_profile=default_profile,
         profiles=profiles,
         prices=prices,
         orchestrator_prompt=_read(root / "orchestrator" / "prompt.md"),

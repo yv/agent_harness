@@ -114,7 +114,7 @@ async def run_subagent(
     thread_id = (config or {}).get("configurable", {}).get("thread_id") or current_thread_id()
     tracker = RunTracker()
     started = time.monotonic()
-    model_spec = ctx.models.spec(spec.model_role)
+    model_spec = ctx.models.spec(spec.name)
 
     def emit(kind: str, **payload: Any) -> None:
         ctx.emit(kind, agent=name, handoff_id=handoff_id, thread_id=thread_id, **payload)
@@ -142,7 +142,7 @@ async def run_subagent(
         if gate.profile == "none":
             tools = [tool for tool in tools if tool.name != EXECUTE]
         graph = create_agent(
-            ctx.models.resolve(spec.model_role),
+            ctx.models.resolve(spec.name),
             tools=[*tools, _submit_tool(impl, tracker)],
             system_prompt=render(spec.prompt, cwd=str(ctx.cwd)),
             middleware=[guard, PermissionMiddleware(gate, emit=emit)],

@@ -1,5 +1,6 @@
 name: explorer
-model_role: explorer
+# Tags from models.yaml; the first one that the chosen set fills is used.
+model: [explore, weak]
 input: ExplorerTask
 output: ExplorationReport
 description: >-

@@ -14,10 +14,35 @@ Requires [uv](https://docs.astral.sh/uv/) and [ripgrep](https://github.com/Burnt
 ```sh
 uv sync
 mkdir -p ~/.config/agent-harness
-echo 'OPENROUTER_API_KEY=...' > ~/.config/agent-harness/env   # ANTHROPIC_API_KEY for the claude profile
+echo 'OPENROUTER_API_KEY=...' > ~/.config/agent-harness/env
 ```
 
 A key already set in the environment takes precedence over that file.
+
+## Choose the models
+
+Which models are used is in [harness/models.yaml](harness/models.yaml), by tag:
+
+```yaml
+models:                 # the default set
+  strong: openrouter:deepseek/deepseek-v4.1-flash-1214
+  weak: openrouter:deepseek/deepseek-v4.1-flash-1214
+  explore: openrouter:deepseek/deepseek-v4.1-flash-1214
+  advisor: openrouter:deepseek/deepseek-v4.1-flash-1214
+
+models_openai:          # an alternative, called `openai`
+  strong: openrouter:openai/gpt-6.2-sol
+  weak: openrouter:openai/gpt-6-luna
+```
+
+An agent asks for tags in order of preference. The explorer has `model: [explore, weak]`: it gets the `explore` model, or
+`weak` in a set that does not fill `explore`, like `openai` here. The orchestrator has `model: [strong]`. No agent asks for
+`advisor` yet. The tags of an agent are in `harness/harness.yaml` (orchestrator) and `harness/subagents/<name>/subagent.yaml`.
+
+Each `models_NAME` you add becomes a choice in the client's model selector and for `--profile NAME`. A set stands alone: what
+it leaves out is not taken from `models`. A new tag has to be listed under `models` too, if only with an empty value. The sets
+that come with the harness use OpenRouter only; for `anthropic:claude-...` models, called directly, add `ANTHROPIC_API_KEY` to the
+file with the keys. Restart the agent after a change (in a client, start it again).
 
 ## Quickstart: run in Verre
 
@@ -46,10 +71,10 @@ The agent is a stdio ACP server. In the client, add a custom agent with:
 - arguments: none
 
 The launcher exists because GUI apps start agents with a minimal `PATH`, where `uv` and `rg`
-are often not found. Optional arguments: `--profile claude`, `--bundle DIR`.
+are often not found. Optional arguments: `--profile anthropic`, `--bundle DIR`.
 
 In the client you get a **mode** selector (`Ask`, `Accept edits`, `Auto`) and a **model**
-selector that switches profile, changing the orchestrator and subagent models together.
+selector with the sets from `models.yaml`; it changes the orchestrator and subagent models together.
 
 Shell commands are classified before they run (`read`, `write`, `destructive`, or `unknown`
 when the tables cannot tell), and the mode decides what is asked:
@@ -129,7 +154,7 @@ your files under `strict`. File edits are not asked for.
 ```sh
 uv run harness eval loc --limit 10            # first 10 tasks of the dev split
 uv run harness eval loc --split holdout --repeats 3 --parallel 8
-uv run harness eval loc --profile claude --limit 10
+uv run harness eval loc --profile anthropic --limit 10
 uv run harness eval loc --resume experiments/<hash>/<run>
 ```
 
@@ -145,7 +170,7 @@ grouped by cause, and each task's full trace.
 
 | Path | Content |
 |---|---|
-| `harness/` | The bundle: model profiles and prices, prompts, subagent settings, explorer strategies, tool descriptions. Edit these to change behaviour; every run is stamped with the bundle's hash |
+| `harness/` | The bundle: model sets and prices, prompts, subagent settings, explorer strategies, tool descriptions. Edit these to change behaviour; every run is stamped with the bundle's hash |
 | `src/agent_harness/contracts/` | Typed tasks and results |
 | `src/agent_harness/runtime/` | Orchestrator, subagent runner, budget and loop guard, sandbox for shell commands |
 | `src/agent_harness/subagents/explorer/` | Explorer: strategy selection, pre-passes, evidence check |

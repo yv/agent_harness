@@ -1,7 +1,9 @@
 # Harness manifest. Every key is checked on load; an unknown key is an error.
-schema: 1
+schema: 2
 
 orchestrator:
+  # Tags from models.yaml; the first one that the chosen set fills is used.
+  model: [strong]
   # Limits for one user turn, including everything delegated in it.
   budget:
     max_steps: 80
