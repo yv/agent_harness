@@ -1,0 +1,7524 @@
+{
+ "format": 1,
+ "source": "7f80361ed27e1da496b07b0dfc0d8d96b95c20f14bbd9c38853d8e820b145a56",
+ "programs": [
+  {
+   "program": "gh",
+   "tested_with": [
+    "2.89"
+   ],
+   "variables": [
+    "GH_*",
+    "GITHUB_*"
+   ],
+   "options": {
+    "repo": {
+     "names": [
+      "--repo",
+      "-R"
+     ],
+     "kind": "repo"
+    },
+    "help": {
+     "names": [
+      "--help"
+     ],
+     "kind": "flag"
+    }
+   },
+   "commands": {
+    "pr view": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "comments": {
+       "names": [
+        "--comments",
+        "-c"
+       ],
+       "kind": "flag"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ],
+     "hint": "Give the number, branch or tag, not an address, and -R OWNER/REPO for another repository."
+    },
+    "issue view": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "comments": {
+       "names": [
+        "--comments",
+        "-c"
+       ],
+       "kind": "flag"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ],
+     "hint": "Give the number, branch or tag, not an address, and -R OWNER/REPO for another repository."
+    },
+    "release view": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "comments": {
+       "names": [
+        "--comments",
+        "-c"
+       ],
+       "kind": "flag"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ],
+     "hint": "Give the number, branch or tag, not an address, and -R OWNER/REPO for another repository."
+    },
+    "pr diff": {
+     "effect": "read",
+     "options": {
+      "name_only": {
+       "names": [
+        "--name-only"
+       ],
+       "kind": "flag"
+      },
+      "patch": {
+       "names": [
+        "--patch"
+       ],
+       "kind": "flag"
+      },
+      "color": {
+       "names": [
+        "--color"
+       ],
+       "kind": "text"
+      },
+      "exclude": {
+       "names": [
+        "--exclude",
+        "-e"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ]
+    },
+    "pr checks": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "required": {
+       "names": [
+        "--required"
+       ],
+       "kind": "flag"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ],
+     "hint": "Without --watch, which waits for the checks to end."
+    },
+    "pr list": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state",
+        "-s"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author",
+        "-A"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee",
+        "-a"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label",
+        "-l"
+       ],
+       "kind": "text"
+      },
+      "search": {
+       "names": [
+        "--search",
+        "-S"
+       ],
+       "kind": "text"
+      },
+      "base": {
+       "names": [
+        "--base",
+        "-B"
+       ],
+       "kind": "text"
+      },
+      "head": {
+       "names": [
+        "--head",
+        "-H"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      },
+      "milestone": {
+       "names": [
+        "--milestone",
+        "-m"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     }
+    },
+    "issue list": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state",
+        "-s"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author",
+        "-A"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee",
+        "-a"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label",
+        "-l"
+       ],
+       "kind": "text"
+      },
+      "search": {
+       "names": [
+        "--search",
+        "-S"
+       ],
+       "kind": "text"
+      },
+      "base": {
+       "names": [
+        "--base",
+        "-B"
+       ],
+       "kind": "text"
+      },
+      "head": {
+       "names": [
+        "--head",
+        "-H"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      },
+      "milestone": {
+       "names": [
+        "--milestone",
+        "-m"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     }
+    },
+    "release list": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      }
+     }
+    },
+    "run list": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "branch": {
+       "names": [
+        "--branch",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "commit": {
+       "names": [
+        "--commit",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "event": {
+       "names": [
+        "--event",
+        "-e"
+       ],
+       "kind": "text"
+      },
+      "status": {
+       "names": [
+        "--status",
+        "-s"
+       ],
+       "kind": "text"
+      },
+      "workflow": {
+       "names": [
+        "--workflow",
+        "-w"
+       ],
+       "kind": "text"
+      },
+      "user": {
+       "names": [
+        "--user",
+        "-u"
+       ],
+       "kind": "text"
+      }
+     }
+    },
+    "run view": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "job": {
+       "names": [
+        "--job",
+        "-j"
+       ],
+       "kind": "text"
+      },
+      "log": {
+       "names": [
+        "--log"
+       ],
+       "kind": "flag"
+      },
+      "log_failed": {
+       "names": [
+        "--log-failed"
+       ],
+       "kind": "flag"
+      },
+      "verbose": {
+       "names": [
+        "--verbose",
+        "-v"
+       ],
+       "kind": "flag"
+      },
+      "exit_status": {
+       "names": [
+        "--exit-status"
+       ],
+       "kind": "flag"
+      },
+      "attempt": {
+       "names": [
+        "--attempt",
+        "-a"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "run",
+       "kind": "text",
+       "pattern": "\\d+"
+      }
+     ],
+     "hint": "Give the number of the run; `gh run list` shows them."
+    },
+    "repo view": {
+     "effect": "read",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "branch": {
+       "names": [
+        "--branch",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)?"
+      }
+     ]
+    },
+    "api": {
+     "effect": "http",
+     "options": {
+      "method": {
+       "names": [
+        "--method",
+        "-X"
+       ],
+       "kind": "method"
+      },
+      "field": {
+       "names": [
+        "--field",
+        "-F"
+       ],
+       "kind": "field"
+      },
+      "raw_field": {
+       "names": [
+        "--raw-field",
+        "-f"
+       ],
+       "kind": "raw_field"
+      },
+      "input": {
+       "names": [
+        "--input"
+       ],
+       "kind": "body"
+      },
+      "header": {
+       "names": [
+        "--header",
+        "-H"
+       ],
+       "kind": "text",
+       "pattern": "(?i)(accept|x-github-api-version):[\\w ./+;=,-]+"
+      },
+      "hostname": {
+       "names": [
+        "--hostname"
+       ],
+       "kind": "server"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "paginate": {
+       "names": [
+        "--paginate"
+       ],
+       "kind": "flag"
+      },
+      "slurp": {
+       "names": [
+        "--slurp"
+       ],
+       "kind": "flag"
+      },
+      "include": {
+       "names": [
+        "--include",
+        "-i"
+       ],
+       "kind": "flag"
+      },
+      "silent": {
+       "names": [
+        "--silent"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "endpoint",
+       "kind": "text",
+       "pattern": "(?!.*://)/?[\\w{][\\w.~{}/%+:,@=&-]*(\\?\\S*)?"
+      }
+     ],
+     "graphql": "graphql",
+     "hint": "Only a GET runs without a question. A field makes the request a POST; put the parameters of a GET into the quoted path (`gh api 'repos/a/b/issues?state=open'`)."
+    },
+    "auth token": {
+     "effect": "read",
+     "options": {
+      "hostname": {
+       "names": [
+        "--hostname",
+        "-h"
+       ],
+       "kind": "server"
+      },
+      "user": {
+       "names": [
+        "--user",
+        "-u"
+       ],
+       "kind": "text"
+      }
+     },
+     "secret": true,
+     "hint": "The token is never needed: gh commands use the login by themselves."
+    },
+    "status": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "pr status": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue status": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "label list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "workflow list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "workflow view": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "cache list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repo list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "gist list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "gist view": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project view": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project field-list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project item-list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "ruleset check": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "ruleset list": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "ruleset view": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "release verify": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "release verify-asset": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "search code": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "search commits": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "search issues": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "search prs": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "search repos": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "run watch": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "run download": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "release download": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "pr checkout": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue develop": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repo clone": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "gist clone": {
+     "effect": "unknown",
+     "options": {
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      },
+      "limit": {
+       "names": [
+        "--limit",
+        "-L"
+       ],
+       "kind": "text"
+      },
+      "state": {
+       "names": [
+        "--state"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "assignee": {
+       "names": [
+        "--assignee"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label"
+       ],
+       "kind": "text"
+      },
+      "language": {
+       "names": [
+        "--language"
+       ],
+       "kind": "text"
+      },
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "org": {
+       "names": [
+        "--org",
+        "-o"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "order": {
+       "names": [
+        "--order"
+       ],
+       "kind": "text"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "pattern": {
+       "names": [
+        "--pattern",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "dir": {
+       "names": [
+        "--dir",
+        "-D"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "pr create": {
+     "effect": "write",
+     "options": {
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "body_file": {
+       "names": [
+        "--body-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "base": {
+       "names": [
+        "--base",
+        "-B"
+       ],
+       "kind": "text"
+      },
+      "head": {
+       "names": [
+        "--head",
+        "-H"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      },
+      "fill": {
+       "names": [
+        "--fill",
+        "-f"
+       ],
+       "kind": "flag"
+      },
+      "assignee": {
+       "names": [
+        "--assignee",
+        "-a"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label",
+        "-l"
+       ],
+       "kind": "text"
+      },
+      "milestone": {
+       "names": [
+        "--milestone",
+        "-m"
+       ],
+       "kind": "text"
+      },
+      "project": {
+       "names": [
+        "--project",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "reviewer": {
+       "names": [
+        "--reviewer",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      },
+      "editor": {
+       "names": [
+        "--editor",
+        "-e"
+       ],
+       "kind": "code_flag"
+      }
+     }
+    },
+    "issue create": {
+     "effect": "write",
+     "options": {
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "body_file": {
+       "names": [
+        "--body-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "base": {
+       "names": [
+        "--base",
+        "-B"
+       ],
+       "kind": "text"
+      },
+      "head": {
+       "names": [
+        "--head",
+        "-H"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      },
+      "fill": {
+       "names": [
+        "--fill",
+        "-f"
+       ],
+       "kind": "flag"
+      },
+      "assignee": {
+       "names": [
+        "--assignee",
+        "-a"
+       ],
+       "kind": "text"
+      },
+      "label": {
+       "names": [
+        "--label",
+        "-l"
+       ],
+       "kind": "text"
+      },
+      "milestone": {
+       "names": [
+        "--milestone",
+        "-m"
+       ],
+       "kind": "text"
+      },
+      "project": {
+       "names": [
+        "--project",
+        "-p"
+       ],
+       "kind": "text"
+      },
+      "reviewer": {
+       "names": [
+        "--reviewer",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      },
+      "editor": {
+       "names": [
+        "--editor",
+        "-e"
+       ],
+       "kind": "code_flag"
+      }
+     }
+    },
+    "pr comment": {
+     "effect": "write",
+     "options": {
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "body_file": {
+       "names": [
+        "--body-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "edit_last": {
+       "names": [
+        "--edit-last"
+       ],
+       "kind": "flag"
+      },
+      "delete_last": {
+       "names": [
+        "--delete-last"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      },
+      "editor": {
+       "names": [
+        "--editor",
+        "-e"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ]
+    },
+    "issue comment": {
+     "effect": "write",
+     "options": {
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "body_file": {
+       "names": [
+        "--body-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "edit_last": {
+       "names": [
+        "--edit-last"
+       ],
+       "kind": "flag"
+      },
+      "delete_last": {
+       "names": [
+        "--delete-last"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      },
+      "editor": {
+       "names": [
+        "--editor",
+        "-e"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ]
+    },
+    "pr edit": {
+     "effect": "write",
+     "options": {
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "body_file": {
+       "names": [
+        "--body-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "base": {
+       "names": [
+        "--base",
+        "-B"
+       ],
+       "kind": "text"
+      },
+      "milestone": {
+       "names": [
+        "--milestone",
+        "-m"
+       ],
+       "kind": "text"
+      },
+      "add_assignee": {
+       "names": [
+        "--add-assignee"
+       ],
+       "kind": "text"
+      },
+      "add_label": {
+       "names": [
+        "--add-label"
+       ],
+       "kind": "text"
+      },
+      "add_project": {
+       "names": [
+        "--add-project"
+       ],
+       "kind": "text"
+      },
+      "add_reviewer": {
+       "names": [
+        "--add-reviewer"
+       ],
+       "kind": "text"
+      },
+      "remove_assignee": {
+       "names": [
+        "--remove-assignee"
+       ],
+       "kind": "text"
+      },
+      "remove_label": {
+       "names": [
+        "--remove-label"
+       ],
+       "kind": "text"
+      },
+      "remove_milestone": {
+       "names": [
+        "--remove-milestone"
+       ],
+       "kind": "flag"
+      },
+      "remove_project": {
+       "names": [
+        "--remove-project"
+       ],
+       "kind": "text"
+      },
+      "remove_reviewer": {
+       "names": [
+        "--remove-reviewer"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "which",
+      "kind": "text",
+      "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+     }
+    },
+    "issue edit": {
+     "effect": "write",
+     "options": {
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "body_file": {
+       "names": [
+        "--body-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "base": {
+       "names": [
+        "--base",
+        "-B"
+       ],
+       "kind": "text"
+      },
+      "milestone": {
+       "names": [
+        "--milestone",
+        "-m"
+       ],
+       "kind": "text"
+      },
+      "add_assignee": {
+       "names": [
+        "--add-assignee"
+       ],
+       "kind": "text"
+      },
+      "add_label": {
+       "names": [
+        "--add-label"
+       ],
+       "kind": "text"
+      },
+      "add_project": {
+       "names": [
+        "--add-project"
+       ],
+       "kind": "text"
+      },
+      "add_reviewer": {
+       "names": [
+        "--add-reviewer"
+       ],
+       "kind": "text"
+      },
+      "remove_assignee": {
+       "names": [
+        "--remove-assignee"
+       ],
+       "kind": "text"
+      },
+      "remove_label": {
+       "names": [
+        "--remove-label"
+       ],
+       "kind": "text"
+      },
+      "remove_milestone": {
+       "names": [
+        "--remove-milestone"
+       ],
+       "kind": "flag"
+      },
+      "remove_project": {
+       "names": [
+        "--remove-project"
+       ],
+       "kind": "text"
+      },
+      "remove_reviewer": {
+       "names": [
+        "--remove-reviewer"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "which",
+      "kind": "text",
+      "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+     }
+    },
+    "pr merge": {
+     "effect": "write",
+     "options": {
+      "merge": {
+       "names": [
+        "--merge",
+        "-m"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase",
+        "-r"
+       ],
+       "kind": "flag"
+      },
+      "squash": {
+       "names": [
+        "--squash",
+        "-s"
+       ],
+       "kind": "flag"
+      },
+      "auto": {
+       "names": [
+        "--auto"
+       ],
+       "kind": "flag"
+      },
+      "disable_auto": {
+       "names": [
+        "--disable-auto"
+       ],
+       "kind": "flag"
+      },
+      "subject": {
+       "names": [
+        "--subject",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "body_file": {
+       "names": [
+        "--body-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "match_head_commit": {
+       "names": [
+        "--match-head-commit"
+       ],
+       "kind": "text"
+      },
+      "admin": {
+       "names": [
+        "--admin"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      },
+      "delete_branch": {
+       "names": [
+        "--delete-branch",
+        "-d"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ]
+    },
+    "pr close": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "delete_branch": {
+       "names": [
+        "--delete-branch",
+        "-d"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ]
+    },
+    "pr review": {
+     "effect": "write",
+     "options": {
+      "approve": {
+       "names": [
+        "--approve",
+        "-a"
+       ],
+       "kind": "flag"
+      },
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "flag"
+      },
+      "request_changes": {
+       "names": [
+        "--request-changes",
+        "-r"
+       ],
+       "kind": "flag"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "body_file": {
+       "names": [
+        "--body-file",
+        "-F"
+       ],
+       "kind": "sends"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ]
+    },
+    "pr reopen": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "pr ready": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "pr lock": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "pr unlock": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "pr revert": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "pr update-branch": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue close": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue reopen": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue lock": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue unlock": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue pin": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue unpin": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue transfer": {
+     "effect": "write",
+     "options": {
+      "comment": {
+       "names": [
+        "--comment",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "reason": {
+       "names": [
+        "--reason",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "duplicate_of": {
+       "names": [
+        "--duplicate-of"
+       ],
+       "kind": "text"
+      },
+      "undo": {
+       "names": [
+        "--undo"
+       ],
+       "kind": "flag"
+      },
+      "rebase": {
+       "names": [
+        "--rebase"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body",
+        "-b"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "run rerun": {
+     "effect": "write",
+     "options": {
+      "failed": {
+       "names": [
+        "--failed"
+       ],
+       "kind": "flag"
+      },
+      "debug": {
+       "names": [
+        "--debug",
+        "-d"
+       ],
+       "kind": "flag"
+      },
+      "job": {
+       "names": [
+        "--job",
+        "-j"
+       ],
+       "kind": "text"
+      }
+     },
+     "words": [
+      {
+       "name": "run",
+       "kind": "text"
+      }
+     ]
+    },
+    "run cancel": {
+     "effect": "write",
+     "options": {
+      "force": {
+       "names": [
+        "--force"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "run",
+       "kind": "text"
+      }
+     ]
+    },
+    "workflow enable": {
+     "effect": "write",
+     "words": [
+      {
+       "name": "which",
+       "kind": "text"
+      }
+     ]
+    },
+    "workflow disable": {
+     "effect": "write",
+     "words": [
+      {
+       "name": "which",
+       "kind": "text"
+      }
+     ]
+    },
+    "workflow run": {
+     "effect": "write",
+     "options": {
+      "ref": {
+       "names": [
+        "--ref",
+        "-r"
+       ],
+       "kind": "text"
+      },
+      "field": {
+       "names": [
+        "--field",
+        "-F"
+       ],
+       "kind": "text",
+       "pattern": "[\\w-]+=(?!@).*"
+      },
+      "raw_field": {
+       "names": [
+        "--raw-field",
+        "-f"
+       ],
+       "kind": "text",
+       "pattern": "[\\w-]+=.*"
+      }
+     },
+     "words": [
+      {
+       "name": "workflow",
+       "kind": "text"
+      }
+     ]
+    },
+    "label create": {
+     "effect": "write",
+     "options": {
+      "color": {
+       "names": [
+        "--color",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description",
+        "-d"
+       ],
+       "kind": "text"
+      },
+      "force": {
+       "names": [
+        "--force",
+        "-f"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "name",
+       "kind": "text"
+      }
+     ]
+    },
+    "label edit": {
+     "effect": "write",
+     "options": {
+      "name": {
+       "names": [
+        "--name",
+        "-n"
+       ],
+       "kind": "text"
+      },
+      "color": {
+       "names": [
+        "--color",
+        "-c"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description",
+        "-d"
+       ],
+       "kind": "text"
+      }
+     },
+     "words": [
+      {
+       "name": "label",
+       "kind": "text"
+      }
+     ]
+    },
+    "label clone": {
+     "effect": "write",
+     "options": {
+      "force": {
+       "names": [
+        "--force",
+        "-f"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "source",
+       "kind": "text"
+      }
+     ]
+    },
+    "release upload": {
+     "effect": "write",
+     "options": {
+      "clobber": {
+       "names": [
+        "--clobber"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "tag",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ],
+     "rest": {
+      "name": "files",
+      "kind": "sends"
+     }
+    },
+    "release create": {
+     "effect": "write",
+     "options": {
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "notes": {
+       "names": [
+        "--notes",
+        "-n"
+       ],
+       "kind": "text"
+      },
+      "notes_file": {
+       "names": [
+        "--notes-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "generate_notes": {
+       "names": [
+        "--generate-notes"
+       ],
+       "kind": "flag"
+      },
+      "target": {
+       "names": [
+        "--target"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      },
+      "prerelease": {
+       "names": [
+        "--prerelease",
+        "-p"
+       ],
+       "kind": "flag"
+      },
+      "latest": {
+       "names": [
+        "--latest"
+       ],
+       "kind": "flag"
+      },
+      "verify_tag": {
+       "names": [
+        "--verify-tag"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "tag",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ],
+     "rest": {
+      "name": "files",
+      "kind": "sends"
+     }
+    },
+    "release edit": {
+     "effect": "write",
+     "options": {
+      "title": {
+       "names": [
+        "--title",
+        "-t"
+       ],
+       "kind": "text"
+      },
+      "notes": {
+       "names": [
+        "--notes",
+        "-n"
+       ],
+       "kind": "text"
+      },
+      "notes_file": {
+       "names": [
+        "--notes-file",
+        "-F"
+       ],
+       "kind": "sends"
+      },
+      "generate_notes": {
+       "names": [
+        "--generate-notes"
+       ],
+       "kind": "flag"
+      },
+      "target": {
+       "names": [
+        "--target"
+       ],
+       "kind": "text"
+      },
+      "draft": {
+       "names": [
+        "--draft",
+        "-d"
+       ],
+       "kind": "flag"
+      },
+      "prerelease": {
+       "names": [
+        "--prerelease",
+        "-p"
+       ],
+       "kind": "flag"
+      },
+      "latest": {
+       "names": [
+        "--latest"
+       ],
+       "kind": "flag"
+      },
+      "verify_tag": {
+       "names": [
+        "--verify-tag"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "tag",
+       "kind": "text",
+       "pattern": "#?[\\w.-]+(/[\\w.-]+)*"
+      }
+     ],
+     "rest": {
+      "name": "files",
+      "kind": "sends"
+     }
+    },
+    "repo create": {
+     "effect": "write",
+     "options": {
+      "public": {
+       "names": [
+        "--public"
+       ],
+       "kind": "flag"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "internal": {
+       "names": [
+        "--internal"
+       ],
+       "kind": "flag"
+      },
+      "description": {
+       "names": [
+        "--description",
+        "-d"
+       ],
+       "kind": "text"
+      },
+      "source": {
+       "names": [
+        "--source",
+        "-s"
+       ],
+       "kind": "text"
+      },
+      "push": {
+       "names": [
+        "--push"
+       ],
+       "kind": "flag"
+      },
+      "clone": {
+       "names": [
+        "--clone",
+        "-c"
+       ],
+       "kind": "flag"
+      },
+      "org": {
+       "names": [
+        "--org"
+       ],
+       "kind": "text"
+      }
+     },
+     "words": [
+      {
+       "name": "name",
+       "kind": "text"
+      }
+     ]
+    },
+    "repo fork": {
+     "effect": "write",
+     "options": {
+      "public": {
+       "names": [
+        "--public"
+       ],
+       "kind": "flag"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "internal": {
+       "names": [
+        "--internal"
+       ],
+       "kind": "flag"
+      },
+      "description": {
+       "names": [
+        "--description",
+        "-d"
+       ],
+       "kind": "text"
+      },
+      "source": {
+       "names": [
+        "--source",
+        "-s"
+       ],
+       "kind": "text"
+      },
+      "push": {
+       "names": [
+        "--push"
+       ],
+       "kind": "flag"
+      },
+      "clone": {
+       "names": [
+        "--clone",
+        "-c"
+       ],
+       "kind": "flag"
+      },
+      "org": {
+       "names": [
+        "--org"
+       ],
+       "kind": "text"
+      }
+     },
+     "words": [
+      {
+       "name": "name",
+       "kind": "text"
+      }
+     ]
+    },
+    "repo unarchive": {
+     "effect": "write",
+     "options": {
+      "public": {
+       "names": [
+        "--public"
+       ],
+       "kind": "flag"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "internal": {
+       "names": [
+        "--internal"
+       ],
+       "kind": "flag"
+      },
+      "description": {
+       "names": [
+        "--description",
+        "-d"
+       ],
+       "kind": "text"
+      },
+      "source": {
+       "names": [
+        "--source",
+        "-s"
+       ],
+       "kind": "text"
+      },
+      "push": {
+       "names": [
+        "--push"
+       ],
+       "kind": "flag"
+      },
+      "clone": {
+       "names": [
+        "--clone",
+        "-c"
+       ],
+       "kind": "flag"
+      },
+      "org": {
+       "names": [
+        "--org"
+       ],
+       "kind": "text"
+      }
+     },
+     "words": [
+      {
+       "name": "name",
+       "kind": "text"
+      }
+     ]
+    },
+    "repo edit": {
+     "effect": "write",
+     "options": {
+      "description": {
+       "names": [
+        "--description",
+        "-d"
+       ],
+       "kind": "text"
+      },
+      "homepage": {
+       "names": [
+        "--homepage",
+        "-h"
+       ],
+       "kind": "text"
+      },
+      "default_branch": {
+       "names": [
+        "--default-branch"
+       ],
+       "kind": "text"
+      },
+      "add_topic": {
+       "names": [
+        "--add-topic"
+       ],
+       "kind": "text"
+      },
+      "remove_topic": {
+       "names": [
+        "--remove-topic"
+       ],
+       "kind": "text"
+      },
+      "visibility": {
+       "names": [
+        "--visibility"
+       ],
+       "kind": "text",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "which",
+       "kind": "text"
+      }
+     ]
+    },
+    "gist create": {
+     "effect": "write",
+     "options": {
+      "desc": {
+       "names": [
+        "--desc",
+        "-d"
+       ],
+       "kind": "text"
+      },
+      "filename": {
+       "names": [
+        "--filename",
+        "-f"
+       ],
+       "kind": "text"
+      },
+      "public": {
+       "names": [
+        "--public",
+        "-p"
+       ],
+       "kind": "flag"
+      },
+      "web": {
+       "names": [
+        "--web",
+        "-w"
+       ],
+       "kind": "code_flag"
+      }
+     },
+     "rest": {
+      "name": "files",
+      "kind": "sends"
+     }
+    },
+    "gist edit": {
+     "effect": "write",
+     "options": {
+      "desc": {
+       "names": [
+        "--desc",
+        "-d"
+       ],
+       "kind": "text"
+      },
+      "add": {
+       "names": [
+        "--add",
+        "-a"
+       ],
+       "kind": "sends"
+      },
+      "remove": {
+       "names": [
+        "--remove",
+        "-r"
+       ],
+       "kind": "text",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "gist",
+       "kind": "text"
+      },
+      {
+       "name": "filename",
+       "kind": "text"
+      }
+     ]
+    },
+    "gist rename": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project create": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project copy": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project edit": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project close": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project link": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project mark-template": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project field-create": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project item-add": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project item-create": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project item-edit": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project item-archive": {
+     "effect": "write",
+     "options": {
+      "owner": {
+       "names": [
+        "--owner"
+       ],
+       "kind": "text"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "body": {
+       "names": [
+        "--body"
+       ],
+       "kind": "text"
+      },
+      "url": {
+       "names": [
+        "--url"
+       ],
+       "kind": "text"
+      },
+      "id": {
+       "names": [
+        "--id"
+       ],
+       "kind": "text"
+      },
+      "project_id": {
+       "names": [
+        "--project-id"
+       ],
+       "kind": "text"
+      },
+      "field_id": {
+       "names": [
+        "--field-id"
+       ],
+       "kind": "text"
+      },
+      "text": {
+       "names": [
+        "--text"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "jq": {
+       "names": [
+        "--jq",
+        "-q"
+       ],
+       "kind": "jq"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "issue delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "run delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "release delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "release delete-asset": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "label delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "cache delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "gist delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repo delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repo archive": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repo rename": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project item-delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project field-delete": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "project unlink": {
+     "effect": "destructive",
+     "options": {
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      },
+      "all": {
+       "names": [
+        "--all",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    }
+   }
+  }
+ ],
+ "logins": {
+  "files": [
+   "~/.config/gh/hosts.yml"
+  ],
+  "places": [
+   "~/.config/gh"
+  ]
+ }
+}

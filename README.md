@@ -107,13 +107,15 @@ when the tables cannot tell), and the mode decides what is asked:
 | `unknown` commands (`python -c` with `subprocess`, `./script.sh`) | try, then ask | try, then ask | run |
 | `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
-| other commands known to use the network (`curl`, `git push`, `gh pr merge`), where there is a sandbox | ask | ask | ask |
+| commands of a plugin that only look something up at the service (`gh pr view`, `hf models info`) | run | run | run |
+| those that change something there, or are not listed (`gh pr merge`, `gh pr view --web`) | ask | ask | ask |
+| other commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
 | anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) | ask | ask | ask |
 
 A request says which part of the command it is about. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and
 credentials. For `kubectl`, `aws`, `gh` and `hf` the name includes the context, profile or repository if the
-command gives one (`kubectl --context dev get`), and what deletes or can do anything (`kubectl exec`, `gh api`) is asked for every
+command gives one (`kubectl --context dev get`), and what deletes or can do anything (`kubectl exec`, `gh api -X POST`) is asked for every
 time. For a program that the tables do not know the name is every word up to the first option; if a word follows an option, the command can
 only be allowed once. Commands that mask the values (`cut -d= -f1 .env`) are ordinary reads. `read` commands
 run in a sandbox where the machine has one, so that a wrong table entry cannot write. The API keys of
@@ -133,10 +135,10 @@ except servers on this machine, no credential files, and writing only to the wor
 are asked whether it may run again with it, once or for the session. `npm ci`, `uv sync` and similar get the network
 without a question, but no credentials. Which commands get what is in the section `access` of `commands.yaml`.
 
-Some commands may use the login of their own tool: `hf download` where the mode allows writes, and commands that only look
-something up with `gh` or `hf` (`gh pr view`, `hf models info`) in every mode. They run outside the sandbox, only with the
-arguments listed under `own_login` in `commands.yaml`, and only if the tool is installed outside the workspace.
-Anything else with these tools is asked for.
+What the harness knows about programs that work with a service elsewhere comes from plugins; `gh` and `hf` have one. Commands that
+only look something up run without a question and with the login of the tool, outside the sandbox, and `hf download` does where the
+mode allows writes. That holds only for the listed arguments, and if the tool is installed outside the workspace. A run without a
+user has no logins and refuses all of them. See "Plugins for command line tools" below.
 
 On macOS a command that cannot be classified is first tried read-only: nothing can be written but a temporary
 directory, and there is no network, no credential file and no system service such as the keychain. If it gets by with
@@ -157,12 +159,51 @@ always asked about, by name. On Linux nothing that a sandboxed command leaves in
 In the sandbox on macOS the services of the system are closed as well: the keychain, the clipboard, preferences.
 
 The tables are `commands.yaml`, `scripts.yaml` and `policy.yaml` in `src/agent_harness/permissions/`. Your own
-additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, `sensitive_columns` as a list of `table.column`, and the
+additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, `sensitive_columns` as a list of `table.column`, `plugins`, and the
 `orchestrator` columns `ask`, `accept_edits`, `auto`); they apply to interactive sessions
 only. A change to one of these files by the agent is always asked for.
 
 Sessions are stored, so a chat can be reopened after a restart from
 the folder it was started in.
+
+## Plugins for command line tools
+
+A plugin says what the commands of a program do at its service, what kind each argument is, and where the logins are. It cannot allow
+anything: what happens with a read or a write is decided by `policy.yaml`, in the rows `remote_read`, `remote_write`,
+`remote_unknown` and `remote_destructive`. A command, option or word that is not listed is asked for.
+
+```sh
+uv run harness plugin list
+uv run harness plugin show gh      # what runs without a question, and with which arguments
+uv run harness plugin check        # the examples of each plugin, and hostile variants made from them
+```
+
+Your own go in `~/.config/agent-harness/plugins/NAME/`, with two files. `plugin.py` declares the commands:
+
+```python
+from agent_harness.plugins import Flag, Login, Text, Tool, opt
+
+fly = Tool("fly", variables=["FLY_*"])             # a line that sets one of these is asked for
+fly.logins(files=["~/.fly/config.yml"])
+
+@fly.options                                       # for every command, before or after its name
+def common(app: Text = opt("-a"), token: Login = opt("-t")): ...
+
+@fly.read
+def machine_list(json: Flag = opt("-j")): ...
+
+@fly.destructive
+def machine_destroy(machine: Text, force: Flag = opt()): ...
+```
+
+`examples.tsv` has a class, a tab and a command per line (`read	fly machine list`). Every read needs an example, and every option that
+makes a command worse needs one with it and one without. Then `uv run harness plugin build fly` runs the declarations once, in the sandbox, checks the result,
+stores it as `plugin.json` and shows what runs without a question from now on. Sessions read only that file, and one that does not
+fit its declarations or examples stops the session. On a machine without a sandbox, `--no-sandbox` builds a plugin that you wrote or have read.
+Kinds of arguments: `src/agent_harness/plugins/__init__.py`, with `plugins/gh/plugin.py` as an example.
+
+In `permissions.yaml`, `plugins: {disabled: [hf]}` switches one off (its logins stay protected) and `plugins: {replace: [gh]}` uses
+yours in place of the packaged one. `harness run` and `eval` use the packaged ones only.
 
 ## Skills and MCP servers
 
@@ -260,6 +301,7 @@ grouped by cause, and each task's full trace.
 | `src/agent_harness/acp/` | ACP server, on top of `deepagents-acp` |
 | `src/agent_harness/trace/` | Trace recorder and `trace` commands |
 | `src/agent_harness/permissions/` | Permission policy for shell commands: classifier, credential rules, analysis of scripts (`scripts.yaml`), command tables (`commands.yaml`), decisions per mode and subagent profiles (`policy.yaml`) |
+| `src/agent_harness/plugins/` | What the declarations of a plugin are written with, `harness plugin`, and the packaged plugins (`gh`, `hf`) |
 | `src/agent_harness/eval/` | Benchmark runner, localization suite, experiment store |
 | `proposals/` | One file per proposal, holding the reasoning and the state of the work; convention in [proposals/README.md](proposals/README.md) |
 | `scripts/proposals_board.py` | Board over the proposals: `--check` lints them, `--serve` shows them on 127.0.0.1:8765, `--html PATH` writes one read-only page |

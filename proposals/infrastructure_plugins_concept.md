@@ -8,11 +8,11 @@ related: [shell_permissions_concept.md, skills_mcp_concept.md]
 ---
 # Plugins for infrastructure CLIs
 
-Status: agreed on 2026-12-25; no part of the plugins is built. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
+Status: agreed on 2026-12-25. Phase 1, the format with `gh` and `hf` as the first plugins, is built and waits for review; phases 2 to 4 are not started. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
 were tried on 2026-12-25 (section "What was tried"), and so was a throwaway prototype of the plugin format. Decided the same day: how careful to be
 depends on the environment (Q2), first reads of an unknown target (Q3), who signs in (Q4), the order of the plugins (Q5), and that the
 fault in "always allow" is fixed first (phase 0, done). Plugins are written as
-declarations in Python and built into data (Q1). All five questions are decided; phases 1 to 4 are agreed and not started.
+declarations in Python and built into data (Q1). All five questions are decided.
 
 ## What was asked for
 
@@ -424,13 +424,59 @@ tools that are not in the small table and take options before their words.
 - [x] the rule for unknown programs, and the table for `kubectl`, `aws` and `gh`, which phases 1, 2 and 4 replace with the plugins
 - [x] tests: each row of the table above in a session, with and without a sandbox; what `auto` asks for is unchanged
 
-### Phase 1: the format, with `gh` and `hf` [todo]
+### Phase 1: the format, with `gh` and `hf` [review]
 
-- [ ] [todo] declarations, `harness plugin build` in the sandbox, loader, validation, compile step into `Tables`, `AccessRules` and `CredentialRules`; examples checked at load
-- [ ] [todo] place of an effect, remote rows in `policy.yaml`, options before the subcommand, the kinds `sends`, `server`, `login`, `http`
-- [ ] [todo] `gh` and `hf` moved out of `commands.yaml`; comparison of all decisions before and after
-- [ ] [todo] tests for order, ownership, and the generated hostile variants
-- [ ] [todo] `harness plugin list | check | show`
+- [ ] [review] declarations, `harness plugin build` in the sandbox, loader, validation, compile step into `Tables`, `AccessRules` and `CredentialRules`; examples checked at load
+- [ ] [review] place of an effect, remote rows in `policy.yaml`, options before the subcommand, the kinds `sends`, `server`, `login`, `http`
+- [ ] [review] `gh` and `hf` moved out of `commands.yaml`; comparison of all decisions before and after
+- [ ] [review] tests for order, ownership, and the generated hostile variants
+- [ ] [review] `harness plugin list | check | show`
+
+As built (2026-12-25): `plugins/__init__.py` (what declarations are written with), `plugins/build.py`, `plugins/command.py`, `plugins/gh`, `plugins/hf`;
+in the permission system `remote.py` (the kinds of arguments, and what a command does), `plugins.py` (loading and merging) and `examples.py`
+(examples and hostile variants); `tests/test_plugins.py`.
+
+**The comparison.** 2,293 commands (the corpus, a recorded session, every `gh` subcommand, and variants of the `gh` and `hf` commands) were
+decided before and after, in the five settings, with and without a sandbox. Nothing changed for a line without `gh` or `hf`. For lines with them:
+
+| | Before | Now | Why |
+|---|---|---|---|
+| With a sandbox | | | |
+| `gh api` as a GET, or as a GraphQL query without a mutation | asked | runs | the kind `http` |
+| `gh -R a/b pr view 12` | asked | runs | options before the subcommand |
+| `gh pr view --help` and the like | asked | runs | it only prints |
+| `gh` inside `bash -c` or behind `xargs`, in `auto` | ran in the sandbox, where it fails | asked | the inner command is seen |
+| Without one | | | |
+| the reads, and `hf download` where writes are allowed | asked in `ask` and `accept_edits` | run | the row for remote reads |
+| everything else with these programs, in `auto` | ran | asked | the rows for remote writes and unknown commands |
+| Without a user | | | |
+| all of them, in `liberal` | ran in the sandbox, without network and login | refused | `liberal` decides like `strict` |
+
+"Always allow" remembers the listed commands as before, also those that nobody has judged yet (`gh search issues`). It is no longer offered with an option
+that is not listed, with `--token` or `--endpoint`, or with `--help` on a command that is not listed.
+
+Different from the text above, or decided while building:
+
+- **A command can act in two places.** `hf download` reads there and writes here (`writes_here`, and any `Saves` argument); both rows have to allow it.
+- **A line that sets any variable** makes a remote command `unknown`, not only one of the plugin's own (`HTTPS_PROXY`, `PAGER`).
+- **A shown login stays asked for behind a pipe or a redirect** (`gh auth token > x`), unlike `cat .env | wc -l`.
+- **`unknown` can be declared**, for commands that are known by name and not judged. 31 of `gh` are; `gh search` and `gh label list` look like reads.
+- **Where nothing sandboxes**, `harness plugin build` refuses, and `--no-sandbox` is the user's word for it.
+- **The hostile variants found a fault while this was built:** after `alias hf=x`, a download to a directory still ran in `auto`.
+
+- **The tests with a sandbox found a second one:** what the user had approved stayed inside the sandbox, without network and login, if it only read
+  on this machine.
+
+**Tested on macOS** (2026-12-25, macOS 27.3, Seatbelt): the full test suite passes, and building `gh` and `hf` in the sandbox gives the committed
+`plugin.json` byte for byte. Declarations could not write outside their copy, use the network, look up a name, signal the harness or read the logins in
+the home directory; without the sandbox the same declarations could. A process that `plugin.py` leaves behind outlives the build there, still confined.
+Not settled: whether declarations can reach the keychain. The profile does not allow its service, but the attempt to show it had no working control.
+
+**Against the real services** (same day and machine) only reads were run, in sessions in `ask`, `accept_edits` and `auto`: `gh pr view`, `gh pr list` and
+`hf models info` ran without a question, `gh` with its login in the keychain. Commands that change something were only classified. The versions were
+`gh` 2.108 and `hf` 2.5, not those in `tested_with` (2.89 and 2.8).
+
+Not done: `GUIDE.md` waits for phase 2, where something reads it.
 
 ### Phase 2: `kubectl` and environments [todo]
 

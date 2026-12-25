@@ -5,6 +5,10 @@
 # Decisions: allow | ask | refuse. A command gets the strictest decision among its effect and
 # its flags. `ask` exists only where somebody can be asked. The flags: `secret` shows a
 # credential, `protected` writes a policy file, `git_config` writes git hooks or configuration.
+#
+# The `remote_` rows are for commands that do something at a service elsewhere, with the user's
+# login (the programs of the plugins). The sandbox cannot hold that, and git cannot take it back.
+# One that also writes here (a download) gets the stricter decision of `remote_read` and `write`.
 
 # The orchestrator, by session mode (ask, accept_edits, auto) or, for a run without a user,
 # by its permissions setting (strict, liberal).
@@ -14,6 +18,10 @@ orchestrator:
     write: ask
     unknown: ask
     destructive: ask
+    remote_read: allow
+    remote_write: ask
+    remote_unknown: ask
+    remote_destructive: ask
     secret: ask
     protected: ask
     git_config: ask
@@ -22,6 +30,10 @@ orchestrator:
     write: allow
     unknown: ask
     destructive: ask
+    remote_read: allow
+    remote_write: ask
+    remote_unknown: ask
+    remote_destructive: ask
     secret: ask
     protected: ask
     git_config: ask
@@ -30,6 +42,10 @@ orchestrator:
     write: allow
     unknown: allow
     destructive: ask
+    remote_read: allow
+    remote_write: ask
+    remote_unknown: ask
+    remote_destructive: ask
     secret: ask
     protected: ask
     git_config: ask
@@ -38,15 +54,24 @@ orchestrator:
     write: allow
     unknown: refuse
     destructive: refuse
+    remote_read: refuse
+    remote_write: refuse
+    remote_unknown: refuse
+    remote_destructive: refuse
     secret: refuse
     protected: refuse
     git_config: refuse
-  # Only inside a sandbox. `unknown` and `destructive` commands run and are recorded.
+  # Only inside a sandbox. `unknown` and `destructive` commands run and are recorded. Remote rows
+  # are those of `strict`, since the sandbox does not hold what happens elsewhere.
   liberal:
     read: allow
     write: allow
     unknown: allow
     destructive: allow
+    remote_read: refuse
+    remote_write: refuse
+    remote_unknown: refuse
+    remote_destructive: refuse
     secret: refuse
     protected: refuse
     git_config: refuse

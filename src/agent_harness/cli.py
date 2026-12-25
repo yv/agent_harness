@@ -1,4 +1,4 @@
-"""Command line entry point: `harness acp | run | eval | mcp | trace`."""
+"""Command line entry point: `harness acp | run | eval | mcp | plugin | trace`."""
 
 from __future__ import annotations
 
@@ -114,6 +114,27 @@ def build_parser() -> argparse.ArgumentParser:
     listing = mcp_commands.add_parser("list", help="connect to the servers and list their tools")
     listing.add_argument("--cwd", default=".", help="directory the servers are started in")
 
+    plugin = commands.add_parser(
+        "plugin", help="what the harness knows about programs such as gh, and what it lets run"
+    )
+    plugin_commands = plugin.add_subparsers(dest="plugin_command", required=True)
+    plugin_commands.add_parser("list", help="list the plugins")
+    show = plugin_commands.add_parser("show", help="show what runs without a question")
+    show.add_argument("name", help="name of a plugin, or its directory")
+    check = plugin_commands.add_parser(
+        "check", help="try the examples, and hostile variants made from them"
+    )
+    check.add_argument("name", nargs="*", help="names or directories (default: all)")
+    build = plugin_commands.add_parser(
+        "build", help="run plugin.py once in the sandbox, check the result and store it"
+    )
+    build.add_argument("name", help="name of a plugin, or its directory")
+    build.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="run plugin.py directly: only for a plugin that you wrote or have read",
+    )
+
     trace = commands.add_parser("trace", help="inspect recorded sessions")
     trace_commands = trace.add_subparsers(dest="trace_command", required=True)
     trace_commands.add_parser("list", help="list recorded sessions, newest first")
@@ -162,6 +183,16 @@ def main(argv: list[str] | None = None) -> int:
             from agent_harness.trace.permissions import permissions_command
 
             return permissions_command(args.sessions, limit=args.limit, reads=args.reads)
+
+    if args.command == "plugin":
+        from agent_harness.plugins.command import plugin_command
+
+        # Before the keys of the harness are loaded: `build` runs a program.
+        try:
+            return plugin_command(args)
+        except PolicyError as exc:
+            print(f"harness: permission policy: {exc}", file=sys.stderr)
+            return 2
 
     from agent_harness.models import env_file
 

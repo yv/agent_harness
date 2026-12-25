@@ -16,7 +16,7 @@ import posixpath
 import re
 import shlex
 from dataclasses import dataclass, field, replace
-from enum import IntEnum, StrEnum
+from enum import IntEnum
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -36,7 +36,10 @@ from agent_harness.permissions.credentials import (
     mask_of,
     variable_exposure,
 )
+from agent_harness.permissions.effects import Effect, strictest
 from agent_harness.permissions.lookups import split_statements
+from agent_harness.permissions.plugins import merge, packaged_plugins
+from agent_harness.permissions.remote import RemoteProgram, RemoteUse, together
 from agent_harness.permissions.scripts import (
     Look,
     ScriptRules,
@@ -61,24 +64,6 @@ MAX_LOOP_ROUNDS = 256
 MAX_DIRS = 8
 MAX_DEPTH = 8
 MAX_KEY = 80
-
-
-class Effect(StrEnum):
-    READ = "read"
-    WRITE = "write"
-    UNKNOWN = "unknown"
-    DESTRUCTIVE = "destructive"
-
-    @property
-    def rank(self) -> int:
-        return _RANK[self]
-
-
-_RANK = {Effect.READ: 0, Effect.WRITE: 1, Effect.UNKNOWN: 2, Effect.DESTRUCTIVE: 3}
-
-
-def strictest(*effects: Effect) -> Effect:
-    return max(effects, key=lambda e: e.rank, default=Effect.READ)
 
 
 @dataclass(frozen=True)
@@ -111,6 +96,21 @@ class Part:
     # It reads a file that its text does not name: a read only where the sandbox keeps the
     # credential files closed.
     unnamed_file: bool = False
+    # What it does at a service elsewhere, for a program that a plugin describes. `effect` is the
+    # strictest of that and of what it does here.
+    remote: RemoteUse | None = None
+
+    @property
+    def rows(self) -> tuple[str, ...]:
+        """The rows of the policy that decide about the effect: of the place where it is."""
+        if self.remote is None:
+            return (self.effect.value,)
+        here = (self.remote.here.value,) if self.remote.here else ()
+        there = self.remote.effect
+        if self.effect.rank > strictest(there, self.remote.here or there).rank:
+            # What came before it, or runs it (`sudo`), makes it worse than it is on its own.
+            there = self.effect
+        return (f"remote_{there.value}", *here)
 
     @property
     def severity(self) -> int:
@@ -126,6 +126,8 @@ class Classification:
     flags: frozenset[str] = frozenset()
     # Credential files that the line reads without showing their values.
     masked: tuple[str, ...] = ()
+    # Whether the line sets a variable, for itself or for one of its commands.
+    assigns: bool = False
 
     @property
     def deciding(self) -> Part | None:
@@ -233,6 +235,8 @@ class Tables:
     # For "always allow": tools with subcommands, and programs whose words are none.
     tools: dict[str, ToolNames] = field(default_factory=dict)
     no_subcommands: frozenset[str] = frozenset()
+    # Programs that work with a service elsewhere, from the plugins.
+    remote: dict[str, RemoteProgram] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Tables:
@@ -267,6 +271,7 @@ class Tables:
                 for name, entry in ((data.get("always_allow") or {}).get("tools") or {}).items()
             },
             no_subcommands=frozenset((data.get("always_allow") or {}).get("no_subcommands") or ()),
+            remote=dict(data.get("remote") or {}),
         )
 
 
@@ -310,7 +315,7 @@ def _validate_entry(name: str, entry: Any) -> None:
 
 @cache
 def default_tables() -> Tables:
-    return Tables.from_dict(yaml.safe_load(TABLES_PATH.read_text()))
+    return Tables.from_dict(merge(yaml.safe_load(TABLES_PATH.read_text()), packaged_plugins()))
 
 
 @dataclass(frozen=True)
@@ -348,6 +353,7 @@ def classify(
         parts=tuple(parts),
         flags=frozenset().union(*(p.flags for p in parts)),
         masked=tuple(sorted(walker.masked)),
+        assigns=walker.assigns,
     )
 
 
@@ -669,6 +675,8 @@ class _Walker:
         self.stdin: tuple[bool, str] | None = None
         # Set while a script is classified (`Part.unnamed_file`).
         self.unnamed_file = False
+        # Whether this line, or one around it, sets a variable.
+        self.assigns = False
 
     # --- entry ---------------------------------------------------------------------------
 
@@ -681,6 +689,7 @@ class _Walker:
             return [Part(command, Effect.UNKNOWN, f"parse error: {problem}")]
         self.depth = depth
         self.source = self.source or command
+        self.assigns = self.assigns or _sets_variables(root)
         self.loop_rounds = 0
         if self.config.look is not None:
             self.heredocs = _heredocs(command, root)
@@ -701,8 +710,10 @@ class _Walker:
         """The parts of a command line inside this one (`bash -c`, `eval`, a backtick)."""
         walker = _Walker(self.config)
         walker.source = self.source
+        walker.assigns = self.assigns
         parts = walker.line(script, st.copy(), self.depth + 1)
         self.masked |= walker.masked
+        self.assigns |= walker.assigns
         return parts
 
     def _unseen(
@@ -1482,8 +1493,8 @@ class _Walker:
     def _set_key(self, name: str, args: list[Arg], st: _State, stdin_args: bool) -> None:
         """The name of a command, and whether an answer about it can be remembered by that."""
         self.key, self.once = _command_key(self.tables, name, args), False
-        if self.key is None:
-            return
+        if self.key is None or name in self.tables.remote:
+            return  # `_service` names those
         tool = self.tables.tools.get(name)
         if tool is not None:
             # `AWS_PROFILE=prod aws ...`, an `export` before it, or a file that was sourced.
@@ -1536,6 +1547,9 @@ class _Walker:
                     if worst == Effect.DESTRUCTIVE:
                         deciding = next(p for p in inner if p.effect == worst)
                         part = Part(text, worst, f"{name}: {deciding.rule}", confined=False)
+                    remote = _together(inner)
+                    if remote is not None:
+                        part = replace(part, remote=remote.unclear(part.rule))
             st.taint = st.taint or f"`{name}`"
             st.dirs = None
             return part
@@ -1579,10 +1593,46 @@ class _Walker:
             return Part(text, Effect.UNKNOWN, "ps: may show the environment of programs")
         if name == "dd":
             return self._dd(args, st, text)
+        if name in tables.remote:
+            return self._service(tables.remote[name], args, st, text, stdin_args)
         entry = tables.commands.get("mkfs" if name.startswith("mkfs.") else name)
         if entry is None:
             return Part(text, Effect.UNKNOWN, f"{name} is not in the tables")
         return self._entry(name, entry, args, st, text, stdin_args)
+
+    def _service(
+        self, tool: RemoteProgram, args: list[Arg], st: _State, text: str, stdin_args: bool
+    ) -> Part:
+        """A command of a program that a plugin describes."""
+        use = tool.judge(args)
+        moved = tool.names_variable(self.source)
+        if stdin_args:
+            use = use.unclear(f"{tool.program} with arguments the line does not show")
+        elif moved or self.assigns:
+            # `GH_HOST=...`, or one that every program heeds (`HTTPS_PROXY`, `PAGER`).
+            use = use.unclear(f"{tool.program} in a line that sets variables")
+        elif st.taint is not None:
+            use = use.unclear(f"{tool.program}, after {st.taint}")
+        name = use.name
+        if stdin_args or moved or (st.taint is not None and st.taint != "PATH was set"):
+            name = None
+        if name is None or len(name) > MAX_KEY or "\n" in name:
+            self.key, self.once = tool.program, True
+        else:
+            self.key, self.once = name, False
+        if use.secret:
+            hint = use.hint or "Do not print logins: they would go to the model provider."
+            # Even into a file or a count: nothing needs the login but the program itself.
+            shown = Exposure(f"the login of {tool.program}", False, hint, sent=True)
+            self.exposures.append(shown)
+        confined, rule = None, use.rule
+        if use.paths:
+            targets = [Arg(p, p) for p in use.paths]
+            confined, here, why = self._targets(targets, st, Effect.WRITE, use.rule, False)
+            if here != Effect.WRITE:
+                use, rule = replace(use, here=here), why
+        effect = strictest(use.effect, use.here or Effect.READ)
+        return Part(text, effect, rule, confined=confined, remote=use)
 
     def _dd(self, args: list[Arg], st: _State, text: str) -> Part:
         """`dd` is not known to be harmless, and destroys what it writes to elsewhere."""
@@ -1831,7 +1881,10 @@ class _Walker:
         if inner.script and label == "env" and args[0] is not rest[0] and args[0].is_option:
             # `env -i` would take away what the sandbox sets for scripts.
             effect, rule = Effect.UNKNOWN, f"{label} {args[0].value}: {inner.rule}"
-        return replace(inner, text=text, effect=effect, rule=rule, confined=confined)
+        remote = inner.remote
+        if remote is not None and effect.rank >= Effect.UNKNOWN.rank and effect != inner.effect:
+            remote = replace(remote, effect=strictest(remote.effect, effect))
+        return replace(inner, text=text, effect=effect, rule=rule, confined=confined, remote=remote)
 
     def _shell(self, name: str, args: list[Arg], st: _State, text: str) -> Part:
         self.key = None
@@ -1864,6 +1917,7 @@ class _Walker:
                     script=script,
                     needs_writing=any(p.needs_writing for p in inner),
                     unnamed_file=any(p.unnamed_file for p in inner),
+                    remote=_together(inner),
                 )
         return Part(text, Effect.UNKNOWN, f"{name} runs a script the command line does not show")
 
@@ -2135,6 +2189,9 @@ class _Walker:
                 break
             starts.append(arg)
         effect, rule, confined = Effect.READ, "find", None
+        # What the commands do that it runs, and what it does itself.
+        inside: list[Part] = []
+        own = Effect.READ
         origins = [(a.value, p) for a in starts for p in self._resolve(a, st, True) or ()]
         if not starts:
             origins = [(".", d) for d in sorted(st.dirs or ())]
@@ -2160,6 +2217,7 @@ class _Walker:
                 self.stage, self.key = replace(find_stage, names=()), None
                 if inner.script:
                     inner = replace(inner, effect=Effect.UNKNOWN, rule="runs a script")
+                inside.append(inner)
                 if inner.effect.rank > effect.rank:
                     effect, rule, confined = inner.effect, f"find {value}: {inner.rule}", False
             elif value == "-delete":
@@ -2171,9 +2229,33 @@ class _Walker:
                 effect, confined = Effect.DESTRUCTIVE, where == "inside"
                 if where == "temp" and self._all_temp(starts, st):
                     effect, rule = Effect.WRITE, "find -delete: temporary files"
-            elif value in _FIND_WRITES and Effect.UNKNOWN.rank > effect.rank:
-                effect, rule = Effect.UNKNOWN, f"find {value}"
-        return Part(text, effect, rule, confined=confined)
+                own = effect
+            elif value in _FIND_WRITES:
+                own = strictest(own, Effect.UNKNOWN)
+                if Effect.UNKNOWN.rank > effect.rank:
+                    effect, rule = Effect.UNKNOWN, f"find {value}"
+        remote = _together([*inside, Part(text, own, "find")])
+        return Part(text, effect, rule, confined=confined, remote=remote)
+
+
+def _together(parts: list[Part]) -> RemoteUse | None:
+    """What the commands inside one do at services, and the rest of them here."""
+    return together((p.remote for p in parts), (p.effect for p in parts if p.remote is None))
+
+
+def _sets_variables(root: SgNode) -> bool:
+    """Whether the line may set a variable for one of its commands: by an assignment, `env`, or a
+    builtin that takes the name of one."""
+    if root.find(kind="variable_assignment") is not None:
+        return True
+    for name in root.find_all(kind="command_name"):
+        word = posixpath.basename(name.text().strip("'\""))
+        if word == "printf" and not re.search(r"\s['\"]?-v", name.parent().text()):
+            continue
+        if word == "env" or word in _ASSIGNING_BUILTINS:
+            return True
+    # `for HTTPS_PROXY in ...`; the names that programs heed are in capitals.
+    return any(re.match(r"for\s+[A-Z_]", n.text()) for n in root.find_all(kind="for_statement"))
 
 
 def _union(a: frozenset[str] | None, b: frozenset[str] | None) -> frozenset[str] | None:

@@ -11,7 +11,7 @@ Status: agreed on 2026-12-25. Phases 1 to 5 (classifier, policy and middleware, 
 allow", local sandbox) are done, and so are the parts of phases 6 to 8 that were built the same day; all of it was merged
 into `main` on 2026-12-25 (pull request #1). The sandbox was tested on macOS and on the benchmark host (Linux).
 The logins of other tools as credential files (phase 3) and the commands that may use the login of their tool (phase 7) were
-merged the same day (pull request #4). Waiting for review: the faults found by a comparison with CC Safety Net (phase 1).
+merged the same day (pull request #4), and so were the faults found by a comparison with CC Safety Net (phase 1, pull request #9).
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
 after the merge and waiting for review: stopping programs that the agent started (phase 8).
@@ -452,7 +452,7 @@ look at again when child sessions exist (WP7) and the trace shows refusals that 
 
 ## Phases
 
-### Phase 1: classifier [review]
+### Phase 1: classifier [done]
 
 - [x] `classify()` over the ast-grep bash tree: simple commands, pipelines, lists, subshells, substitutions,
   redirects, wrappers, recursive `-c` strings
@@ -504,17 +504,17 @@ Compared with CC Safety Net (2026-12-25, <https://github.com/kenryu42/cc-safety-
 everything else run, has no classes and no sandbox, so it cannot replace this. Its test cases showed faults here, which the
 user asked to have fixed:
 
-- [ ] [review] **Long options by their first letters.** `git reset --har` was a `write`, `sort --outp=f` a `read`. Now an
+- [x] **Long options by their first letters.** `git reset --har` was a `write`, `sort --outp=f` a `read`. Now an
   option counts if it is the beginning of a listed one. The same for the options of `grep` that decide what it reads, and
   for `env -S'...'`, which starts a program.
-- [ ] [review] **Commands that the grammar does not show** (`shell_text.py`). A backtick in `${x:-...}`, `$(...)` in the
+- [x] **Commands that the grammar does not show** (`shell_text.py`). A backtick in `${x:-...}`, `$(...)` in the
   body of `<<-`, escapes inside backticks, a line continuation inside a word, and a here-document that seems to end
   earlier than it does. All were `read`, in every mode. Now the text is searched for what the tree lacks. A test
   lets bash run about 500 variants with a harmless command, and none that runs may be a `read` or `write`.
-- [ ] [review] **Known destroyers** are `destructive`, so `auto` asks: `dd` to a target outside the workspace, `mkfs`, `mke2fs`,
+- [x] **Known destroyers** are `destructive`, so `auto` asks: `dd` to a target outside the workspace, `mkfs`, `mke2fs`,
   `newfs`, `shred`, and what deletes in `diskutil`, `wipefs`, `sgdisk`, `parted`, `rsync`, `git worktree remove --force`, `git gc --prune`,
   `git reflog expire`, `git filter-branch`. Their other uses stay `unknown`.
-- [ ] [review] **More credential files:** `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, files named `credentials`, and the logins of
+- [x] **More credential files:** `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, files named `credentials`, and the logins of
   Gemini CLI, Cursor and Copilot CLI. The sandbox hides them too, so tests that read such a file from the project are asked for.
   Limit: a directory with the name `credentials` is taken for the file, unless it is written with a slash.
 
@@ -798,6 +798,7 @@ As built (2026-12-25): `permissions/access.py`, section `access` of `commands.ya
 
 **Commands that may use their tool's login** (2026-12-25, asked for by the user). With the logins hidden, `hf download` could not get a
 gated model unless the user approved the line. The table `own_login` in `commands.yaml` lists commands and the arguments that are safe.
+Since phase 1 of [infrastructure_plugins_concept.md](infrastructure_plugins_concept.md) these commands are in the plugins `gh` and `hf`, and that table is gone.
 
 - **Safe** means: it only gets something, from the one service the login is for; no listed argument names another server, shows
   the login or starts a program; and it writes only to its own cache or to a directory in the workspace or below `/tmp`.

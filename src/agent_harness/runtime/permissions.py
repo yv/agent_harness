@@ -211,7 +211,9 @@ class PermissionMiddleware(AgentMiddleware):
                 interactive=True,
                 blocked=set(),
             )
-        plain_read = result.effect == Effect.READ and not result.flags
+        # A command of a service's program needs the network and its login, whatever it does here.
+        remote = any(p.remote is not None for p in result.parts)
+        plain_read = result.effect == Effect.READ and not result.flags and not remote
         return ShellAccess(
             outside=self.asked and (verdict.outside or not plain_read),
             localhost=self.asked and any(p.key == LOCAL_CURL for p in result.parts),
