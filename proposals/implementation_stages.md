@@ -98,7 +98,7 @@ What someone who comes from another agent misses first.
 
 As built (2026-12-25):
 
-- The orchestrator gets the repository's `AGENTS.md` files. Subagents do not, so the prompt tells it to pass on
+- The orchestrator gets the repository's `AGENTS.md` files, and `CLAUDE.md` where a directory has no `AGENTS.md`. Subagents do not, so the prompt tells it to pass on
   what matters for a question.
 - The todo list is back. deepagents had stopped adding it while the prompt still asked for it.
 - `web_search` and `web_fetch` use the Exa API and are offered to every agent, only if `EXA_API_KEY` is configured.

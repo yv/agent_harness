@@ -1,4 +1,7 @@
-"""The project's own rules for agents: the `AGENTS.md` files that apply to a workspace."""
+"""The project's own rules for agents: the `AGENTS.md` files that apply to a workspace.
+
+A directory without one may have a `CLAUDE.md`, which is read in its place.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +10,8 @@ from pathlib import Path
 from agent_harness.bundle import render
 from agent_harness.permissions import Decision, Gate
 
-FILE_NAME = "AGENTS.md"
+# In order of preference; one file per directory.
+FILE_NAMES = ("AGENTS.md", "CLAUDE.md")
 # The files are in every request of the session, so their size is bounded.
 MAX_CHARS = 32_000
 
@@ -21,7 +25,7 @@ def _repository(cwd: Path) -> Path:
 
 
 def find_instructions(cwd: Path, gate: Gate) -> list[tuple[Path, str]]:
-    """The `AGENTS.md` files from the repository's root down to `cwd`, outermost first.
+    """The instruction files from the repository's root down to `cwd`, outermost first.
 
     A link that leaves the repository or shows a credential file is not followed: the content
     goes to the model provider without a question.
@@ -31,8 +35,9 @@ def find_instructions(cwd: Path, gate: Gate) -> list[tuple[Path, str]]:
     directories = [d for d in (cwd, *cwd.parents) if d.is_relative_to(root)]
     found = []
     for directory in reversed(directories):
-        file = directory / FILE_NAME
-        if not file.is_file() or not file.resolve().is_relative_to(root):
+        candidates = (directory / name for name in FILE_NAMES)
+        file = next((f for f in candidates if f.is_file()), None)
+        if file is None or not file.resolve().is_relative_to(root):
             continue
         verdict = gate.check_call("read_file", {"file_path": str(file)})
         if verdict is not None and verdict.decision != Decision.ALLOW:

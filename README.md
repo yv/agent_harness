@@ -87,7 +87,7 @@ has cost, subagents and web requests included. A subagent appears as a linked ch
 (`clientCapabilities.subagents`). Elsewhere its tool call shows its latest steps, then its result, effort and cost.
 
 Rules for agents in an `AGENTS.md` are given to the orchestrator: the files from the repository's root down to the
-session's directory, up to 32,000 characters. They are read when the session is opened or its mode or model changes.
+session's directory, up to 32,000 characters. In a directory without one, `CLAUDE.md` is read instead. They are read when the session is opened or its mode or model changes.
 
 Shell commands are classified before they run (`read`, `write`, `destructive`, or `unknown`
 when the tables cannot tell), and the mode decides what is asked:

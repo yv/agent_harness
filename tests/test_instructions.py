@@ -34,6 +34,21 @@ def test_files_from_the_repository_root_down_to_the_workspace(tmp_path):
     assert section.count("Use tabs.") == 1
 
 
+def test_claude_md_is_read_only_where_there_is_no_agents_md(tmp_path):
+    root, inner = repository(tmp_path)
+    (root / "CLAUDE.md").write_text("root, Claude")
+    (inner / "CLAUDE.md").write_text("inner, Claude")
+    assert [t for _, t in find_instructions(inner, gate(inner))] == [
+        "root, Claude",
+        "inner, Claude",
+    ]
+    (inner / "AGENTS.md").write_text("inner, agents")
+    assert [t for _, t in find_instructions(inner, gate(inner))] == [
+        "root, Claude",
+        "inner, agents",
+    ]
+
+
 def test_links_to_other_places_and_credentials_are_not_followed(tmp_path):
     root, inner = repository(tmp_path)
     (tmp_path / "notes").write_text("private")

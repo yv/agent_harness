@@ -650,7 +650,7 @@ T1–T4.
 | Model selection (6, M4) | One select per role in the client | One select switching the whole profile; per-role overrides exist on the command line (`--role-model`) | Client part owed (stage 8) |
 | Bundle hash (B2) | SHA-256 | Its first 16 hex characters | Design change |
 | Orchestrator stack | — | Built with `create_deep_agent`, so deepagents' default middleware and any per-provider profile it applies are part of behaviour but not of the bundle hash | Known gap; pin `deepagents` exactly, or assemble the stack ourselves |
-| Project rules | — | `AGENTS.md` files from the repository's root down to the workspace, in the orchestrator's system prompt; the text around them is in the bundle | Addition, awaiting review |
+| Project rules | — | `AGENTS.md` files (`CLAUDE.md` where a directory has none) from the repository's root down to the workspace, in the orchestrator's system prompt; the text around them is in the bundle | Addition, awaiting review |
 | Web access | — | `web_search` and `web_fetch` through Exa for every agent, offered only with `EXA_API_KEY`; never in `harness eval` | Addition, awaiting review |
 | Subagents (5.4), workflow (5.5) | Reproducer, fixer, ranker, reviewer, runner; `resolve_issue` | Explorer only | Owed (stage 6) |
 | Workspace (X1, X2) | Through the client when offered | Local filesystem and shell; unsaved editor buffers are not seen | Owed (stage 8) |
