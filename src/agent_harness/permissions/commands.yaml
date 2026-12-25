@@ -24,6 +24,12 @@
 # A command name with a directory is only looked up if the directory is one of these.
 standard_dirs: [/bin, /usr/bin, /sbin, /usr/sbin, /usr/local/bin, /opt/homebrew/bin]
 
+# Directories for temporary files: state that may disappear with the agent session. A write
+# or a delete below one is an ordinary write, not a write outside the workspace. A subagent's
+# profile does not count these as inside its workspace. (/tmp is a link to /private/tmp on
+# macOS.)
+temp_dirs: [/tmp, /private/tmp]
+
 # Redirect targets that change nothing.
 null_targets: [/dev/null, /dev/stdout, /dev/stderr, /dev/tty]
 

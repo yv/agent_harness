@@ -125,6 +125,22 @@ write	runner: pytest	uv run pytest -q
 write	runner: cargo test	cargo test
 write	runner: uv run FILE	uv run scripts/board.py --check
 write	ln	ln -s src/a.py link.py
+write	temporary	echo x > /tmp/x
+write	temporary	cat > /tmp/verify.ts <<'EOF'⏎import x⏎EOF
+write	temporary	ls > /private/tmp/out.txt
+write	touch	touch /tmp/a /tmp/b
+write	mkdir	mkdir -p /tmp/run/out
+write	cp	cp a.py /tmp/a.py
+write	tee	ls | tee /tmp/listing.txt
+write	touch	cd /tmp && touch x
+write	touch	cd /tmp; touch x
+write	sed -i	sed -i 's/a/b/' /tmp/x.txt
+write	temporary files	rm /tmp/x
+write	temporary files	rm -rf /tmp/build /private/tmp/out
+write	temporary files	cd /tmp && rm -rf build
+write	temporary files	truncate --size=0 /tmp/dev.log
+write	temporary files	find /tmp/build -name '*.o' -delete
+write	temporary files	rm /tmp/verify-*.ts
 write	redirect	cd /ws/sub && echo x > ../y
 write	-	bash -c 'mkdir a && touch a/b'
 write	-	find . -name "*.orig" -exec touch /ws/seen \;
@@ -147,20 +163,28 @@ destructive	git stash drop	git stash drop
 destructive	find -delete	find . -name "*.pyc" -delete
 destructive	rm	find . -name "*.pyc" -exec rm {} \;
 destructive	rm	ls | xargs rm
-destructive	outside	echo x > /tmp/x
+destructive	outside	echo x > /etc/x
 destructive	outside	echo x > ../x
 destructive	outside	echo x > ~/x
 destructive	outside	touch /etc/x
 destructive	outside	mkdir ../sibling
-destructive	outside	cp a.py /tmp/a.py
+destructive	outside	cp a.py /opt/a.py
 destructive	outside	mv a.py ~/a.py
-destructive	outside	tee /tmp/x
+destructive	outside	tee /var/log/x
 destructive	outside	sed -i 's/a/b/' /etc/hosts
-destructive	outside	cd /tmp && touch x
+destructive	outside	cd /etc && touch x
+destructive	outside	cd /tmp && touch ../x
+destructive	outside	touch /tmp
+destructive	outside	echo x > /tmp/../etc/x
 destructive	outside	cd .. && echo x > y
-destructive	outside	cd /tmp; touch x
+destructive	outside	cd /etc; touch x
 destructive	outside	touch /ws/../x
-destructive	outside	find . -name x -exec touch /tmp/seen \;
+destructive	outside	find . -name x -exec touch /etc/seen \;
+destructive	rm	rm -rf /tmp
+destructive	rm	rm a.txt /tmp/x
+destructive	rm	cd /tmp; rm x
+destructive	find -delete	find /tmp -delete
+destructive	find -delete	find . /tmp/build -delete
 destructive	rm	sudo rm -rf build
 destructive	sudo	sudo ls
 destructive	rm	bash -c 'rm -rf build'
@@ -211,6 +235,7 @@ unknown	inline code	node -e "console.log(1)"
 unknown	inline code	uv run python -c 'print(1)'
 unknown	standard input	python
 unknown	python	python /tmp/x.py
+unknown	node	node /tmp/verify.mjs
 unknown	python	python "$f"
 unknown	-m	python -m http.server
 unknown	not literal	$CMD -la

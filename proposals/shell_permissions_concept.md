@@ -7,8 +7,9 @@ updated: 2026-12-25
 ---
 # Automatic permission checks for shell commands
 
-Status: agreed on 2026-12-25. Phases 1 and 2 (classifier, policy and middleware) are built and wait for
-review: sessions now ask by class of command, and `harness run` needs `--no-sandbox` until phase 5.
+Status: agreed on 2026-12-25. Phases 1 and 2 (classifier, policy and middleware) are done, tried by the
+user in a session on the same day: sessions ask by class of command, and `harness run` needs
+`--no-sandbox` until phase 5.
 Credentials (phase 3), the request text in the client (phase 4) and the sandbox (phase 5) are not built. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -48,7 +49,7 @@ because it is independent of the effect: `cat .env` reads, `cp .env /tmp/x` writ
 |---|---|---|
 | `read` | Changes nothing | `grep`, `sed -n`, `ls`, `git status`, `git diff`, `wc`, `find` without an action |
 | `write` | An ordinary change inside the workspace, comparable to an edit; also running the project's own code | `sed -i`, `mkdir`, `touch`, `> out.txt`, `git add`, `git commit`, `mv` within the workspace; `pytest`, `make`, `uv run ...` |
-| `destructive` | Loses work, or is hard to undo | `rm -r`, `git reset --hard`, `git clean -f`, `git push --force`, `find -delete`, `truncate`, any write outside the workspace |
+| `destructive` | Loses work, or is hard to undo | `rm -r`, `git reset --hard`, `git clean -f`, `git push --force`, `find -delete`, `truncate`, any write outside the workspace and outside `/tmp` |
 | `unknown` | The classifier cannot tell | a command not in the tables, a command name from a variable, a parse error, `python -c '...'` |
 
 | Flag | Meaning | Examples |
@@ -84,7 +85,11 @@ an unterminated quote gives an `ERROR` node. No new dependency, and no hand-writ
 descriptor they change nothing; `>` on an existing tracked file is still `write` (git can restore it).
 
 **Paths.** A path argument that is literal is resolved against the working directory. A write or delete
-target outside the workspace raises the effect to `destructive`. A target that is not literal (`"$DIR"/build`,
+target outside the workspace raises the effect to `destructive`. The exception is a temporary directory
+(`/tmp`, `/private/tmp`, listed in the tables), taken to hold only state that may disappear with the agent
+session: a write below it keeps its class, so `cat > /tmp/check.ts` is `write`, and a delete whose targets
+are all below it is `write` too (`rm /tmp/check.ts`). `rm notes.md /tmp/check.ts` and `rm -rf /tmp` itself
+stay `destructive`. For a subagent's `scratch` profile a temporary file is not inside its workspace. A target that is not literal (`"$DIR"/build`,
 a glob that can leave the workspace) raises a `write` command to `unknown`, since it cannot be shown to stay
 inside; a `destructive` command stays `destructive`.
 
@@ -176,7 +181,7 @@ Seen in the trace and deliberately left out. They stay what the rules make them.
 | `(npx next dev -p 3999 > /tmp/dev.log 2>&1 &)`, `sleep 25` | 1 | `unknown` | A server in the background |
 | `curl -s http://localhost:3999/...` | 2 | `unknown` | Network, and `-o /tmp/out.json` writes outside the workspace |
 | `pkill -f "next dev -p 3999"` | 1 | `unknown` | Stops processes by pattern |
-| `> /tmp/cookie.txt`, `> /tmp/dev.log` | 2 | `destructive` | A write outside the workspace under the rule "Paths". A temporary directory per run, as the sandbox has it, would make this `write`; not decided here |
+| `> /tmp/cookie.txt`, `> /tmp/dev.log` | 2 | `write` | At first `destructive`, as a write outside the workspace. Decided 2026-12-25: a write below `/tmp` is an ordinary write (section "Paths") |
 
 One call in the trace confirms the mask rule: `sed 's/=.*/=<redacted>/' .env` is the form the refusal text
 recommends, and the model chose it on its own.
@@ -440,7 +445,7 @@ look at again when child sessions exist (WP7) and the trace shows refusals that 
 
 ## Phases
 
-### Phase 1: classifier [review]
+### Phase 1: classifier [done]
 
 - [x] `classify()` over the ast-grep bash tree: simple commands, pipelines, lists, subshells, substitutions,
   redirects, wrappers, recursive `-c` strings
@@ -456,7 +461,7 @@ look at again when child sessions exist (WP7) and the trace shows refusals that 
 As built (2026-12-25): `src/agent_harness/permissions/` with `classifier.py` and the tables in
 `commands.yaml`; `tests/test_permissions_classifier.py` with `tests/fixtures/shell_corpus.tsv` (about 300
 commands) and `tests/fixtures/shell_trace_962d851e.jsonl`. The session comes out as 22 `read`, 1 `write`,
-11 `unknown`, 2 `destructive`. A test fails if a `read` entry has no corpus line. Not connected to any
+11 `unknown`, 2 `destructive` (since the change for `/tmp` below: 13 `unknown`, none `destructive`). A test fails if a `read` entry has no corpus line. Not connected to any
 agent. Where it differs from the text above, or decides what the text left open:
 
 - **Unfinished input.** The grammar gives an `ERROR` node for an unterminated quote, but none for
@@ -488,7 +493,7 @@ agent. Where it differs from the text above, or decides what the text left open:
 - **Not yet:** the flag `secret` (phase 3). Until then `env`, `printenv`, `set` without arguments and
   `export -p` are `unknown`, so that nothing that prints the environment is `read` in the meantime.
 
-### Phase 2: policy and middleware [review]
+### Phase 2: policy and middleware [done]
 
 - [x] policy files as package data, loaded and validated at start; policy hash in the trace `meta.json`
 - [x] orchestrator lookup (mode, class); subagent profiles `none`, `read`, `scratch`
@@ -537,6 +542,19 @@ real shell in a temporary workspace).
   the text with the deciding part is in the request's description and in the trace, not on screen. The ACP
   layer still offers "always allow this exact command" for every class, `destructive` included, and its
   "always allow `write_file`" also covers a later write to a policy file.
+
+Changed after the first sessions (2026-12-25). Two sessions on one project in `accept_edits` asked for 6 of
+17 shell commands, where the old rule asked for all of them. Of the six, three came from
+`export PATH=...` (node is not on the shell's `PATH`; open), two from a script written to `/tmp`, one from
+`node -v`.
+
+- **Writes and deletes below `/tmp` are `write`**, decided by the user (section "Paths"): `/tmp` is taken
+  to be temporary state that can disappear with the session. Running a file from there
+  (`node /tmp/check.mjs`) stays `unknown`: the directory is writable by everybody. Subagent profiles are
+  unchanged and still refuse paths there.
+- **The question names the worst part.** Where several parts needed the same decision, the first was
+  named: "`PATH=...` cannot be classified" for a line that also had an `rm`. Now the part with the
+  strictest class is named; the decision was right before and has not changed.
 
 ### Phase 3: credentials [todo]
 

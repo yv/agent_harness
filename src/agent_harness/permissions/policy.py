@@ -240,7 +240,11 @@ class Gate:
         for candidate in result.parts:
             for key in (candidate.effect.value, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
-                if found.rank > decision.rank:
+                # Among parts with the same decision, name the one with the worst class:
+                # the `rm`, not the `export PATH` in front of it.
+                worse = found == decision and part is not None
+                worse = worse and candidate.effect.rank > part.effect.rank
+                if found.rank > decision.rank or worse:
                     decision, part = found, candidate
         if part is None:
             marker = None
@@ -260,7 +264,11 @@ class Gate:
         return Verdict(decision, part=part, reason=reason, classification=result)
 
     def _subagent(self, result: Classification) -> Verdict:
-        refused = next((p for p in result.parts if not self._profile_allows(p)), None)
+        refused = max(
+            (p for p in result.parts if not self._profile_allows(p)),
+            key=lambda p: p.effect.rank,
+            default=None,
+        )
         if refused is None:
             marker = "unclassified" if result.effect == Effect.UNKNOWN else None
             return Verdict(

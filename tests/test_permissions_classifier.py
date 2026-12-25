@@ -43,7 +43,7 @@ def test_recorded_session_has_the_classes_of_the_proposal():
         assert result.effect == row["effect"], (row["call"], result.deciding)
         assert row["rule"] in result.deciding.rule, (row["call"], result.deciding)
         counts[result.effect.value] = counts.get(result.effect.value, 0) + 1
-    assert counts == {"read": 22, "write": 1, "unknown": 11, "destructive": 2}
+    assert counts == {"read": 22, "write": 1, "unknown": 13}
 
 
 def test_deciding_part_names_the_command_not_the_line():
@@ -71,7 +71,7 @@ def test_empty_line_is_read():
         ("rm -rf build/*", True),
         ("rm -rf /ws/build", True),
         ("rm -rf ../build", False),
-        ("rm -rf /tmp/x", False),
+        ("rm -rf /var/x", False),
         ('rm -rf "$DIR"', False),
         ("rm -rf .*", False),
         ("cd sub && rm -rf ../build", True),
@@ -112,7 +112,7 @@ def test_cd_in_a_loop_makes_later_targets_unresolved():
 def test_cd_in_a_pipeline_keeps_both_directories():
     # `ls | cd /tmp` runs cd in a subshell: `touch x` still runs in the workspace, but the
     # grammar does not say so, so both directories count.
-    result = classify("ls | cd /tmp && touch x", "/ws", CONFIG)
+    result = classify("ls | cd /etc && touch x", "/ws", CONFIG)
     assert result.effect == Effect.DESTRUCTIVE
 
 
@@ -122,6 +122,24 @@ def test_workspace_below_the_directory():
     assert classify("touch ../x", "/ws/sub", config).effect == Effect.WRITE
     assert classify("touch ../../x", "/ws/sub", config).effect == Effect.DESTRUCTIVE
     assert classify("touch /wsx/a", "/ws", config).effect == Effect.DESTRUCTIVE
+
+
+@pytest.mark.parametrize(
+    ("command", "effect", "confined"),
+    [
+        ("echo x > /tmp/x", "write", False),
+        ("touch /tmp/x", "write", False),
+        ("touch a /tmp/x", "write", False),
+        ("touch a", "write", True),
+        ("rm /tmp/x", "write", False),
+        ("rm a /tmp/x", "destructive", False),
+        ("touch /tmp/x /etc/y", "destructive", False),
+    ],
+)
+def test_temporary_files_are_a_write_but_not_inside_the_workspace(command, effect, confined):
+    result = classify(command, "/ws", CONFIG)
+    assert result.effect == effect
+    assert result.deciding.confined is confined
 
 
 def test_without_home_a_tilde_is_not_literal():

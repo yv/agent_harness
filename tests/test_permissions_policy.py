@@ -49,13 +49,39 @@ def test_verdict_names_the_deciding_part():
     assert [p["effect"] for p in event["parts"]] == ["read", "read", "destructive"]
 
 
+def test_question_names_the_worst_part_not_the_first():
+    gate = default_policy().orchestrator_gate("accept_edits", "/ws")
+    verdict = gate.check('export PATH="/x:$PATH" && hostname && rm old.txt && pkill node')
+    assert verdict.decision == Decision.ASK
+    assert verdict.request_text() == "`rm old.txt` is destructive"
+    # Without a worse part, the first one that needs the question.
+    assert gate.check("hostname && pkill node").part.text == "hostname"
+    subagent = dataclasses.replace(default_policy(), subagents={"helper": "read"})
+    verdict = subagent.subagent_gate("helper", "/ws").check("touch a && rm b")
+    assert verdict.part.text == "rm b"
+
+
+def test_temporary_files_do_not_need_a_question_where_writes_do_not():
+    policy = default_policy()
+    for setting, decision in {
+        "ask": "ask",
+        "accept_edits": "allow",
+        "auto": "allow",
+        "strict": "allow",
+    }.items():
+        gate = policy.orchestrator_gate(setting, "/ws")
+        assert gate.check("cat > /tmp/verify.ts <<'EOF'\nx\nEOF").decision == decision
+        assert gate.check("rm /tmp/verify.ts").decision == decision
+        assert gate.check("rm notes.md /tmp/verify.ts").decision != "allow"
+
+
 def test_refusal_says_what_would_be_accepted():
     gate = default_policy().orchestrator_gate("strict", "/ws")
     text = gate.check("python -c 'print(1)'").refusal_text()
     assert text.startswith("Not run: `python -c 'print(1)'` cannot be classified")
     assert "refused in a `strict` run" in text
     assert "Put the code in a file in the workspace" in text
-    assert "Only paths inside the workspace" in gate.check("touch /tmp/x").refusal_text()
+    assert "Only paths inside the workspace" in gate.check("touch /etc/x").refusal_text()
     assert "command the policy knows" in gate.check("pkill node").refusal_text()
 
 
@@ -83,6 +109,8 @@ def test_liberal_marks_what_strict_would_refuse():
         ("scratch", "rm -rf ../build", False),
         ("scratch", 'rm -rf "$DIR"', False),
         ("scratch", "touch /tmp/x", False),
+        ("scratch", "touch /etc/x", False),
+        ("scratch", "rm /tmp/x", False),
         ("scratch", "echo x > ../x", False),
         ("scratch", "python -c 1", False),
         ("scratch", "git push", False),

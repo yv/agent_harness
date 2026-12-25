@@ -86,6 +86,7 @@ class Tables:
     taint_variables: tuple[str, ...]
     standard_dirs: frozenset[str]
     null_targets: frozenset[str]
+    temp_dirs: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Tables:
@@ -109,6 +110,7 @@ class Tables:
             taint_variables=tuple(data.get("taint_variables") or ()),
             standard_dirs=frozenset(data.get("standard_dirs") or ()),
             null_targets=frozenset(data.get("null_targets") or ()),
+            temp_dirs=tuple(posixpath.normpath(d) for d in data.get("temp_dirs") or ()),
         )
 
 
@@ -665,6 +667,9 @@ class _Walker:
         if where == "inside":
             part = Part(text, Effect.WRITE, "redirect to a file", flags, confined=True)
             self._add(parts, st, part)
+        elif where == "temp":
+            part = Part(text, Effect.WRITE, "redirect to a temporary file", flags, confined=False)
+            self._add(parts, st, part)
         elif where == "outside":
             self._add(
                 parts,
@@ -719,14 +724,30 @@ class _Walker:
     def _inside(self, path: str) -> bool:
         return path == self.workspace or path.startswith(self.workspace.rstrip("/") + "/")
 
+    def _in_temp(self, path: str) -> bool:
+        # Below a temporary directory, not the directory itself.
+        return any(path.startswith(d.rstrip("/") + "/") for d in self.tables.temp_dirs)
+
+    def _all_temp(self, args: list[Arg], st: _State) -> bool:
+        resolved = [self._resolve(arg, st) for arg in args]
+        return bool(resolved) and all(
+            paths is not None and all(self._in_temp(p) for p in paths) for paths in resolved
+        )
+
     def _locate(self, args: list[Arg], st: _State) -> str:
-        """Where the targets are: inside the workspace, outside, or unresolved."""
+        """Where the targets are: inside the workspace, in a temporary directory (some of
+        them, none elsewhere), outside, or unresolved."""
         result = "inside"
         for arg in args:
             paths = self._resolve(arg, st)
             if paths is None:
                 result = "unresolved"
-            elif not all(self._inside(p) for p in paths):
+            elif all(self._inside(p) for p in paths):
+                continue
+            elif all(self._inside(p) or self._in_temp(p) for p in paths):
+                if result == "inside":
+                    result = "temp"
+            else:
                 return "outside"
         return result
 
@@ -910,6 +931,12 @@ class _Walker:
         if where == "unresolved":
             if effect == Effect.WRITE:
                 return False, Effect.UNKNOWN, f"{rule}: target is not literal"
+            return False, effect, rule
+        if where == "temp":
+            # Temporary files are not inside the workspace, and nothing there is work that
+            # can be lost: deleting them is an ordinary write. Only if all targets are there.
+            if effect == Effect.DESTRUCTIVE and self._all_temp(targets, st):
+                return False, Effect.WRITE, f"{rule}: temporary files"
             return False, effect, rule
         return True, effect, rule
 
@@ -1118,6 +1145,8 @@ class _Walker:
                 if where == "outside":
                     rule += ": target outside the workspace"
                 effect, confined = Effect.DESTRUCTIVE, where == "inside"
+                if where == "temp" and self._all_temp(starts, st):
+                    effect, rule = Effect.WRITE, "find -delete: temporary files"
             elif value in _FIND_WRITES and Effect.UNKNOWN.rank > effect.rank:
                 effect, rule = Effect.UNKNOWN, f"find {value}"
         return Part(text, effect, rule, confined=confined)

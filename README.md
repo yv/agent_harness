@@ -41,7 +41,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | `read` commands (`grep`, `ls`, `git status`) | run | run | run |
 | `write` commands (`mkdir`, `git commit`, `pytest`) | ask | run | run |
 | `unknown` commands (`python -c`, `curl`) | ask | ask | run |
-| `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace) | ask | ask | ask |
+| `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 
 The tables are `src/agent_harness/permissions/commands.yaml` and `policy.yaml`. Your own
 additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, and the
