@@ -14,6 +14,7 @@ Not done: replaying `liberal` traces and the comparison of solve rates (phase 6)
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
 after the merge and waiting for review: stopping programs that the agent started (phase 8), and the logins of other
 tools as credential files (phase 3), and commands that may use the login of their tool (phase 7).
+The names for "always allow" (phase 4) were changed afterwards and wait for review.
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -612,7 +613,7 @@ network was on, so their content could go to the model provider.
 Found on the way: deepagents offers a **`delete` tool**, which no rule covered; it ran without a question in
 every mode, on policy files too. It is now decided like `rm`.
 
-### Phase 4: ACP and "always allow" [done]
+### Phase 4: ACP and "always allow" [review]
 
 - [x] permission request shows parts and classes; "always allow" keyed by command and subcommand, stored per
   session
@@ -634,6 +635,22 @@ As built (2026-12-25): `HarnessServer` handles the requests itself in place of t
   off. The question now starts with "This search includes `.env`, so matching lines would show its values". When the
   user rejects a question about a credential, the model gets the reason and the form that works (`--exclude=.env`).
   The orchestrator's prompt says to search with `grep` (the tool), `rg` or `git grep`, which skip ignored files.
+
+- [ ] [review] names for "always allow" that say what the command does
+
+Changed on 2026-12-25. For a program that is not in the tables the name was the program and the next word, or the program alone if an option
+came next. So "always allow" for `kubectl -n shop get pods` was remembered as `kubectl` and covered `kubectl -n shop delete deployment web`; `aws s3 ls` covered
+`aws s3 rm`, and `gh pr diff` covered `gh pr merge`.
+
+- **Without knowledge of the program** the name is all words up to the first option. If a word follows an option, the command can only be allowed once.
+- **For `kubectl`, `aws`, `gh` and `hf`** the section `always_allow` of `commands.yaml` says which words are the subcommand, which options choose the
+  target or the login (they become part of the name), and what is never remembered. A line that mentions a variable such as `AWS_PROFILE` can only be allowed once.
+- **`git -C DIR push`** and the like, with an option before the subcommand that the tables do not know, can only be allowed once.
+- **`curl` and other programs without subcommands** keep the program as the name, and so do scripts of the project given by path.
+- **Decisions are unchanged**: compared for the lines of the test corpora in `ask`, `accept_edits`, `auto` and `strict`. Such a command keeps its wide
+  name for recognizing that it uses the network (`Part.once`).
+- **Not covered:** the target can also change without being named: another terminal switches the current context, `cd` to another repository
+  before `gh`, or an address in place of a number. The price is more questions for tools that the tables do not know.
 
 ### Phase 5: local sandbox [done]
 
