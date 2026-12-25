@@ -137,7 +137,14 @@ def replace(file, old, new):
     file.write_text(text.replace(old, new, 1))
 
 
+def test_the_explorer_has_no_mcp_tools_by_default():
+    bundle = load_bundle()
+    assert bundle.orchestrator_uses == Uses(True, True)
+    assert bundle.subagents["explorer"].uses == Uses(skills=True, mcp=False)
+
+
 def test_opt_outs_for_orchestrator_all_subagents_and_one(copy):
+    replace(copy / "subagents" / "explorer" / "subagent.yaml", "mcp: false\n", "")
     bundle = load_bundle(copy)
     assert bundle.orchestrator_uses == bundle.subagents["explorer"].uses == Uses(True, True)
 

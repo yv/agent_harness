@@ -168,7 +168,7 @@ To opt out, set `skills: false` or `mcp: false`:
 | all subagents | `subagent_defaults` in `harness/harness.yaml` |
 | one subagent | its `subagent.yaml`; takes precedence, so `true` there opts it in again |
 
-Benchmarks (`harness eval`) never use either, so that results do not depend on the machine.
+The explorer comes with `mcp: false`. Benchmarks (`harness eval`) never use either, so that results do not depend on the machine.
 
 ## Use from the command line
 

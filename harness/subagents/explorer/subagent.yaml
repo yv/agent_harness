@@ -10,6 +10,9 @@ description: >-
 
 tools: [list_dir, outline, find_symbol, find_references, search_pattern, search_rule, search_text, read_span]
 
+# No tools of the user's MCP servers: they cost tokens in every call and do not help with code.
+mcp: false
+
 budget:
   max_steps: 25
   max_tokens: 600000

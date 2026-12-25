@@ -9,7 +9,7 @@ related: [implementation_stages.md, shell_permissions_concept.md]
 # Skills and MCP servers from a common place
 
 Status: built on 2026-12-25, waiting for review. Tested with scripted models, a local MCP server over stdio and HTTP, and a local
-authorization server; not yet run with a live model or against a public OAuth server.
+authorization server; signed in to a public OAuth server (2026-12-25); not yet run with a live model.
 
 ## What was asked for
 
@@ -59,6 +59,9 @@ which `harness mcp add | remove | list` manages. Its format is that of Pi, Claud
 `skills` and `mcp`, both `true` unless set, in three places: `orchestrator` and `subagent_defaults` in `harness.yaml`, and
 each `subagent.yaml`, which takes precedence over the defaults. A server that no agent uses is not started. Eval runs
 have neither, whatever the bundle says: results would depend on the machine.
+
+The explorer has `mcp: false` (decided by the user on 2026-12-25): the tools would be in the prompt of each of its calls and
+do not help with exploring code.
 
 ## OAuth for remote servers [review]
 
