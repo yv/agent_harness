@@ -100,7 +100,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | `unknown` commands (`python -c`, `./script.sh`) | try, then ask | try, then ask | run |
 | `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
-| commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
+| other commands known to use the network (`curl`, `git push`, `gh pr merge`), where there is a sandbox | ask | ask | ask |
 | anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) | ask | ask | ask |
 
 A request says which part of the command it is about. "Always allow" remembers the command name
@@ -113,6 +113,11 @@ Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`)
 except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
 are asked whether it may run again with it, once or for the session. `npm ci`, `uv sync` and similar get the network
 without a question, but no credentials. Which commands get what is in the section `access` of `commands.yaml`.
+
+Some commands may use the login of their own tool: `hf download` where the mode allows writes, and commands that only look
+something up with `gh` or `hf` (`gh pr view`, `hf models info`) in every mode. They run outside the sandbox, only with the
+arguments listed under `own_login` in `commands.yaml`, and only if the tool is installed outside the workspace.
+Anything else with these tools is asked for.
 
 On macOS a command that cannot be classified is first tried read-only: nothing can be written but a temporary
 directory, and there is no network, no credential file and no system service such as the keychain. If it gets by with

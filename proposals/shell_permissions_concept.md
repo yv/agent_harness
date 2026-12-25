@@ -13,7 +13,7 @@ into `main` on 2026-12-25 (pull request #1). The sandbox was tested on macOS and
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
 after the merge and waiting for review: stopping programs that the agent started (phase 8), and the logins of other
-tools as credential files (phase 3).
+tools as credential files (phase 3), and commands that may use the login of their tool (phase 7).
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -720,6 +720,7 @@ of `npm test` cannot show that, but the sandbox can hold it, if it is known what
 - [x] question to run again after a failure in the sandbox; `access` argument for the agent; "always allow"
 - [x] localhost apart from the network: open to these commands without a question
 - [x] writing git hooks or configuration is asked for in every mode (flag `git_config`)
+- [ ] [review] safe commands of a tool use its own login without the sandbox in the way (`hf download`, `gh pr view`)
 - [ ] [todo] known values of `.env` removed from the output; then `.env` without network needs no question
 
 | Network | Credentials | Decision |
@@ -758,6 +759,24 @@ As built (2026-12-25): `permissions/access.py`, section `access` of `commands.ya
   the same files of submodules and worktrees, `.git` as a whole, links to them, and `git config` unless it only reads.
 - **`/tmp`** can be written in these runs, unlike in `harness run`.
 - **Without a sandbox** nothing changes: installers are asked for, and code runs as before.
+
+**Commands that may use their tool's login** (2026-12-25, asked for by the user). With the logins hidden, `hf download` could not get a
+gated model unless the user approved the line. The table `own_login` in `commands.yaml` lists commands and the arguments that are safe.
+
+- **Safe** means: it only gets something, from the one service the login is for; no listed argument names another server, shows
+  the login or starts a program; and it writes only to its own cache or to a directory in the workspace or below `/tmp`.
+- **On the list:** `hf download`, `hf auth whoami`, `hf models|datasets info|ls`, and viewing and listing pull requests, issues, runs,
+  releases and repositories with `gh`. The reads run without a question in every mode, `hf download` where the mode allows writes.
+- **They run outside the sandbox.** Giving a sandboxed command its login file is not enough: on macOS `gh` keeps the token in the
+  keychain, and `hf` writes to a cache in the home directory. So "only its own login" rests on the program and the listed
+  arguments, not on the system. It is the rule `ps` and local `curl` already have: the whole line has to be literal.
+- **The program has to be installed outside the workspace and `/tmp`**, else the agent could put its own `gh` there. An `hf` from the
+  project's `.venv` is asked for.
+- **Anything else** (`hf upload`, `gh pr merge`, `gh api`, `--token`, an address in place of a number) is asked for, also `hf` in `auto`.
+- **Left out:** `git fetch` (the address comes from the repository), `kubectl get` (its configuration can start programs, and it shows
+  secrets), `aws`, `gcloud` and `az` (too many commands that show keys). They are asked for, as before.
+- **Without a user** nothing changes: `harness run` never leaves the sandbox, so it has no logins.
+- What `gh` shows was written by others and reaches the model without a question, as with web fetch.
 
 Limits:
 
