@@ -1,18 +1,18 @@
 ---
 title: Plugins for infrastructure CLIs
 kind: concept
-status: draft
+status: agreed
 created: 2026-12-25
 updated: 2026-12-25
 related: [shell_permissions_concept.md, skills_mcp_concept.md]
 ---
 # Plugins for infrastructure CLIs
 
-Status: draft, for discussion; no part of it is built. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
+Status: agreed on 2026-12-25; no part of the plugins is built. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
 were tried on 2026-12-25 (section "What was tried"), and so was a throwaway prototype of the plugin format. Decided the same day: how careful to be
 depends on the environment (Q2), first reads of an unknown target (Q3), who signs in (Q4), the order of the plugins (Q5), and that the
-fault in "always allow" is fixed first (phase 0, described, not built). The format was changed after a question of the user, from YAML to
-declarations in Python, and waits for a decision (Q1). Phases 1 to 4 are `open` until then.
+fault in "always allow" is fixed first (phase 0). Plugins are written as
+declarations in Python and built into data (Q1). All five questions are decided; phases 1 to 4 are agreed and not started.
 
 ## What was asked for
 
@@ -349,7 +349,9 @@ may replace a packaged one only if the user names it in the configuration.
 
 ## Questions
 
-### Q1: How a plugin is written [open]
+### Q1: How a plugin is written [done]
+
+Decided 2026-12-25: declarations in Python, built into data (the middle column).
 
 First decided for data only, in YAML; then the user asked whether a DSL with decorators would be cleaner, and allow `aws` to be done by program (2026-12-25).
 It does both. The same commands were written both ways:
@@ -362,7 +364,7 @@ It does both. The same commands were written both ways:
 | Can be shown and tested as a whole | yes | yes, the result is data | no, only tried with examples |
 | Runs foreign code | no | once, at build, in the sandbox | for each command, next to the provider keys |
 
-Recommended: the middle column. It keeps what the decision for data was about, that no code decides about a command, and gives up only that the source file is data as well. The
+It keeps what the decision for data was about, that no code decides about a command, and gives up only that the source file is data as well. The
 price is a build step, and that somebody could expect function bodies to work, which the build refuses.
 
 ### Q2: Remote writes in `auto` [done]
@@ -421,37 +423,37 @@ tools that are not in the small table and take options before their words.
 - [ ] [todo] the rule for unknown programs, and the table for `kubectl`, `aws` and `gh`, which phases 1, 2 and 4 replace with the plugins
 - [ ] [todo] tests: each row of the table above in a session, with and without a sandbox; what `auto` asks for is unchanged
 
-### Phase 1: the format, with `gh` and `hf` [open]
+### Phase 1: the format, with `gh` and `hf` [todo]
 
-- [ ] [open] declarations, `harness plugin build` in the sandbox, loader, validation, compile step into `Tables`, `AccessRules` and `CredentialRules`; examples checked at load
-- [ ] [open] place of an effect, remote rows in `policy.yaml`, options before the subcommand, the kinds `sends`, `server`, `login`, `http`
-- [ ] [open] `gh` and `hf` moved out of `commands.yaml`; comparison of all decisions before and after
-- [ ] [open] tests for order, ownership, and the generated hostile variants
-- [ ] [open] `harness plugin list | check | show`
+- [ ] [todo] declarations, `harness plugin build` in the sandbox, loader, validation, compile step into `Tables`, `AccessRules` and `CredentialRules`; examples checked at load
+- [ ] [todo] place of an effect, remote rows in `policy.yaml`, options before the subcommand, the kinds `sends`, `server`, `login`, `http`
+- [ ] [todo] `gh` and `hf` moved out of `commands.yaml`; comparison of all decisions before and after
+- [ ] [todo] tests for order, ownership, and the generated hostile variants
+- [ ] [todo] `harness plugin list | check | show`
 
-### Phase 2: `kubectl` and environments [open]
+### Phase 2: `kubectl` and environments [todo]
 
-- [ ] [open] `environments.yaml` with the five levels and namespaces, target in questions, keys and trace; pinning per session
-- [ ] [open] `runs: remote`, `transfer`, `tunnel`; files moved by variables
-- [ ] [open] guide through `read_skill`, with notes; `harness env check`
-- [ ] [open] tried against a local cluster (`kind`), with a context that may only read
+- [ ] [todo] `environments.yaml` with the five levels and namespaces, target in questions, keys and trace; pinning per session
+- [ ] [todo] `runs: remote`, `transfer`, `tunnel`; files moved by variables
+- [ ] [todo] guide through `read_skill`, with notes; `harness env check`
+- [ ] [todo] tried against a local cluster (`kind`), with a context that may only read
 
-### Phase 3: expired logins [open]
+### Phase 3: expired logins [todo]
 
-- [ ] [open] recognition, check, question, second run of reads; dependence on another plugin
-- [ ] [open] tested with a scripted CLI that expires, then with a real `gh` and `aws sso` sign-in
+- [ ] [todo] recognition, check, question, second run of reads; dependence on another plugin
+- [ ] [todo] tested with a scripted CLI that expires, then with a real `gh` and `aws sso` sign-in
 
-### Phase 4: `aws` [open]
+### Phase 4: `aws` [todo]
 
-- [ ] [open] script for the snapshot from the service reference and the CLI's models; corrections for secrets by hand
-- [ ] [open] `aws s3`, aliases that hide a service, `read_as` with a read-only profile
+- [ ] [todo] script for the snapshot from the service reference and the CLI's models; corrections for secrets by hand
+- [ ] [todo] `aws s3`, aliases that hide a service, `read_as` with a read-only profile
 
-### Later [open]
+### Later [parked]
 
-- [ ] [open] the harness starts the sign-in (Q4)
-- [ ] [open] what the agent created itself counts as `throwaway`
-- [ ] [open] a subagent that diagnoses an environment, with remote reads only
-- [ ] [open] MCP servers as part of an environment, so that `look` holds for them too
+- [ ] [parked] the harness starts the sign-in (Q4)
+- [ ] [parked] what the agent created itself counts as `throwaway`
+- [ ] [parked] a subagent that diagnoses an environment, with remote reads only
+- [ ] [parked] MCP servers as part of an environment, so that `look` holds for them too
 
 ## Sources
 
