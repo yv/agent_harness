@@ -1,7 +1,7 @@
 ---
 title: Plugins for infrastructure CLIs
 kind: concept
-status: agreed
+status: active
 created: 2026-12-25
 updated: 2026-12-25
 related: [shell_permissions_concept.md, skills_mcp_concept.md]
@@ -11,7 +11,7 @@ related: [shell_permissions_concept.md, skills_mcp_concept.md]
 Status: agreed on 2026-12-25; no part of the plugins is built. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
 were tried on 2026-12-25 (section "What was tried"), and so was a throwaway prototype of the plugin format. Decided the same day: how careful to be
 depends on the environment (Q2), first reads of an unknown target (Q3), who signs in (Q4), the order of the plugins (Q5), and that the
-fault in "always allow" is fixed first (phase 0). Plugins are written as
+fault in "always allow" is fixed first (phase 0, waits for review). Plugins are written as
 declarations in Python and built into data (Q1). All five questions are decided; phases 1 to 4 are agreed and not started.
 
 ## What was asked for
@@ -388,9 +388,10 @@ Decided 2026-12-25: `gh` and `hf` (they exist, so the design can be measured aga
 
 ## Phases
 
-### Phase 0: "always allow" for tools with subcommands [todo]
+### Phase 0: "always allow" for tools with subcommands [review]
 
-Independent of the rest, agreed on 2026-12-25 to come first. Not built yet.
+Independent of the rest, agreed on 2026-12-25 to come first. Built the same day in pull request #8, with `hf` in the
+small table as well.
 
 **The cause.** An answer is remembered under a name made by `_command_key`: for a program that is not in the tables, the program and the next
 word, or the program alone if the next word is an option. So the name says less than the user saw, and later lines match it that they did not see.
@@ -419,9 +420,9 @@ use keeps the wide name: a line without a name to remember must not count as one
 `kubectl get secret -o yaml` in the same context; the `secret` flag for that comes with the plugin. The price is more questions, for
 tools that are not in the small table and take options before their words.
 
-- [ ] [todo] separate the remembered name from the one for the network
-- [ ] [todo] the rule for unknown programs, and the table for `kubectl`, `aws` and `gh`, which phases 1, 2 and 4 replace with the plugins
-- [ ] [todo] tests: each row of the table above in a session, with and without a sandbox; what `auto` asks for is unchanged
+- [ ] [review] separate the remembered name from the one for the network
+- [ ] [review] the rule for unknown programs, and the table for `kubectl`, `aws` and `gh`, which phases 1, 2 and 4 replace with the plugins
+- [ ] [review] tests: each row of the table above in a session, with and without a sandbox; what `auto` asks for is unchanged
 
 ### Phase 1: the format, with `gh` and `hf` [todo]
 
