@@ -9,8 +9,9 @@ related: [shell_permissions_concept.md, skills_mcp_concept.md]
 # Plugins for infrastructure CLIs
 
 Status: draft, for discussion; nothing is built. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
-were tried on 2026-12-25 (section "What was tried"). Five questions wait for a decision (Q1 to Q5), and the phases are
-`open` until then.
+were tried on 2026-12-25 (section "What was tried"). Decided the same day: plugins
+without code (Q1), the order of the first plugins (Q5), and that the fault in "always allow" is fixed first (phase 0, described below, not
+built). Q2 to Q4 wait for a decision, and phases 1 to 4 are `open` until then.
 
 ## What was asked for
 
@@ -319,9 +320,12 @@ may replace a packaged one only if the user names it in the configuration.
 
 ## Questions
 
-### Q1: Data only, or also Python in plugins [open]
+### Q1: Data only, or also Python in plugins [done]
 
-Recommended: data only. A plugin in Python could express anything, but nobody could check what it does, the tests under "As if it had been designed in" would
+Decided 2026-12-25: try to do without code. `gh api`, `kubectl exec` and `aws s3 cp` are what will show whether that holds; if one of them
+cannot be described, that comes back as a question, not as a hook for code.
+
+The reasons: A plugin in Python could express anything, but nobody could check what it does, the tests under "As if it had been designed in" would
 not hold for it, and it would run inside the harness, next to the provider keys. The price: a new kind of argument needs a change to the core.
 
 ### Q2: Remote writes in `auto` [open]
@@ -340,20 +344,47 @@ Recommended: first only show the command, for the user to run in a terminal. Lat
 sandbox, with the command from the plugin and the target from the environment, and show the address and code it prints. That is more comfortable, and it is one more thing
 that runs with all rights.
 
-### Q5: Which plugins come first [open]
+### Q5: Which plugins come first [done]
 
-Recommended: `gh` and `hf` (they exist, so the design can be measured against them), then `kubectl` (targets, `exec`, secrets, expiry through another tool), then
-`aws` (size, generated table). `docker`, `gcloud`, `az`, `terraform` and `ssh` later. If one of these is what you use daily, it should take the place of `aws`.
+Decided 2026-12-25: `gh` and `hf` (they exist, so the design can be measured against them), then `kubectl` (targets, `exec`, secrets, expiry through another tool), then
+`aws` (size, generated table). `docker`, `gcloud`, `az`, `terraform` and `ssh` later.
 
 ## Phases
 
-### Phase 0: "always allow" for tools with subcommands [open]
+### Phase 0: "always allow" for tools with subcommands [todo]
 
-Independent of the rest, and worth doing at once.
+Independent of the rest, agreed on 2026-12-25 to come first. Not built yet.
 
-- [ ] [open] for the programs under `access.network`, no "always allow" where the name does not show the whole subcommand: an option in front of it, or a known group
-  (`aws s3`, `gh pr`)
-- [ ] [open] corpus lines for the three cases in "What was tried"
+**The cause.** An answer is remembered under a name made by `_command_key`: for a program that is not in the tables, the program and the next
+word, or the program alone if the next word is an option. So the name says less than the user saw, and later lines match it that they did not see.
+
+**The rule.** "Always allow" covers a later line only if its name is the same, and there is a name only where it holds everything that decides what the
+command does. Otherwise the option is not offered, and "allow once" is what remains.
+
+- **Without knowledge of the program:** the name is all plain words up to the first option. If a plain word follows an option, there is no
+  name, since it could be the option's value or the real subcommand. `fly machine list` is remembered as that, and does not cover `fly machine destroy`.
+- **For `kubectl`, `aws` and `gh`, a small table** says how many words the subcommand has, which options take a value, which options choose the target
+  or the login (they become part of the name), and which commands are never remembered: those that delete, and those that can do
+  anything (`kubectl exec`, `gh api`).
+
+| Allowed with "always" | Remembered today | Remembered after the fix | Asked again |
+|---|---|---|---|
+| `kubectl -n shop get pods` | `kubectl` | `kubectl get` | `kubectl -n shop delete deployment web`; `kubectl --context prod get pods` |
+| `kubectl --context dev get pods` | `kubectl` | `kubectl --context dev get` | `kubectl get pods`, the same with another context |
+| `aws s3 ls` | `aws s3` | `aws s3 ls` | `aws s3 rm s3://b --recursive`, `aws --profile prod s3 ls` |
+| `gh pr diff 5 --web` | `gh pr` | `gh pr diff` | `gh pr merge 5` |
+| `kubectl delete pod x`, `kubectl exec ...`, `gh api ...`, `aws s3 rm ...` | `kubectl delete`, `kubectl exec`, `gh api`, `aws s3` | not offered | every time |
+
+**Two uses of the name are separated.** The same name also tells that a command uses the network, which is why `auto` asks for `kubectl` where there is a sandbox. That
+use keeps the wide name: a line without a name to remember must not count as one without network.
+
+**What it does not do.** Classes stay as they are, so without a sandbox `auto` still runs `kubectl delete` unasked, until phase 2. `kubectl get` once allowed covers
+`kubectl get secret -o yaml` in the same context; the `secret` flag for that comes with the plugin. The price is more questions, for
+tools that are not in the small table and take options before their words.
+
+- [ ] [todo] separate the remembered name from the one for the network
+- [ ] [todo] the rule for unknown programs, and the table for `kubectl`, `aws` and `gh`, which phases 1, 2 and 4 replace with the plugins
+- [ ] [todo] tests: each row of the table above in a session, with and without a sandbox; what `auto` asks for is unchanged
 
 ### Phase 1: the format, with `gh` and `hf` [open]
 
