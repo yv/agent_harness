@@ -7,14 +7,12 @@ updated: 2026-12-25
 ---
 # Automatic permission checks for shell commands
 
-Status: agreed on 2026-12-25. Phases 1 and 2 (classifier, policy and middleware) are done and committed. Phases 3 to 6
-(credentials, request text and "always allow", local sandbox, measurement) were built the same day and wait
-for review. The sandbox was tested on macOS and on the benchmark host (Linux). Not done:
-the comparison of solve rates, which needs an eval suite that runs the orchestrator.
-Phase 7 (network and credentials as separate permissions for code in interactive sessions) was added and agreed
-on the same day; it is built and waits for review, except for the redaction of output, which is to do.
-Phase 8 (what an expansion can look like, and trying unclassified commands read-only) was agreed and built on
-the same day and waits for review.
+Status: agreed on 2026-12-25. Phases 1 to 5 (classifier, policy and middleware, credentials, request text and "always
+allow", local sandbox) are done, and so are the parts of phases 6 to 8 that were built the same day; all of it was merged
+into `main` on 2026-12-25 (pull request #1). The sandbox was tested on macOS and on the benchmark host (Linux).
+Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
+orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux, and `pkill` of a
+server that the agent started (phase 8).
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -562,13 +560,13 @@ Changed after the first sessions (2026-12-25). Two sessions on one project in `a
   named: "`PATH=...` cannot be classified" for a line that also had an `rm`. Now the part with the
   strictest class is named; the decision was right before and has not changed.
 
-### Phase 3: credentials [review]
+### Phase 3: credentials [done]
 
-- [ ] [review] source list, masks, sinks; the `secret` flag in the classifier
-- [ ] [review] credential sources of the workspace found once per session and passed to `classify()`; recursive
+- [x] source list, masks, sinks; the `secret` flag in the classifier
+- [x] credential sources of the workspace found once per session and passed to `classify()`; recursive
   reads and globs that cover one set `secret` unless excluded or masked
-- [ ] [review] the same rule for `read_file`, `grep`, `read_span`
-- [ ] [review] provider keys are not passed to the shell environment
+- [x] the same rule for `read_file`, `grep`, `read_span`
+- [x] provider keys are not passed to the shell environment
 
 As built (2026-12-25): `permissions/credentials.py`, the section `credentials` of `commands.yaml`, and
 `tests/fixtures/shell_credentials.tsv` (about 250 commands: shows a credential, masks it, or neither).
@@ -596,9 +594,9 @@ As built (2026-12-25): `permissions/credentials.py`, the section `credentials` o
 Found on the way: deepagents offers a **`delete` tool**, which no rule covered; it ran without a question in
 every mode, on policy files too. It is now decided like `rm`.
 
-### Phase 4: ACP and "always allow" [review]
+### Phase 4: ACP and "always allow" [done]
 
-- [ ] [review] permission request shows parts and classes; "always allow" keyed by command and subcommand, stored per
+- [x] permission request shows parts and classes; "always allow" keyed by command and subcommand, stored per
   session
 
 As built (2026-12-25): `HarnessServer` handles the requests itself in place of the stock ACP layer.
@@ -619,15 +617,15 @@ As built (2026-12-25): `HarnessServer` handles the requests itself in place of t
   user rejects a question about a credential, the model gets the reason and the form that works (`--exclude=.env`).
   The orchestrator's prompt says to search with `grep` (the tool), `rg` or `git grep`, which skip ignored files.
 
-### Phase 5: local sandbox [review]
+### Phase 5: local sandbox [done]
 
-- [ ] [review] `SandboxedShellBackend`: one description of the limits; Seatbelt profile on macOS, `bwrap` arguments
+- [x] `SandboxedShellBackend`: one description of the limits; Seatbelt profile on macOS, `bwrap` arguments
   on Linux
-- [ ] [review] credential sources and policy files unreadable; network off unless the run asks for it
-- [ ] [review] approved commands that must leave the sandbox run outside it
-- [ ] [review] tests on both platforms: write outside the workspace, read of `.env`, network, each denied; the test
+- [x] credential sources and policy files unreadable; network off unless the run asks for it
+- [x] approved commands that must leave the sandbox run outside it
+- [x] tests on both platforms: write outside the workspace, read of `.env`, network, each denied; the test
   suite of a fixture repository still passes inside. Pass on macOS 27.3 and Ubuntu 26.04
-- [ ] [review] check `bwrap` on the benchmark host. It works there (Ubuntu 26.04), so the Landlock helper is not needed
+- [x] check `bwrap` on the benchmark host. It works there (Ubuntu 26.04), so the Landlock helper is not needed
 
 As built (2026-12-25): `runtime/sandbox.py`, `tests/test_sandbox.py`. The sandbox is tried once per process
 with an empty command, so an installed `bwrap` that may not create a namespace counts as missing.
@@ -669,10 +667,10 @@ with an empty command, so an installed `bwrap` that may not create a namespace c
 
 ### Phase 6: measurement [doing]
 
-- [ ] [review] run the classifier over the `execute` calls of recorded traces: share of `unknown`, questions per turn
+- [x] run the classifier over the `execute` calls of recorded traces: share of `unknown`, questions per turn
   before and after, by mode
-- [ ] [review] review of every `read` decision in that sample by hand, once
-- [ ] [review] list of `unclassified` and refused commands by frequency, as suggestions for table entries
+- [x] review of every `read` decision in that sample by hand, once
+- [x] list of `unclassified` and refused commands by frequency, as suggestions for table entries
 - [ ] replay over `liberal` traces: share of commands and of tasks that `strict` would have refused. The report
   has it; there are no `liberal` traces yet
 - [ ] [parked] the same eval tasks under `strict` and `liberal`: difference in solve rate. Needs a suite that runs the
@@ -699,11 +697,11 @@ say more.
 Asked for by the user on 2026-12-25. A test run that nobody was asked about could read `.env` and send it. The class
 of `npm test` cannot show that, but the sandbox can hold it, if it is known what the command may have.
 
-- [ ] [review] two permissions, network and the workspace's credential files, that the sandbox enforces per command
-- [ ] [review] table of commands that need the network, installers that get it, and commands that may run twice
-- [ ] [review] question to run again after a failure in the sandbox; `access` argument for the agent; "always allow"
-- [ ] [review] localhost apart from the network: open to these commands without a question
-- [ ] [review] writing git hooks or configuration is asked for in every mode (flag `git_config`)
+- [x] two permissions, network and the workspace's credential files, that the sandbox enforces per command
+- [x] table of commands that need the network, installers that get it, and commands that may run twice
+- [x] question to run again after a failure in the sandbox; `access` argument for the agent; "always allow"
+- [x] localhost apart from the network: open to these commands without a question
+- [x] writing git hooks or configuration is asked for in every mode (flag `git_config`)
 - [ ] [todo] known values of `.env` removed from the output; then `.env` without network needs no question
 
 | Network | Credentials | Decision |
@@ -759,13 +757,13 @@ Limits:
 - With `bwrap` a server outside the sandbox looks like one that is not running. No question comes up, but the agent is
   told that only servers of the command itself can be reached, and can ask for the network.
 
-### Phase 8: fewer questions about commands that only read [review]
+### Phase 8: fewer questions about commands that only read [doing]
 
 Asked for by the user on 2026-12-25, after a question about `git grep x $(git rev-list --all)`: nothing in it is
 dangerous, but the expansion could have contained the option `-O`, which starts a program.
 
-- [ ] [review] levels for what `$(...)` and a variable can expand to (section `shapes` of `commands.yaml`)
-- [ ] [review] commands that cannot be classified are tried read-only, and asked about only if they need more (macOS)
+- [x] levels for what `$(...)` and a variable can expand to (section `shapes` of `commands.yaml`)
+- [x] commands that cannot be classified are tried read-only, and asked about only if they need more (macOS)
 - [ ] [open] the same on Linux: `bwrap` does not report what it denied, so a hidden failure would go unnoticed
 
 **What an expansion can look like.** `token` (numbers, hashes) and `words` (no word starts with a dash) are safe as an
@@ -807,9 +805,9 @@ Limits:
 
 After the first use in a client (2026-12-25, one session, 47 commands, no wrong result found in the output of a trial):
 
-- [ ] [review] `PATH` of the user's login shell for shell commands (`runtime/terminal.py`), asked once per session
-- [ ] [review] services of macOS closed in every sandbox, not only in a trial
-- [ ] [review] `curl` to this machine, `ps` and `lsof` are reads
+- [x] `PATH` of the user's login shell for shell commands (`runtime/terminal.py`), asked once per session
+- [x] services of macOS closed in every sandbox, not only in a trial
+- [x] `curl` to this machine, `ps` and `lsof` are reads
 - [ ] [open] `pkill` of a development server that the agent started: the most frequent question that is left
 
 - **`PATH`:** nearly every question named `export PATH=.../node/bin:$PATH`, because a client started from the Dock has no
