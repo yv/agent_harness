@@ -11,8 +11,8 @@ Status: agreed on 2026-12-25. Phases 1 to 5 (classifier, policy and middleware, 
 allow", local sandbox) are done, and so are the parts of phases 6 to 8 that were built the same day; all of it was merged
 into `main` on 2026-12-25 (pull request #1). The sandbox was tested on macOS and on the benchmark host (Linux).
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
-orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux, and `pkill` of a
-server that the agent started (phase 8).
+orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
+after the merge and waiting for review: stopping programs that the agent started (phase 8).
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -808,7 +808,7 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
 - [x] `PATH` of the user's login shell for shell commands (`runtime/terminal.py`), asked once per session
 - [x] services of macOS closed in every sandbox, not only in a trial
 - [x] `curl` to this machine, `ps` and `lsof` are reads
-- [ ] [open] `pkill` of a development server that the agent started: the most frequent question that is left
+- [ ] [review] `pkill` of a development server that the agent started (`runtime/processes.py`)
 
 - **`PATH`:** nearly every question named `export PATH=.../node/bin:$PATH`, because a client started from the Dock has no
   `node`. The shell is started as for a terminal (`-i -l`) in the project's directory, which covers fnm, nvm, Volta and
@@ -828,3 +828,17 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
 - **Outside the sandbox:** `ps` cannot start in Seatbelt. In `bwrap`, `ps` and `lsof` show only the sandbox's own processes
   without an error (3 of 368), and `curl` finds no server. So these run outside if the whole line is a literal read; a
   line with a variable or with code is asked for, and the answer is not remembered.
+- **`pkill` and `kill`** (decided and built 2026-12-25). In the recorded sessions 8 lines stop something, and 6 of them start
+  the server in the same line. Such a line runs in the sandbox, which lets it signal only what it started itself, whatever
+  the pattern says (tried on both systems), so the `pkill` in it needs no question.
+  A line that only stops and reads is for a server from an earlier command, which the sandbox cannot reach. Every shell
+  command gets a variable with a random value that its programs inherit. The harness looks up what the pattern finds: if all of it
+  has the mark, the line runs outside the sandbox, with a question only where writes have one. Otherwise the question names
+  the program that is not the agent's, and the answer is not remembered. macOS hides the environment of its own programs;
+  these count if they share a process session with a marked one.
+  Limits: only `kill PID` and `pkill` with one pattern and `-f`, `-i`, `-x` and a signal are looked up, `killall` and `kill $(...)` are
+  asked for. Between the lookup and the `pkill` a new program could match. A program that clears its environment and starts
+  its own session is taken for foreign, which costs a question. On Linux a server ends with the command that started it.
+  `pkill -f` on Linux can also match the shell of its own line, which then ends with 143; the output says so.
+- **Fixed with it:** `pgrep` and `pkill` did not work in the sandbox on macOS since its services were closed; the list of
+  programs (`com.apple.sysmond`) is open again. `pgrep` is a read, like `ps`.

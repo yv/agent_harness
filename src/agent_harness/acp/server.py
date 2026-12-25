@@ -49,6 +49,7 @@ from agent_harness.runtime import (
     workspace_credentials,
 )
 from agent_harness.runtime.context import current_thread_id
+from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.sandbox import Sandbox
 from agent_harness.runtime.terminal import terminal_path
 from agent_harness.trace import TraceRecorder, git_commit, plain, state_dir
@@ -91,6 +92,7 @@ class _Workspace:
     credentials: CredentialSources
     sandbox: Sandbox | None
     path: str
+    processes: OwnProcesses
 
 
 class HarnessServer(AgentServerACP):
@@ -151,7 +153,7 @@ class HarnessServer(AgentServerACP):
             sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True)
             env = shell_env()
             path = terminal_path(cwd, env) or env.get("PATH", "")
-            self._workspaces[cwd] = _Workspace(credentials, sandbox, path)
+            self._workspaces[cwd] = _Workspace(credentials, sandbox, path, OwnProcesses())
         return self._workspaces[cwd]
 
     def _build(self, context: AgentSessionContext) -> CompiledStateGraph:
@@ -166,6 +168,7 @@ class HarnessServer(AgentServerACP):
             sandbox=workspace.sandbox,
             approver=self,
             path=workspace.path,
+            processes=workspace.processes,
         )
         if self._handoff_dir is not None:
             ctx.handoff_dir = self._handoff_dir
@@ -266,6 +269,7 @@ class HarnessServer(AgentServerACP):
             contained=workspace.sandbox is not None,
             path=workspace.path,
             unsandboxed=workspace.sandbox.unsandboxed if workspace.sandbox else (),
+            targets=workspace.processes.targets,
         )
 
     async def _handle_interrupts(self, *, current_state, session_id, pending_interrupts=None):

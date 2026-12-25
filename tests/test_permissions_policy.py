@@ -9,6 +9,7 @@ from agent_harness.permissions import (
     CredentialSources,
     Decision,
     PolicyError,
+    Targets,
     default_policy,
     load_policy,
     user_policy_file,
@@ -569,3 +570,59 @@ def test_curl_to_this_machine_is_not_the_network():
     gate = default_policy().orchestrator_gate("auto", "/ws", contained=True)
     assert gate.check("curl -s http://localhost:3000/").decision == "allow"
     assert gate.check("curl -s https://example.com/").decision == "ask"
+
+
+def _stopping(mode="accept_edits", **found):
+    targets = {
+        "pkill -f own": Targets(own=(5,)),
+        "pkill -f mixed": Targets(own=(5,), foreign=("`node theirs.js` (process 9)",)),
+        "pkill -f nothing": Targets(),
+    }
+    return default_policy().orchestrator_gate(
+        mode, "/ws", contained=True, trial=True, unsandboxed=("ps",), targets=targets.get, **found
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "decision", "outside"),
+    [
+        # From an earlier command: outside, and only if everything found is the agent's.
+        ("pkill -f own", "allow", True),
+        ("pkill -f own; sleep 1; echo ok", "allow", True),
+        ("pkill -f mixed", "ask", True),
+        ("pkill -f own; pkill -f mixed", "ask", True),
+        ("pkill -f nothing", "allow", False),
+        # What would be stopped is not known.
+        ("pkill -f other", "ask", False),
+        ("pkill -f own; echo $x", "ask", False),
+        ("killall node", "ask", False),
+        # In a line that runs code, the sandbox holds it, whatever the pattern.
+        ("(npm run dev &) ; sleep 5; pkill -f mixed", "allow", False),
+        ("node s.js & P=$!; sleep 1; kill $P", "allow", False),
+        # The rest of the line is decided as before.
+        ("pkill -f own; rm -rf /etc", "ask", False),
+        ("pkill -f own; cat .env", "ask", False),
+        ("sudo pkill -f own", "ask", False),
+    ],
+)
+def test_stopping_programs(command, decision, outside):
+    verdict = _stopping().check(command)
+    assert (verdict.decision, verdict.outside) == (decision, outside), verdict
+    if verdict.outside:
+        assert verdict.keys == ()
+
+
+def test_stopping_a_foreign_program_names_it():
+    assert "node theirs.js" in _stopping().check("pkill -f mixed").request_text()
+
+
+def test_stopping_is_asked_for_where_writes_are_and_without_a_sandbox():
+    assert _stopping("ask").check("pkill -f own").decision == "ask"
+    gate = default_policy().orchestrator_gate("accept_edits", "/ws")
+    assert gate.check("npm run dev & pkill -f own").decision == "ask"
+
+
+def test_a_question_about_the_line_covers_the_pkill():
+    # Approved, the line runs outside the sandbox, where nothing holds the `pkill`.
+    verdict = _stopping().check("(npm run dev &) ; pkill -f mixed; rm -rf /etc")
+    assert "pkill -f mixed" in [p.text for p in verdict.asked]

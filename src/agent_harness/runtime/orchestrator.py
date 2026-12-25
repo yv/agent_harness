@@ -36,7 +36,7 @@ def shell_backend(ctx: HarnessContext) -> LocalShellBackend:
     """The orchestrator's files and shell, in the sandbox of the session if it has one."""
     # Real paths, not a virtual root: the client opens files by the paths in tool calls,
     # and relative paths (as in subagent evidence) resolve against the workspace.
-    env = shell_env()
+    env = shell_env() | ctx.processes.environment
     if ctx.path:
         env["PATH"] = ctx.path
     options: dict[str, Any] = {"root_dir": str(ctx.cwd), "virtual_mode": False, "env": env}
@@ -95,6 +95,7 @@ def build_orchestrator(
             trial=ctx.sandboxed and ctx.approver is not None and can_try(),
             path=ctx.path,
             unsandboxed=ctx.sandbox.unsandboxed if ctx.sandbox else (),
+            targets=ctx.processes.targets,
         )
         interrupt_on = execute_interrupts(gate, ask_for_edits=MODES[mode]["ask_for_edits"])
     permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask, approver=ctx.approver)

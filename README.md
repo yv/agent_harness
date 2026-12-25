@@ -70,6 +70,9 @@ Looking at this machine is a read: `lsof`, `ps` without the environment of the p
 `localhost`. Where the sandbox cannot serve them (`ps` on macOS, all three on Linux) a line that only reads runs outside it,
 and any other line with them is asked for.
 
+Stopping a program that the agent started (`pkill`, `kill`) is asked for only where writes are; one that it did not start is
+always asked about, by name. On Linux nothing that a sandboxed command leaves in the background outlives the command.
+
 In the sandbox on macOS the services of the system are closed as well: the keychain, the clipboard, preferences.
 
 The tables are `src/agent_harness/permissions/commands.yaml` and `policy.yaml`. Your own

@@ -196,6 +196,7 @@ commands:
   uniq: {effect: read, max_args: 1}
   # Which programs use which files and ports. `-D` writes a cache, `-r` never ends. `ps` and
   # `curl` to this machine are in the code (`_ps`, `_local_curl`).
+  pgrep: {effect: read, options: {--signal: unknown}}
   lsof: {effect: read, options: {-D: unknown, -r: unknown}, patterns: {'^\+[^cdDfLw]': unknown}}
   sort: {effect: read, options: {-o: unknown, --output: unknown, --compress-program: unknown}}
   diff: {effect: read}

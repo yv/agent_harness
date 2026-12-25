@@ -126,6 +126,7 @@ class Policy:
         trial: bool = False,
         path: str = "",
         unsandboxed: tuple[str, ...] = (),
+        targets: Callable[[str], Targets | None] | None = None,
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -139,6 +140,7 @@ class Policy:
             trial=trial,
             path=path,
             unsandboxed=unsandboxed,
+            targets=targets,
         )
 
     def subagent_gate(
@@ -152,6 +154,20 @@ class Policy:
     ) -> Gate:
         profile = self.profile(subagent, scratch_workspace=scratch_workspace)
         return Gate(self, str(workspace), profile=profile, liberal=liberal, credentials=credentials)
+
+
+# The rule of a command that ends other programs, as long as the tables have no entry for it.
+_STOPS = re.compile(r"\b(?:kill|killall|pkill) is not in the tables$")
+
+
+@dataclass(frozen=True)
+class Targets:
+    """The programs that a `kill` or `pkill` would stop."""
+
+    # Process ids of those that the agent started.
+    own: tuple[int, ...] = ()
+    # The others, described for the user.
+    foreign: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -380,6 +396,8 @@ class Gate:
     path: str = ""
     # Reads that give no result, or a wrong one, in the sandbox of this session, by their key.
     unsandboxed: tuple[str, ...] = ()
+    # Finds what a `kill` or `pkill` would stop; None if it cannot tell.
+    targets: Callable[[str], Targets | None] | None = None
 
     @property
     def can_ask(self) -> bool:
@@ -418,6 +436,7 @@ class Gate:
             and not _BACKGROUND.search(result.command)
             and not _ASKS_WRITABLE.search(result.command)
             and self._needs_outside(result) is None
+            and not self._stops(result)
             and not any(
                 p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE)
                 or p.effect == Effect.WRITE
@@ -429,14 +448,25 @@ class Gate:
 
     def _decide(self, result: Classification, requested: frozenset[str]) -> Verdict:
         if self.setting is not None:
-            verdict = self._orchestrator(result)
+            stops = self._stops(result)
+            if stops and not any(runs_code(p) for p in result.parts if p not in stops):
+                verdict = self._stop(result, stops)
+                if verdict is not None:
+                    return verdict
+                stops = ()
+            verdict = self._orchestrator(result, held=stops)
             outside = self._needs_outside(result)
             if outside is not None and verdict.decision == Decision.ALLOW:
-                return self._outside(verdict, result, outside)
+                verdict = self._outside(verdict, result, outside)
+                return replace(verdict, asked=(*verdict.asked, *stops))
             # The answer about `PATH=...` is not one about the code that runs after it.
             only_variables = all(is_assignment(p) and not p.flags for p in verdict.asked)
             if self.contained and verdict.decision != Decision.REFUSE and only_variables:
                 return self._contain(verdict, result, requested)
+            if verdict.decision == Decision.ASK:
+                # Approved, the line runs outside, where nothing holds the `pkill`.
+                more = tuple(p for p in stops if p not in verdict.asked)
+                verdict = replace(verdict, asked=(*verdict.asked, *more))
             return verdict
         return self._subagent(result)
 
@@ -461,14 +491,65 @@ class Gate:
             return self._check_read(path if tool == "read_file" else path.lstrip("/"))
         return None
 
+    def _stops(self, result: Classification) -> tuple[Part, ...]:
+        if not self.contained:
+            return ()
+        return tuple(
+            p
+            for p in result.parts
+            if _STOPS.search(p.rule)
+            and p.effect == Effect.UNKNOWN
+            and not p.flags
+            and p.untainted is None
+        )
+
+    def _stop(self, result: Classification, stops: tuple[Part, ...]) -> Verdict | None:
+        """A line that stops programs and otherwise only reads. What the agent left running
+        from an earlier command can only be stopped from outside the sandbox, so what would be
+        stopped is looked up. None if that cannot be told."""
+        others = [p for p in result.parts if p not in stops]
+        plain = all(p.effect == Effect.READ and not p.flags for p in others)
+        if not plain or self.targets is None or re.search(r"[$`]|[<>]\(", result.command):
+            return None
+        found = [(part, self.targets(part.text)) for part in stops]
+        if any(targets is None for _, targets in found):
+            return None
+        for part, targets in found:
+            if targets.foreign:
+                more = len(targets.foreign) - 1
+                reason = (
+                    f"`{_shorten(part.text)}` would stop a program that the agent did not start "
+                    f"in this session: {targets.foreign[0]}" + (f" and {more} more" if more else "")
+                )
+                return Verdict(
+                    Decision.ASK,
+                    part=part,
+                    reason=reason,
+                    classification=result,
+                    asked=stops,
+                    outside=True,
+                )
+        if not any(targets.own for _, targets in found):
+            # Nothing to stop. Inside, where a program that starts right now is safe too.
+            return Verdict(Decision.ALLOW, classification=result, code=stops)
+        decision = self.policy.orchestrator[self.setting][Effect.WRITE.value]
+        return Verdict(
+            decision,
+            part=stops[0],
+            reason=f"`{_shorten(stops[0].text)}` stops a program that the agent started",
+            classification=result,
+            asked=stops if decision == Decision.ASK else (),
+            outside=True,
+        )
+
     def _needs_outside(self, result: Classification) -> Part | None:
         """A part that the sandbox of this session cannot serve: `ps` sees no other program."""
         if not self.contained:
             return None
         found = [p for p in result.parts if p.key in self.unsandboxed]
         if any(runs_code(p) for p in result.parts):
-            # What the line starts itself, `curl` can reach from inside.
-            found = [p for p in found if p.key != LOCAL_CURL]
+            # What the line starts itself, `curl` and `pgrep` find from inside.
+            found = [p for p in found if p.key not in (LOCAL_CURL, "pgrep")]
         return found[0] if found else None
 
     def _outside(self, verdict: Verdict, result: Classification, part: Part) -> Verdict:
@@ -498,6 +579,9 @@ class Gate:
         code = tuple(p for p in result.parts if runs_code(p))
         if not code:
             return verdict
+        # A `pkill` next to other code needs nothing from the sandbox.
+        stops = self._stops(result)
+        code = tuple(p for p in code if p not in stops) or code
         verdict = replace(verdict, code=code)
         wants = requested
         if any(self.policy.access.is_installer(p) for p in code):
@@ -631,7 +715,9 @@ class Gate:
             for guarded in self.policy.protected
         )
 
-    def _orchestrator(self, result: Classification) -> Verdict:
+    def _orchestrator(self, result: Classification, held: tuple[Part, ...] = ()) -> Verdict:
+        """`held` are parts that stop programs, in a line where the sandbox only lets them reach
+        what the line itself starts."""
         row = self.policy.orchestrator[self.setting]
         decision, part = Decision.ALLOW, None
         asked: list[Part] = []
@@ -640,6 +726,8 @@ class Gate:
             effect = candidate.effect
             if self.contained and effect == Effect.UNKNOWN and rules.is_installer(candidate):
                 effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
+            if candidate in held:
+                effect = Effect.WRITE
             for key in (effect.value, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
                 uses_network = self.contained and rules.uses_network(candidate)

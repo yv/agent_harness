@@ -80,6 +80,8 @@ _SERVICES = (
     "com.apple.system.opendirectoryd.libinfo",
     "com.apple.system.opendirectoryd.membership",
     "com.apple.bsd.dirhelper",
+    # The list of running programs, for `pgrep` and `pkill`.
+    "com.apple.sysmond",
 )
 # Outside a trial also watching files, for development servers and test runners.
 _WATCHING = ("com.apple.FSEvents",)
@@ -348,7 +350,7 @@ class Bubblewrap:
     name = "bwrap"
     # With processes and a loopback of its own, a command sees none of the machine's, and
     # `ps` does not even fail.
-    unsandboxed = ("ps", "lsof", LOCAL_CURL)
+    unsandboxed = ("ps", "pgrep", "lsof", LOCAL_CURL)
 
     def __init__(self, limits: Limits, denied_file: str = "") -> None:
         self.limits = limits
@@ -610,6 +612,10 @@ def lacking(output: str, *, network: bool, unreadable: tuple[str, ...]) -> set[s
     return out
 
 
+_STOP_COMMAND = re.compile(r"\b(?:pkill|killall|kill)\b")
+_NOT_STOPPED = re.compile(r"\b(?:pkill|killall|kill)\b[^\n]*(?:not permitted|No such process)")
+
+
 class SandboxedShellBackend(LocalShellBackend):
     """The local shell backend with every command in a sandbox."""
 
@@ -664,6 +670,23 @@ class SandboxedShellBackend(LocalShellBackend):
             trial.clean = True
         return response
 
+    @staticmethod
+    def _stop_note(command: str, response: ExecuteResponse) -> str | None:
+        if not _STOP_COMMAND.search(command):
+            return None
+        if _NOT_STOPPED.search(response.output):
+            return (
+                "In the sandbox a command can only stop programs that it started itself. To stop "
+                "one from an earlier command, call `pkill` or `kill` with nothing else in the "
+                "command line."
+            )
+        if response.exit_code == 143 and "pkill" in command:
+            return (
+                "Exit code 143: the pattern of `pkill -f` also matched the shell of this command "
+                "line, which contains it. What came after `pkill` did not run."
+            )
+        return None
+
     # Not `execute`: overriding that turns off the cancellation of a running command.
     def _execute(self, command: str, **kwargs: Any) -> ExecuteResponse:
         access = _ACCESS.get()
@@ -699,6 +722,8 @@ class SandboxedShellBackend(LocalShellBackend):
                 output=f"{response.output}\n{note}",
                 exit_code=response.exit_code or 1,
             )
+        if access.interactive and (hint := self._stop_note(command, response)):
+            response = replace(response, output=f"{response.output}\n[{hint}]")
         # In `npm test | tail` the exit code is that of `tail`.
         if not response.exit_code and not (access.interactive and "|" in command):
             return response

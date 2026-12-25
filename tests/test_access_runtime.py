@@ -3,7 +3,10 @@
 import asyncio
 import json
 import os
+import subprocess
+import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 import pytest
@@ -43,6 +46,7 @@ PROGRAMS = {
     # Not below /tmp, which these commands may write.
     "outside": "open(open('target').read(), 'w').write('x')",
     "plain": "print('fine')",
+    "sleep": "import time\ntime.sleep(30)",
 }
 
 
@@ -295,3 +299,30 @@ async def _answer(reader, writer):
     writer.write(b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello")
     await writer.drain()
     writer.close()
+
+
+async def test_a_server_from_an_earlier_command_is_stopped_without_a_question(tmp_path):
+    """And one that the agent did not start is asked about, and lives on when declined."""
+    word = f"hk{uuid.uuid4().hex}"
+    program = f"python3 check.py {word}"
+    theirs = subprocess.Popen(  # noqa: ASYNC220
+        [sys.executable, "-c", "import time; time.sleep(30)", f"{word}-user"]
+    )
+    try:
+        replies = [
+            run(f"({program}-own > /dev/null 2>&1 &) ; sleep 1; echo started"),
+            run(f"pkill -f {word}-own", call_id="c2"),
+            run(f"pkill -f {word}-user", call_id="c3"),
+            run(f"({program}-line > /dev/null 2>&1 &) ; sleep 1; pkill -f {word}", call_id="c4"),
+        ]
+        client, results, _, _ = await session(tmp_path, "sleep", replies, answers=["reject"])
+        assert "started" in results[0].text
+        assert len(client.requests) == 1 and f"{word}-user" in str(client.requests[0])
+        assert theirs.poll() is None
+        found = subprocess.run(  # noqa: ASYNC221
+            ["pgrep", "-f", word], capture_output=True, text=True, check=False
+        )
+        assert found.stdout.split() == [str(theirs.pid)], [r.text for r in results]
+    finally:
+        theirs.kill()
+        theirs.wait()

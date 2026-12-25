@@ -18,6 +18,7 @@ from agent_harness.permissions import (
     find_credentials,
 )
 from agent_harness.runtime.permissions import Approver
+from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.sandbox import Sandbox, make_sandbox
 from agent_harness.trace import TraceRecorder, state_dir
 
@@ -71,6 +72,8 @@ class HarnessContext:
     approver: Approver | None = None
     # `PATH` for shell commands; empty for that of this process.
     path: str = ""
+    # Marks what the shell commands start, so that they may be stopped without a question.
+    processes: OwnProcesses = field(default_factory=OwnProcesses)
 
     @property
     def sandboxed(self) -> bool:
