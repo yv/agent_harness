@@ -45,6 +45,11 @@ from agent_harness.permissions.scripts import (
     default_script_rules,
     known,
 )
+from agent_harness.permissions.shell_text import (
+    hidden_substitutions,
+    with_exact_heredocs,
+    without_continuations,
+)
 
 PROTECTED = "protected"
 SECRET = "secret"
@@ -680,7 +685,9 @@ class _Walker:
         if self.config.look is not None:
             self.heredocs = _heredocs(command, root)
         parts: list[Part] = []
+        before = st.copy()
         self._sequence(root.children(), st, parts)
+        self._unseen(command, root, before, st, parts)
         seen: set[tuple] = set()
         unique = []
         for p in parts:
@@ -697,6 +704,30 @@ class _Walker:
         parts = walker.line(script, st.copy(), self.depth + 1)
         self.masked |= walker.masked
         return parts
+
+    def _unseen(
+        self, command: str, root: SgNode, before: _State, st: _State, parts: list[Part]
+    ) -> None:
+        """Add what the shell runs and the tree does not show (`shell_text.py`)."""
+        for change in (without_continuations, with_exact_heredocs):
+            text = change(command, root)
+            if text != command:
+                parts += self._inner(text, before)
+                break  # that reading makes the other change, if it needs it
+        hidden = hidden_substitutions(command, root)
+        if not hidden:
+            return
+        inside = st.copy()
+        inside.vars.clear()
+        if st.dirs != before.dirs or re.search(r"\bcd\b", command):
+            inside.dirs = None  # it may stand before or behind the `cd`
+        for text in hidden:
+            if text is None:
+                part = Part(command, Effect.UNKNOWN, "unfinished backtick or substitution")
+                self._add(parts, st, part)
+                continue
+            for part in self._inner(text, inside):
+                self._add(parts, st, part)
 
     def _malformed(self, node: SgNode) -> str | None:
         kind = node.kind()
@@ -1197,7 +1228,6 @@ class _Walker:
                     self._words(
                         [c for c in sub.children() if c.kind() != "heredoc_content"], st, parts
                     )
-                    self._heredoc_backticks(child, sub, st, parts)
                     self._feed(sub, st, inputs)
                 elif sub.kind() in _REDIRECT_KINDS:
                     output = self._redirect(sub, st, parts, inputs) or output
@@ -1222,21 +1252,6 @@ class _Walker:
         shown = min(exposures, key=lambda e: e.keyed)
         shown = replace(shown, sent=any(e.sent for e in exposures))
         return replace(part, flags=part.flags | {SECRET}, exposure=shown)
-
-    def _heredoc_backticks(
-        self, redirect: SgNode, body: SgNode, st: _State, parts: list[Part]
-    ) -> None:
-        """The grammar does not parse backticks in a here-document; the shell runs them."""
-        start = next((c.text() for c in redirect.children() if c.kind() == "heredoc_start"), "")
-        if start[:1] in ("'", '"', "\\") or "`" not in body.text():
-            return  # a quoted delimiter: the body is not expanded
-        pieces = body.text().split("`")
-        if len(pieces) % 2 == 0:
-            self._add(parts, st, Part(body.text(), Effect.UNKNOWN, "unfinished backtick"))
-            return
-        for inner in pieces[1::2]:
-            for part in self._inner(inner, st):
-                self._add(parts, st, part)
 
     def _file_redirect(
         self, node: SgNode, st: _State, parts: list[Part], inputs: list[Part]
@@ -1562,10 +1577,26 @@ class _Walker:
             if not stdin_args and _ps_is_read(args):
                 return Part(text, Effect.READ, "ps")
             return Part(text, Effect.UNKNOWN, "ps: may show the environment of programs")
-        entry = tables.commands.get(name)
+        if name == "dd":
+            return self._dd(args, st, text)
+        entry = tables.commands.get("mkfs" if name.startswith("mkfs.") else name)
         if entry is None:
             return Part(text, Effect.UNKNOWN, f"{name} is not in the tables")
         return self._entry(name, entry, args, st, text, stdin_args)
+
+    def _dd(self, args: list[Arg], st: _State, text: str) -> Part:
+        """`dd` is not known to be harmless, and destroys what it writes to elsewhere."""
+        for arg in args:
+            if arg.value is None or not arg.value.startswith("of="):
+                continue
+            path = arg.value[3:]
+            target = replace(arg, text=path, value=path)
+            if path and not self._is_null_target(path) and self._locate([target], st) == "outside":
+                self._note_protected([target], st)
+                return Part(
+                    text, Effect.DESTRUCTIVE, "dd: target outside the workspace", confined=False
+                )
+        return Part(text, Effect.UNKNOWN, "dd is not in the tables")
 
     def _local_curl(self, args: list[Arg], st: _State) -> Effect | None:
         """The effect of a `curl` that only gets something from a server on this machine; None
@@ -1756,8 +1787,9 @@ class _Walker:
                 break
             if arg.is_option:
                 key = arg.value.split("=", 1)[0]
-                if key in unknown_options:
-                    return Part(text, Effect.UNKNOWN, f"{label} {key}")
+                unknown = _wrapper_option(arg.value, unknown_options, value_options)
+                if unknown is not None:
+                    return Part(text, Effect.UNKNOWN, f"{label} {unknown}")
                 rest.pop(0)
                 if key in value_options and "=" not in arg.value and rest:
                     rest.pop(0)
@@ -2165,10 +2197,24 @@ def _split_options(args: list[Arg]) -> tuple[list[Arg], list[Arg]]:
 
 def _option_matches(key: str, value: str) -> bool:
     if key.startswith("--"):
-        return value == key or value.startswith(key + "=")
+        # Most programs take a long option by its first letters: `git reset --har`.
+        name = value.split("=", 1)[0]
+        return len(name) > 2 and key.startswith(name)
     if len(key) == 2:
         return not value.startswith("--") and key[1] in value[1:]
     return value == key
+
+
+def _wrapper_option(value: str, unknown: set[str], with_value: set[str]) -> str | None:
+    """The option among `unknown` that a word sets: `--split-s=X`, `-iSX`."""
+    if value.startswith("--"):
+        return next((k for k in sorted(unknown) if _option_matches(k, value)), None)
+    for letter in value[1:]:
+        if f"-{letter}" in unknown:
+            return f"-{letter}"
+        if f"-{letter}" in with_value:
+            return None  # the rest is its value
+    return None
 
 
 # What git runs or obeys the next time it is called: hooks, and programs named in the
@@ -2226,11 +2272,20 @@ def _values(args: list[Arg]) -> list[str | None]:
     return [a.value for a in args[:1]]
 
 
+def _known_entry(tables: Tables, name: str) -> dict | None:
+    """The entry of a command whose name says what it does. One that only tells when an unknown
+    command destroys (`rsync`) does not count: its name is no more than that of any other."""
+    entry = tables.commands.get(name)
+    if entry is None or (entry.get("effect") == "unknown" and "subcommands" not in entry):
+        return None
+    return entry
+
+
 def _command_key(tables: Tables, name: str, args: list[Arg]) -> str | None:
     """Command name and subcommand, as the user would say what to allow."""
     if name in tables.shell_state_commands and name not in ("source", "."):
         return None
-    entry = tables.commands.get(name)
+    entry = _known_entry(tables, name)
     words = [name]
     rest = list(args)
     while entry is not None and "subcommands" in entry:
@@ -2291,7 +2346,7 @@ def _remembered_key(
     tables: Tables, name: str, args: list[Arg], key: str, stdin_args: bool
 ) -> str | None:
     """The key by which "always allow" may remember a command; None if there is none."""
-    entry = tables.commands.get(name)
+    entry = _known_entry(tables, name)
     if entry is not None:
         known = {*(entry.get("subcommands") or ()), *(entry.get("skip_options") or ())}
         first = next((a for a in args if a.value not in known or not a.is_option), None)

@@ -315,6 +315,17 @@ class _Options:
 
 
 _VALUE_LETTERS = {"grep": "efmABCdD", "rg": "efmABCgtTjMrdE", "git grep": "efmABCO"}
+# grep takes a long option by its first letters, ripgrep does not.
+_GREP_WORDS = (
+    ["--recursive", "--dereference-recursive", "--regexp", "--file", "--include", "--exclude"]
+    + ["--exclude-dir", "--exclude-from", "--count", "--quiet", "--silent", "--only-matching"]
+    + ["--files-with-matches", "--files-without-match", "--max-count", "--context", "--color"]
+    + ["--after-context", "--before-context", "--directories", "--devices", "--line-number"]
+    + ["--ignore-case", "--invert-match", "--word-regexp", "--line-regexp", "--with-filename"]
+    + ["--no-filename", "--no-messages", "--no-ignore-case", "--fixed-strings", "--colour"]
+    + ["--extended-regexp", "--basic-regexp", "--perl-regexp", "--null", "--null-data"]
+    + ["--binary-files", "--byte-offset", "--initial-tab", "--label", "--line-buffered", "--text"]
+)
 _VALUE_WORDS = {
     "--include",
     "--exclude",
@@ -351,6 +362,9 @@ def _parse_grep(kind: str, args: list[Arg]) -> _Options:
             break
         if text.startswith("--"):
             name, sep, value = text.partition("=")
+            if kind == "grep" and name not in _GREP_WORDS:
+                meant = [w for w in _GREP_WORDS if w.startswith(name)]
+                name = meant[0] if len(meant) == 1 else name
             if not sep and name in _VALUE_WORDS and rest:
                 value = _shown(rest.pop(0))
             out.long.setdefault(name, []).append(value)
@@ -384,7 +398,7 @@ def _git_words(args: list[Arg]) -> tuple[str, list[Arg]]:
 def mask_of(name: str, args: list[Arg]) -> str | None:
     """What of its input the command hides: everything, the values after `=`, or nothing."""
     if name == "wc":
-        return None if any(_shown(a).startswith("--files0-from") for a in args) else MASKS_ALL
+        return None if any(_shown(a).startswith("--f") for a in args) else MASKS_ALL
     if name in _GREPS:
         return _grep_mask(_parse_grep(_grep_kind(name), args), rg=name == "rg")
     if name == "git":
@@ -589,6 +603,8 @@ class ExposureRules:
         candidates = [] if arg.is_option else [text]
         candidates += [text[i + 1 :] for i, c in enumerate(text) if c in "=@:"]
         for candidate in filter(None, candidates):
+            if candidate.endswith("/"):
+                continue  # a directory: `credentials/`
             # A path pattern (`/proc/*/environ`) needs the directory too.
             full = resolve(replace(arg, value=candidate, text=candidate)) or [candidate]
             if any(self.rules.is_file(p) for p in (candidate, *full)):
@@ -698,7 +714,7 @@ class ExposureRules:
                 skip = True
                 continue
             out += self.named(arg, resolve)
-        if name == "diff" and any(re.match(r"-[a-zA-Z]*r|--recursive", w) for w in words):
+        if name == "diff" and any(re.match(r"-[a-zA-Z]*r|--rec", w) for w in words):
             bases = [p for a in args if not a.is_option for p in resolve(a) or ()]
             out += self.below(
                 bases, lambda n: f"Leave it out with `--exclude={n}`.", _not_in(words)

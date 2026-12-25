@@ -5,7 +5,8 @@
 # Entry fields (all optional except that an entry needs `effect`, `runner` or `subcommands`):
 #   effect        read | write | destructive | unknown: the class without any exception
 #   runner        true: runs code of the project; the class is write
-#   options       OPTION: EFFECT. The option raises the class. `--long` also matches `--long=X`;
+#   options       OPTION: EFFECT. The option raises the class. `--long` also matches `--long=X`
+#                 and what programs take for it (`--lo`);
 #                 `-x` matches inside a cluster (`-rx`); `-word` matches the whole word only
 #   patterns      REGEX: EFFECT. A literal argument that matches raises the class
 #   literal_args  true: an argument that is not literal makes the command unknown
@@ -89,9 +90,28 @@ credentials:
     - "~/.terraform.d/credentials.tfrc.json"
     - "~/.config/containers/auth.json"
     - "~/.config/glab-cli/config.yml"
+    # Stores of keys and passwords, and what cloud tools call their login file.
+    - "*.p12"
+    - "*.pfx"
+    - "*.jks"
+    - "*.keystore"
+    - "*.kdbx"
+    - "*.kdb"
+    - credentials
+    # Coding agents.
     - "~/.claude/.credentials.json"
     - "~/.codex/auth.json"
+    - "~/.codex/.credentials.json"
     - "~/.local/share/opencode/auth.json"
+    - "~/.local/share/opencode/mcp-auth.json"
+    - "~/.gemini/oauth_creds.json"
+    - "~/.gemini/*-oauth-tokens.json"
+    - "~/.gemini/gemini-credentials.json"
+    - "~/.cursor/auth.json"
+    - "~/.config/cursor/auth.json"
+    - "~/.cursor/projects/*/mcp-auth.json"
+    - "~/.copilot/mcp-oauth-config/*"
+    - "~/.copilot/mcp-secrets/*"
     - "~/.config/agent-harness/env"
     - "~/.config/agent-harness/oauth/oauth.sqlite3"
     - "/proc/*/environ"
@@ -288,10 +308,23 @@ commands:
   mv: {effect: write, paths: all, options: {-t: unknown, --target-directory: unknown}}
   rm: {effect: destructive, paths: all}
   truncate: {effect: destructive, paths: all}
+  shred: {effect: destructive}  # also below /tmp: it writes through a link, unlike `rm`
+
+  # --- disks and copies that delete -------------------------------------------------------
+  # `effect: unknown` is what these are without an entry; the entry says when they destroy. The
+  # target of `dd of=FILE` is checked in the code (`_dd`).
+  mkfs: &format {effect: destructive}
+  mke2fs: *format
+  newfs: *format
+  sgdisk: {effect: unknown, options: {-Z: destructive, --zap-all: destructive, -z: destructive, --zap: destructive, -o: destructive, --clear: destructive, -d: destructive, --delete: destructive, -n: destructive, --new: destructive, -g: destructive, --mbrtogpt: destructive, -l: destructive, --load-backup: destructive}}
+  wipefs: {effect: unknown, options: {-a: destructive, --all: destructive, -o: destructive, --offset: destructive}}
+  parted: {effect: unknown, patterns: {'^(mklabel|mktable|mkpart|rm|resizepart|rescue)\b': destructive}}
+  diskutil: {effect: unknown, patterns: {'(?i)^(erase|secureErase|partition|reformat|zeroDisk|randomDisk|resizeVolume|splitPartition|mergePartitions|delete)': destructive}}
+  rsync: {effect: unknown, options: {--del: destructive, --delete: destructive, --delete-before: destructive, --delete-during: destructive, --delete-delay: destructive, --delete-after: destructive, --delete-excluded: destructive, --remove-source-files: destructive}}
 
   # --- git ------------------------------------------------------------------------------
   # Not listed and therefore unknown: everything that contacts a remote (push, fetch, pull,
-  # clone), config, worktree, submodule, gc, filter-branch.
+  # clone), config, submodule, and `worktree` and `gc` where they lose nothing.
   git:
     effect: read
     skip_options: [--no-pager, -P, --no-optional-locks, --literal-pathspecs]
@@ -313,7 +346,14 @@ commands:
       for-each-ref: {effect: read}
       check-ignore: {effect: read}
       grep: {effect: read, options: {-O: unknown, --open-files-in-pager: unknown}}
-      reflog: {effect: read, with_args: unknown}
+      reflog: {effect: read, with_args: unknown, patterns: {'^(expire|delete)$': destructive}}
+      gc: {effect: unknown, options: {--prune: destructive}}
+      filter-branch: {effect: destructive}
+      worktree:
+        effect: unknown
+        default: unknown
+        subcommands:
+          remove: {effect: unknown, options: {-f: destructive, --force: destructive}}
       remote: {effect: read, with_args: unknown}
       branch:
         effect: read

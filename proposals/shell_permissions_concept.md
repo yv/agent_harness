@@ -10,10 +10,11 @@ updated: 2026-12-25
 Status: agreed on 2026-12-25. Phases 1 to 5 (classifier, policy and middleware, credentials, request text and "always
 allow", local sandbox) are done, and so are the parts of phases 6 to 8 that were built the same day; all of it was merged
 into `main` on 2026-12-25 (pull request #1). The sandbox was tested on macOS and on the benchmark host (Linux).
+The logins of other tools as credential files (phase 3) and the commands that may use the login of their tool (phase 7) were
+merged the same day (pull request #4). Waiting for review: the faults found by a comparison with CC Safety Net (phase 1).
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
-after the merge and waiting for review: stopping programs that the agent started (phase 8), and the logins of other
-tools as credential files (phase 3), and commands that may use the login of their tool (phase 7).
+after the merge and waiting for review: stopping programs that the agent started (phase 8).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
@@ -451,7 +452,7 @@ look at again when child sessions exist (WP7) and the trace shows refusals that 
 
 ## Phases
 
-### Phase 1: classifier [done]
+### Phase 1: classifier [review]
 
 - [x] `classify()` over the ast-grep bash tree: simple commands, pipelines, lists, subshells, substitutions,
   redirects, wrappers, recursive `-c` strings
@@ -498,6 +499,24 @@ agent. Where it differs from the text above, or decides what the text left open:
   `unknown`.
 - **The flag `secret`** came with phase 3. Until then `env`, `printenv`, `set` without arguments and
   `export -p` were `unknown`, so that nothing that prints the environment was `read` in the meantime.
+
+Compared with CC Safety Net (2026-12-25, <https://github.com/kenryu42/cc-safety-net>). It blocks what is on a list and lets
+everything else run, has no classes and no sandbox, so it cannot replace this. Its test cases showed faults here, which the
+user asked to have fixed:
+
+- [ ] [review] **Long options by their first letters.** `git reset --har` was a `write`, `sort --outp=f` a `read`. Now an
+  option counts if it is the beginning of a listed one. The same for the options of `grep` that decide what it reads, and
+  for `env -S'...'`, which starts a program.
+- [ ] [review] **Commands that the grammar does not show** (`shell_text.py`). A backtick in `${x:-...}`, `$(...)` in the
+  body of `<<-`, escapes inside backticks, a line continuation inside a word, and a here-document that seems to end
+  earlier than it does. All were `read`, in every mode. Now the text is searched for what the tree lacks. A test
+  lets bash run about 500 variants with a harmless command, and none that runs may be a `read` or `write`.
+- [ ] [review] **Known destroyers** are `destructive`, so `auto` asks: `dd` to a target outside the workspace, `mkfs`, `mke2fs`,
+  `newfs`, `shred`, and what deletes in `diskutil`, `wipefs`, `sgdisk`, `parted`, `rsync`, `git worktree remove --force`, `git gc --prune`,
+  `git reflog expire`, `git filter-branch`. Their other uses stay `unknown`.
+- [ ] [review] **More credential files:** `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, files named `credentials`, and the logins of
+  Gemini CLI, Cursor and Copilot CLI. The sandbox hides them too, so tests that read such a file from the project are asked for.
+  Limit: a directory with the name `credentials` is taken for the file, unless it is written with a slash.
 
 ### Phase 2: policy and middleware [done]
 
@@ -562,14 +581,14 @@ Changed after the first sessions (2026-12-25). Two sessions on one project in `a
   named: "`PATH=...` cannot be classified" for a line that also had an `rm`. Now the part with the
   strictest class is named; the decision was right before and has not changed.
 
-### Phase 3: credentials [review]
+### Phase 3: credentials [done]
 
 - [x] source list, masks, sinks; the `secret` flag in the classifier
 - [x] credential sources of the workspace found once per session and passed to `classify()`; recursive
   reads and globs that cover one set `secret` unless excluded or masked
 - [x] the same rule for `read_file`, `grep`, `read_span`
 - [x] provider keys are not passed to the shell environment
-- [ ] [review] logins of other tools (`gh`, `kubectl`, git, cloud tools, all ssh keys) are credential files too
+- [x] logins of other tools (`gh`, `kubectl`, git, cloud tools, all ssh keys) are credential files too
 
 As built (2026-12-25): `permissions/credentials.py`, the section `credentials` of `commands.yaml`, and
 `tests/fixtures/shell_credentials.tsv` (about 250 commands: shows a credential, masks it, or neither).
@@ -737,7 +756,7 @@ of `npm test` cannot show that, but the sandbox can hold it, if it is known what
 - [x] question to run again after a failure in the sandbox; `access` argument for the agent; "always allow"
 - [x] localhost apart from the network: open to these commands without a question
 - [x] writing git hooks or configuration is asked for in every mode (flag `git_config`)
-- [ ] [review] safe commands of a tool use its own login without the sandbox in the way (`hf download`, `gh pr view`)
+- [x] safe commands of a tool use its own login without the sandbox in the way (`hf download`, `gh pr view`)
 - [ ] [todo] known values of `.env` removed from the output; then `.env` without network needs no question
 
 | Network | Credentials | Decision |
