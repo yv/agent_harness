@@ -92,7 +92,7 @@ async def test_accept_edits_runs_a_write_and_asks_for_what_it_cannot_classify(tm
         tmp_path,
         [
             call("execute", command="touch made.txt"),
-            call("execute", call_id="c2", command="hostname"),
+            call("execute", call_id="c2", command="hostname > name.txt"),
             AIMessage("done"),
         ],
         answers=["reject"],
@@ -105,10 +105,11 @@ async def test_accept_edits_runs_a_write_and_asks_for_what_it_cannot_classify(tm
         ("allow", "policy"),
         ("reject", "user"),
     ]
-    assert events[1]["command"] == "hostname"
+    assert events[1]["command"] == "hostname > name.txt"
     assert "cannot be classified" in events[1]["reason"]
     # The rejected command did not run, and the model was told.
     assert tool_results(model)[-1].status == "error"
+    assert not (workspace / "name.txt").exists()
 
 
 async def test_auto_mode_still_asks_before_a_destructive_command(tmp_path):

@@ -16,7 +16,7 @@ from agent_harness.models import shell_env
 from agent_harness.runtime.context import HarnessContext
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
-from agent_harness.runtime.sandbox import SandboxedShellBackend
+from agent_harness.runtime.sandbox import SandboxedShellBackend, can_try
 from agent_harness.runtime.subagent import delegation_tool
 from agent_harness.trace import AGENT_KEY, MODEL_KEY
 
@@ -85,7 +85,11 @@ def build_orchestrator(
     else:
         mode = mode if mode in MODES else DEFAULT_MODE
         gate = ctx.policy.orchestrator_gate(
-            mode, ctx.cwd, credentials=ctx.credentials, contained=ctx.sandboxed
+            mode,
+            ctx.cwd,
+            credentials=ctx.credentials,
+            contained=ctx.sandboxed,
+            trial=ctx.sandboxed and ctx.approver is not None and can_try(),
         )
         interrupt_on = execute_interrupts(gate, ask_for_edits=MODES[mode]["ask_for_edits"])
     permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask, approver=ctx.approver)

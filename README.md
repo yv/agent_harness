@@ -40,7 +40,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | file edits | ask | run | run |
 | `read` commands (`grep`, `ls`, `git status`) | run | run | run |
 | `write` commands (`mkdir`, `git commit`, `pytest`) | ask | run | run |
-| `unknown` commands (`python -c`, `./script.sh`) | ask | ask | run |
+| `unknown` commands (`python -c`, `./script.sh`) | try, then ask | try, then ask | run |
 | `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
 | commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
@@ -56,6 +56,11 @@ Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`)
 except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
 are asked whether it may run again with it, once or for the session. `npm ci`, `uv sync` and similar get the network
 without a question, but no credentials. Which commands get what is in the section `access` of `commands.yaml`.
+
+On macOS a command that cannot be classified is first tried read-only: nothing can be written but a temporary
+directory, and there is no network, no credential file and no system service such as the keychain. If it gets by with
+that, you are not asked. Otherwise it is stopped at the first thing that is denied, and the request says what that was.
+This needs an administrator's account, which can follow the system's log; without it, and on Linux, you are asked first.
 
 The tables are `src/agent_harness/permissions/commands.yaml` and `policy.yaml`. Your own
 additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, and the

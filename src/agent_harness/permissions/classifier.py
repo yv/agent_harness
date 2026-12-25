@@ -15,7 +15,7 @@ import fnmatch
 import posixpath
 import re
 from dataclasses import dataclass, field, replace
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -118,6 +118,8 @@ class Tables:
     null_targets: frozenset[str]
     temp_dirs: tuple[str, ...] = ()
     credentials: CredentialRules = field(default_factory=CredentialRules)
+    # What a command prints, by level (`Shape`), and the filters that keep it.
+    shapes: dict[str, tuple[re.Pattern[str], ...]] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Tables:
@@ -143,6 +145,10 @@ class Tables:
             null_targets=frozenset(data.get("null_targets") or ()),
             temp_dirs=tuple(posixpath.normpath(d) for d in data.get("temp_dirs") or ()),
             credentials=CredentialRules.from_dict(data.get("credentials") or {}),
+            shapes={
+                name: tuple(re.compile(p) for p in patterns)
+                for name, patterns in (data.get("shapes") or {}).items()
+            },
         )
 
 
@@ -222,6 +228,15 @@ def classify(
 # --- words -------------------------------------------------------------------------------
 
 
+class Shape(IntEnum):
+    """What a word that is not literal can look like once the shell has expanded it."""
+
+    TOKEN = 0  # numbers and hashes
+    WORDS = 1  # no word starts with a dash
+    LINES = 2  # no line starts with a dash
+    ANY = 3
+
+
 @dataclass(frozen=True)
 class Arg:
     """One word of a command. `value` is its text after quote removal, None if not literal."""
@@ -231,6 +246,16 @@ class Arg:
     glob: bool = False
     # Credential variables that the word expands.
     secrets: tuple[str, ...] = ()
+    # For a word that is not literal; `quoted` if it is one word whatever it expands to.
+    shape: Shape = Shape.ANY
+    quoted: bool = False
+
+    @property
+    def may_expand_to_option(self) -> bool:
+        """Like `may_be_option`, but goes by what the expansion can look like."""
+        if self.value is None:
+            return self.shape > (Shape.LINES if self.quoted else Shape.WORDS)
+        return self.may_be_option
 
     @property
     def is_option(self) -> bool:
@@ -288,6 +313,14 @@ class _Stage:
     # Where its standard output goes if redirected: `kept` (nowhere, or a file in the
     # workspace) or `sent` (anywhere else).
     output: str | None = None
+
+
+def _shape_of_text(text: str) -> Shape:
+    if re.fullmatch(r"[0-9a-f]*", text):
+        return Shape.TOKEN
+    if text.startswith("-"):
+        return Shape.ANY
+    return Shape.LINES if re.search(r"\s", text) else Shape.WORDS
 
 
 _WORD_KINDS = {
@@ -629,7 +662,94 @@ class _Walker:
         )
         if value is not None and braces:
             value = None
-        return Arg(text, value, glob, self._secret_names(node, st))
+        shape = Shape.ANY
+        if value is None and not braces:
+            shape = self._shape(node, st)
+        return Arg(
+            text,
+            value,
+            glob,
+            self._secret_names(node, st),
+            shape=shape,
+            quoted=node.kind() == "string",
+        )
+
+    def _shape(self, node: SgNode, st: _State) -> Shape:
+        """What the text of a word can look like, from the pieces it is made of."""
+        value, _ = self._literal(node, st)
+        if value is not None:
+            return _shape_of_text(value)
+        kind = node.kind()
+        if kind == "command_substitution":
+            return self._output_shape(node, st)
+        if kind in ("simple_expansion", "expansion"):
+            return Shape.TOKEN if re.fullmatch(r"\$[#?$]|\$\{#\w+\}", node.text()) else Shape.ANY
+        if kind not in ("string", "concatenation"):
+            return Shape.ANY
+        children = [c for c in node.children() if c.is_named()]
+        texts = [
+            c.text() if c.kind() == "string_content" else self._literal(c, st)[0] for c in children
+        ]
+        shapes = [
+            self._shape(c, st) if t is None else _shape_of_text(t)
+            for c, t in zip(children, texts, strict=True)
+        ]
+        if not shapes or (kind == "string" and self._starts_with_blank(node, children[0])):
+            return Shape.ANY
+        if len(shapes) == 1:
+            return shapes[0]
+        if max(shapes) <= Shape.WORDS:
+            return Shape.WORDS
+        # Text that starts the word decides how it starts, whatever follows.
+        return Shape.LINES if texts[0] and shapes[0] < Shape.ANY else Shape.ANY
+
+    @staticmethod
+    def _starts_with_blank(node: SgNode, first: SgNode) -> bool:
+        return first.range().start.index > node.range().start.index + 1
+
+    def _output_shape(self, node: SgNode, st: _State) -> Shape:
+        """What a command, or the pipelines and lists in `$(...)`, can print."""
+        if st.taint:
+            return Shape.ANY  # the names may mean something else
+        kind = node.kind()
+        children = [c for c in node.children() if c.is_named()]
+        if kind in ("command_substitution", "list"):
+            return max((self._output_shape(c, st) for c in children), default=Shape.ANY)
+        if kind == "redirected_statement":
+            quiet = all(c.text().replace(" ", "") == "2>/dev/null" for c in children[1:])
+            return self._output_shape(children[0], st) if quiet else Shape.ANY
+        if kind == "pipeline":
+            shape = self._output_shape(children[0], st)
+            for child in children[1:]:
+                if self._matches("filters", child, st):
+                    continue
+                shape = Shape.TOKEN if self._matches("token", child, st) else Shape.ANY
+            return shape
+        if kind != "command":
+            return Shape.ANY
+        if children and children[0].text() == "cd" and len(children) == 2:
+            target = self._arg(children[1], st).value
+            return Shape.TOKEN if target and not target.startswith("-") else Shape.ANY
+        for name, shape in (("token", 0), ("words", 1), ("lines", 2)):
+            if self._matches(name, node, st):
+                return Shape(shape)
+        return Shape.ANY
+
+    def _matches(self, shape: str, node: SgNode, st: _State) -> bool:
+        if node.kind() != "command":
+            return False
+        words = []
+        for child in node.children():
+            if not child.is_named():
+                continue
+            inner = child.children() if child.kind() == "command_name" else [child]
+            if child.kind() == "variable_assignment" or len(inner) != 1:
+                return False
+            value, glob = self._literal(inner[0], st)
+            if value is None or glob or not value or re.search(r"\s", value):
+                return False
+            words.append(value)
+        return any(p.fullmatch(" ".join(words)) for p in self.tables.shapes.get(shape, ()))
 
     def _secret_names(self, node: SgNode, st: _State) -> tuple[str, ...]:
         """Credential variables whose value the word shows. `${X:+set}` and `${#X}` do not."""
@@ -1203,7 +1323,12 @@ class _Walker:
         if "max_args" in entry and (len(positionals) > entry["max_args"] or stdin_args):
             raise_to("unknown", f"{label}: more than {entry['max_args']} arguments")
         depends_on_args = any(k in entry for k in ("options", "patterns", "with_args", "max_args"))
-        if depends_on_args and (stdin_args or any(a.may_be_option for a in args)):
+        unseen = [a for a in args if a.value is None]
+        if unseen and "patterns" in entry:
+            raise_to("unknown", f"{label}: argument is not literal")
+        if "max_args" in entry and any(not a.quoted for a in unseen):
+            raise_to("unknown", f"{label}: more than {entry['max_args']} arguments")
+        if depends_on_args and (stdin_args or any(a.may_expand_to_option for a in args)):
             raise_to("unknown", f"{label}: an argument may hide an option")
 
         confined = None

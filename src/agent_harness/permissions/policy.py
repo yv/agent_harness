@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cache
@@ -120,6 +121,7 @@ class Policy:
         credentials: CredentialSources = NO_CREDENTIALS,
         writable: tuple[str, ...] | None = None,
         contained: bool = False,
+        trial: bool = False,
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -130,6 +132,7 @@ class Policy:
             credentials=credentials,
             writable=writable,
             contained=contained,
+            trial=trial,
         )
 
     def subagent_gate(
@@ -165,6 +168,9 @@ class Verdict:
     # which of it the question is about.
     access: frozenset[str] = frozenset()
     wants: frozenset[str] = frozenset()
+    # The question can wait: nothing in the line is known to do more than read, so it can be
+    # tried where it cannot do more.
+    trial: bool = False
 
     @property
     def access_keys(self) -> tuple[str, ...]:
@@ -276,6 +282,12 @@ def _hint(part: Part) -> str | None:
     return next((hint for needle, hint in _HINTS if needle in part.rule), None)
 
 
+# `&` alone: not `&&`, `2>&1`, `&>file`. One inside quotes counts too.
+_BACKGROUND = re.compile(r"(?<![&>])&(?![&>])")
+
+# Whether a file can be written is a question that the sandbox answers with no, unlogged.
+_ASKS_WRITABLE = re.compile(r"(?:\btest|\[)\s[^\]]*-w\s|os\.access|accessSync|W_OK")
+
 _GIT_REASON = "changes git hooks or configuration, which can run programs outside the sandbox"
 
 
@@ -330,6 +342,8 @@ class Gate:
     # An interactive session with a sandbox: code that the mode runs without a question runs
     # inside, and gets more only as `access` says.
     contained: bool = False
+    # Commands that cannot be classified are tried read-only before the user is asked.
+    trial: bool = False
 
     @property
     def can_ask(self) -> bool:
@@ -348,6 +362,32 @@ class Gate:
     def check(self, command: str, requested: frozenset[str] = frozenset()) -> Verdict:
         """The decision for a shell command. `requested` is the access the agent asks for."""
         result = self.classify(command)
+        verdict = self._decide(result, requested)
+        if verdict.decision == Decision.ASK and not requested and self._may_only_read(result):
+            return replace(verdict, trial=True)
+        return verdict
+
+    def _may_only_read(self, result: Classification) -> bool:
+        """Whether trying the line read-only makes sense. A line with a part that is known to
+        write or to use the network would only fail, and one that leaves a program running in
+        the background has no result to wait for."""
+        access = self.policy.access
+        return (
+            self.trial
+            and result.effect == Effect.UNKNOWN
+            and not result.flags
+            and not _BACKGROUND.search(result.command)
+            and not _ASKS_WRITABLE.search(result.command)
+            and not any(
+                p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE)
+                or p.effect == Effect.WRITE
+                or access.uses_network(p)
+                or access.is_installer(p)
+                for p in result.parts
+            )
+        )
+
+    def _decide(self, result: Classification, requested: frozenset[str]) -> Verdict:
         if self.setting is not None:
             verdict = self._orchestrator(result)
             # The answer about `PATH=...` is not one about the code that runs after it.

@@ -281,7 +281,12 @@ class HarnessServer(AgentServerACP):
         return [{k: d[k] for k in ("type", "message") if k in d} for d in decisions]
 
     async def _ask(
-        self, session_id: str, gate: Gate, request_id: str, action: dict[str, Any]
+        self,
+        session_id: str,
+        gate: Gate,
+        request_id: str,
+        action: dict[str, Any],
+        before: str = "",
     ) -> dict[str, Any]:
         tool = action.get("name") or "tool"
         args = action.get("args") or {}
@@ -307,7 +312,7 @@ class HarnessServer(AgentServerACP):
             request_id,
             _request_title(tool, args),
             args,
-            _request_content(verdict),
+            _request_content(verdict, before),
             _always_label(verdict, keys) if rememberable else None,
         )
         if chosen == "approve_always":
@@ -397,6 +402,23 @@ class HarnessServer(AgentServerACP):
             if chosen == "approve_always":
                 self._grant(session_id, keys, question.wants)
             return chosen in ("approve", "approve_always")
+
+    def allowed_before(self, call: dict[str, Any], question: Verdict) -> bool:
+        allowed = self._always_allowed.get(current_thread_id() or "", {})
+        return bool(question.keys) and all(
+            key in allowed and allowed[key].rank >= effect.rank for key, effect in question.keys
+        )
+
+    async def may_run(self, call: dict[str, Any], question: Verdict, tried: str) -> dict[str, Any]:
+        session_id = current_thread_id() or ""
+        async with self._asking.setdefault(session_id, asyncio.Lock()):
+            return await self._ask(
+                session_id,
+                self._gate(session_id),
+                call["id"],
+                {**call, "description": question.reason},
+                f"Tried read-only first, and stopped: {tried}.",
+            )
 
 
 def _always_label(verdict: Verdict | None, keys: tuple[tuple[str, Effect], ...]) -> str:

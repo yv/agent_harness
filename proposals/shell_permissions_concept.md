@@ -13,6 +13,8 @@ for review. The sandbox was tested on macOS and on the benchmark host (Linux). N
 the comparison of solve rates, which needs an eval suite that runs the orchestrator.
 Phase 7 (network and credentials as separate permissions for code in interactive sessions) was added and agreed
 on the same day; it is built and waits for review, except for the redaction of output, which is to do.
+Phase 8 (what an expansion can look like, and trying unclassified commands read-only) was agreed and built on
+the same day and waits for review.
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -756,3 +758,50 @@ Limits:
 - Downloads are not kept between sessions, since the caches in the home directory cannot be written.
 - With `bwrap` a server outside the sandbox looks like one that is not running. No question comes up, but the agent is
   told that only servers of the command itself can be reached, and can ask for the network.
+
+### Phase 8: fewer questions about commands that only read [review]
+
+Asked for by the user on 2026-12-25, after a question about `git grep x $(git rev-list --all)`: nothing in it is
+dangerous, but the expansion could have contained the option `-O`, which starts a program.
+
+- [ ] [review] levels for what `$(...)` and a variable can expand to (section `shapes` of `commands.yaml`)
+- [ ] [review] commands that cannot be classified are tried read-only, and asked about only if they need more (macOS)
+- [ ] [open] the same on Linux: `bwrap` does not report what it denied, so a hidden failure would go unnoticed
+
+**What an expansion can look like.** `token` (numbers, hashes) and `words` (no word starts with a dash) are safe as an
+argument, `lines` (no line starts with a dash) only in quotes, everything else never. `head`, `sort` and `uniq` keep the
+level of their input, `wc -l` makes a number of anything. The levels only rule out hidden options: they say nothing about
+which files are named, so `rm "$(pwd)/x"` is as destructive as before. Names of branches and tags are not on the list: git does
+not create one that starts with a dash, but a clone can bring one along (tried).
+
+**Trying a command read-only.** The user's two concerns were failures that stay hidden, and commands that wait or retry.
+
+- Every denial is written to the system's log with a tag of the trial. The harness follows the log, stops the whole
+  command at the first one, and drops its output. So `touch x 2>/dev/null | wc -l`, which exits with 0, is
+  noticed, and `curl --retry 5` ends after 0.2 s instead of 31 s.
+- A result counts only with proof that the log was followed: the harness causes a denial before and after the command
+  and waits until each shows up. If one does not, the user is asked.
+- Killing the process from the profile (`send-signal`) was tried first and dropped: in a pipeline only one process
+  dies, and each kill leaves a crash report.
+- Waiting for something else ends after 30 seconds, with the question.
+- The profile denies by default. The clipboard, the keychain, preferences and starting applications are closed.
+- Not tried: a line with a part that is known to write, use the network or show a credential; one that leaves a program
+  in the background; `test -w`; and a call for which the agent asks for `access`.
+- After approval the command runs from the start, as it did before. The trial had no effect that could repeat.
+
+Measured on the recorded sessions (118 commands, `accept_edits`): 60 are asked for, 33 of them can be tried, and 24 of
+these ended without a denial when replayed. That leaves 36 questions instead of 60. The sample is small and from few sessions.
+
+As built (2026-12-25): `runtime/trial.py`, `Seatbelt.trial_profile`, `tests/test_trial.py`, trace event `sandbox_trial`.
+Bash here-documents after a `cd` out of the workspace failed in the sandbox of phase 5 as well; fixed for both.
+
+Limits:
+
+- A program that asks whether it may write (`access(2)`) is told no, and that is not logged. The common spellings in the
+  command line are not tried, but a script that does it inside may take another path.
+- A program with special rights that is not one of the system's is logged without the tag, so a trial can be stopped by
+  one that another application starts. That costs a question.
+- What the command reads goes to the model provider, as with `cat`. Credential files and logins are closed.
+- The format of the log and the profile language are not documented by Apple. A self-test at the start of a session turns trials
+  off if either stops working.
+- The sandbox for tests and scripts (phase 7) still reaches the keychain and other system services on macOS.

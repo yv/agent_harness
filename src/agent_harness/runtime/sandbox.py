@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,9 +29,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from deepagents.backends import LocalShellBackend
+from deepagents.backends.local_shell import _CommandCancelled
 from deepagents.backends.protocol import ExecuteResponse
 
 from agent_harness.permissions import CREDENTIALS, NETWORK
+from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
 SEATBELT = "/usr/bin/sandbox-exec"
 
@@ -59,6 +62,34 @@ _LOGINS = (
     ".config/gh",
     ".config/gcloud",
 )
+
+
+# Bash keeps a here-document in a file of its own in /tmp, whatever `TMPDIR` says.
+_HERE_DOCUMENTS = (
+    r'(allow file-write* (regex #"^/private/(var/)?tmp/sh-thd-[0-9]+$"))',
+    '(allow file-write-data (literal "/private/tmp") (literal "/private/var/tmp"))',
+)
+
+# For a trial, what ordinary programs ask the system for when they only read. Every other
+# service stays closed: the clipboard, the keychain, preferences, starting applications.
+_TRIAL_SERVICES = (
+    "com.apple.logd",
+    "com.apple.system.logger",
+    "com.apple.system.notification_center",
+    "com.apple.system.opendirectoryd.libinfo",
+    "com.apple.system.opendirectoryd.membership",
+    "com.apple.bsd.dirhelper",
+)
+# Asked for in passing by Node, Ruby and curl, which do the same without an answer.
+_TRIAL_IGNORED = (
+    "com.apple.coreservices.launchservicesd",
+    "com.apple.analyticsd.messagetracer",
+    "com.apple.SystemConfiguration.configd",
+    # Every program tries it while somebody follows the system's log, as a trial does.
+    "com.apple.diagnosticd",
+)
+# Longer than nearly every read; a command that waits for something ends here.
+TRIAL_SECONDS = 30
 
 
 @dataclass(frozen=True)
@@ -163,6 +194,7 @@ class Seatbelt:
             *rule("allow file-write*", "subpath", ("/private/tmp",) if limits.shared_tmp else ()),
             *rule("allow file-write*", "literal", devices),
             '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
+            *_HERE_DOCUMENTS,
             *rule("deny file-write*", "subpath", limits.read_only),
             # Metadata stays visible, so `ls -l` and `test -f` work.
             *rule("deny file-read-data", "literal", hidden),
@@ -206,6 +238,71 @@ class Seatbelt:
                 SEATBELT,
                 "-p",
                 Seatbelt(limits).profile(readable),
+                "/bin/sh",
+                "-c",
+                command,
+            ]
+        )
+
+    @staticmethod
+    @cache
+    def _special_programs() -> tuple[str, ...]:
+        out = []
+        for directory in ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec"):
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    status = entry.stat(follow_symlinks=False)
+                    special = status.st_mode & (stat.S_ISUID | stat.S_ISGID)
+                    if special and stat.S_ISREG(status.st_mode):
+                        out.append(entry.path)
+        return tuple(sorted(out))
+
+    def trial_profile(self, tag: str) -> str:
+        """Read files and start programs, and nothing else. Denials are logged with `tag`."""
+        limits = self.limits
+        logged = f'(with message "{tag}")'
+
+        def names(services: tuple[str, ...]) -> str:
+            return " ".join(f'(global-name "{s}")' for s in services)
+
+        hidden = " ".join(
+            [
+                *(f"(literal {self._quoted(p)})" for p in limits.unreadable),
+                *(f"(subpath {self._quoted(p)})" for p in limits.logins),
+            ]
+        )
+        special = " ".join(f"(literal {self._quoted(p)})" for p in self._special_programs())
+        return "\n".join(
+            [
+                "(version 1)",
+                f"(deny default {logged})",
+                "(allow file-read* process-fork process-exec* process-info*)",
+                f"(deny process-exec* {special} {logged})",
+                "(allow sysctl-read system-info system-fcntl)",
+                "(allow ipc-posix-sem ipc-posix-shm-read*)",
+                # `du` turns off downloads from iCloud for itself.
+                '(allow sysctl-write (sysctl-name "vfs.nspace.prevent_materialization"))',
+                "(allow signal (target same-sandbox))",
+                f"(allow mach-lookup {names(_TRIAL_SERVICES)})",
+                f"(deny mach-lookup {names(_TRIAL_IGNORED)} (with no-log))",
+                f"(allow file-write* (subpath {self._quoted(limits.tmp)}))",
+                '(allow file-write* file-ioctl (regex #"^/dev/(null|zero|tty|dtracehelper)$"))',
+                '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
+                *_HERE_DOCUMENTS,
+                *([f"(deny file-read-data file-link {hidden} {logged})"] if hidden else []),
+            ]
+        )
+
+    def wrap_trial(self, command: str, tag: str) -> str:
+        return shlex.join(
+            [
+                *_environment(self.limits, self.limits.tmp),
+                # Both write only to be faster the next time.
+                "GIT_OPTIONAL_LOCKS=0",
+                "PYTHONDONTWRITEBYTECODE=1",
+                SEATBELT,
+                "-p",
+                self.trial_profile(tag),
                 "/bin/sh",
                 "-c",
                 command,
@@ -322,6 +419,26 @@ def available_sandbox() -> type[Seatbelt | Bubblewrap] | None:
     return kind if installed and _works(kind) else None
 
 
+@cache
+def can_try() -> bool:
+    """Whether commands can be tried read-only here: the sandbox is Seatbelt, and its denials
+    can be followed in the system's log, which only an administrator may read."""
+    if available_sandbox() is not Seatbelt:
+        return False
+    with tempfile.TemporaryDirectory(prefix="harness-probe-") as directory:
+        sandbox = make_sandbox(directory)
+        if sandbox is None:
+            return False
+        shell = SandboxedShellBackend(root_dir=directory, sandbox=sandbox, inherit_env=True)
+        outcomes = []
+        for command in ("echo works | cat", "touch made 2>/dev/null | cat"):
+            trial = Trial()
+            with shell_access(ShellAccess(trial=trial)):
+                output = shell.execute(command).output
+            outcomes.append((trial.clean, bool(trial.denied), output.strip() == "works"))
+        return outcomes == [(True, False, True), (False, True, False)]
+
+
 def _git_limits(workspace: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """What stays read-only and what cannot be moved in a `.git` that is otherwise writable.
 
@@ -402,6 +519,8 @@ class ShellAccess:
     # can be reached, and the agent can ask for more. What the command seems to have lacked is added to `blocked`.
     interactive: bool = False
     blocked: set[str] | None = None
+    # Read-only, and stopped at the first thing that is denied. The outcome is put here.
+    trial: Trial | None = None
 
 
 _INSIDE = ShellAccess()
@@ -462,11 +581,56 @@ class SandboxedShellBackend(LocalShellBackend):
     def sandboxed(self) -> bool:
         return True
 
+    def _try(
+        self, command: str, trial: Trial, *, timeout: int | None = None, cancellation_event=None
+    ) -> ExecuteResponse:
+        """Run the command read-only. Its result counts only if `trial.clean` is set, which
+        takes proof that the log was followed to the end."""
+        no_result = ExecuteResponse(output="", exit_code=1, truncated=False)
+        if not isinstance(self.sandbox, Seatbelt):
+            trial.problem = "it cannot be tried on this machine"
+            return no_result
+        seconds = min(timeout or TRIAL_SECONDS, TRIAL_SECONDS)
+        try:
+            with DenialLog(os.path.dirname(self.sandbox.limits.tmp)) as log:
+                if not log.reaches(3):
+                    trial.problem = "the system's log could not be followed"
+                    return no_result
+                stop = StopSignal(cancellation_event, log)
+                try:
+                    response = super()._execute(
+                        self.sandbox.wrap_trial(command, log.tag),
+                        timeout=seconds,
+                        cancellation_event=stop,
+                    )
+                except _CommandCancelled:
+                    if stop.cancelled:
+                        raise
+                    response = no_result
+                followed = log.reaches(3)
+                trial.denied = list(dict.fromkeys(describe_denial(m) for m in log.denied))
+        except (OSError, subprocess.SubprocessError) as error:
+            trial.problem = f"it could not be tried ({type(error).__name__})"
+            return no_result
+        if trial.denied:
+            return no_result
+        if response.exit_code == 124:
+            trial.problem = f"it did not finish in {seconds} seconds"
+        elif _BLOCKED.search(response.output):
+            trial.problem = "something in it was not permitted"
+        elif not followed:
+            trial.problem = "the system's log could not be followed"
+        else:
+            trial.clean = True
+        return response
+
     # Not `execute`: overriding that turns off the cancellation of a running command.
     def _execute(self, command: str, **kwargs: Any) -> ExecuteResponse:
         access = _ACCESS.get()
         if not isinstance(command, str) or not command or access.outside:
             return super()._execute(command, **kwargs)
+        if access.trial is not None:
+            return self._try(command, access.trial, **kwargs)
         limits = self.sandbox.limits
         # The files in the home directory stay closed.
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))

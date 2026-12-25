@@ -30,6 +30,7 @@ from agent_harness.permissions import (
     Verdict,
 )
 from agent_harness.runtime.sandbox import ShellAccess, shell_access
+from agent_harness.runtime.trial import Trial
 
 _APPROVE = ["approve", "reject"]
 # The tools of the orchestrator that a question can be about. `read_file` and `grep` only
@@ -57,7 +58,8 @@ def execute_interrupts(gate: Gate, *, ask_for_edits: bool) -> dict[str, Any]:
     def ask(request) -> bool:
         verdict = _check(gate, request.tool_call)
         if verdict is not None and verdict.decision == Decision.ASK:
-            return True
+            # One that can be tried first is asked about by the middleware, if it has to be.
+            return not verdict.trial
         return ask_for_edits and request.tool_call["name"] in FILE_WRITE_TOOLS
 
     def describe(tool_call, state, runtime) -> str:
@@ -78,6 +80,13 @@ class Approver(Protocol):
 
     async def may_rerun(self, call: dict[str, Any], question: Verdict) -> bool:
         """Ask whether a command that failed in the sandbox may run again with more access."""
+
+    def allowed_before(self, call: dict[str, Any], question: Verdict) -> bool:
+        """Whether an answer for the session already covers the question."""
+
+    async def may_run(self, call: dict[str, Any], question: Verdict, tried: str) -> dict[str, Any]:
+        """Ask the policy's question about a command that could not run read-only. The answer
+        has a `type`, and with a rejection maybe a `message` for the model."""
 
 
 _ACCESS_HELP = (
@@ -146,10 +155,12 @@ class PermissionMiddleware(AgentMiddleware):
             status="error",
         )
 
-    def _check(self, request) -> tuple[ToolMessage | None, Verdict | None]:
+    def _check(
+        self, request, verdict: Verdict | None = None
+    ) -> tuple[ToolMessage | None, Verdict | None]:
         """The refusal, or None and the verdict that the call runs under."""
         call = request.tool_call
-        verdict = _check(self.gate, call)
+        verdict = verdict or _check(self.gate, call)
         if verdict is None:
             return None, None
         event: dict[str, Any] = {"tool": call["name"], **verdict.event()}
@@ -233,15 +244,62 @@ class PermissionMiddleware(AgentMiddleware):
     async def awrap_model_call(self, request, handler):
         return await handler(self._offer(request))
 
+    def _tried(self, request, verdict: Verdict, trial: Trial) -> None:
+        call = request.tool_call
+        self._emit(
+            "sandbox_trial",
+            command=verdict.classification.command,
+            result="ok" if trial.clean else "stopped",
+            reason=None if trial.clean else trial.reason,
+            denied=trial.denied,
+        )
+        if trial.clean:
+            event = {"tool": call["name"], **verdict.event()}
+            event |= {"decision": Decision.ALLOW.value, "decided_by": "policy", "trial": True}
+            self._emit("permission", **event)
+
+    async def _try(self, request, verdict: Verdict, handler) -> Any:
+        """Run the command read-only. If it needs more, ask the user, who has not been asked
+        about it. Returns the result to pass on, or None if the command may now run."""
+        call = request.tool_call
+        if self.approver is None:
+            return self._refuse(request, verdict)
+        if self.approver.allowed_before(call, verdict):
+            return None
+        trial = Trial()
+        with shell_access(ShellAccess(trial=trial)):
+            result = await handler(self._without_access(request))
+        self._tried(request, verdict, trial)
+        if trial.clean:
+            return result
+        answer = await self.approver.may_run(call, verdict, trial.reason)
+        if answer["type"] == "approve":
+            return None
+        reason = answer.get("message") or "none given. Do not retry it unless the user asks."
+        return ToolMessage(
+            content=f"User rejected the tool call for `{call['name']}` with reason: {reason}",
+            tool_call_id=call["id"],
+            name=call["name"],
+            status="error",
+        )
+
     def wrap_tool_call(self, request, handler):
-        refused, verdict = self._check(request)
+        verdict = _check(self.gate, request.tool_call)
+        if verdict is not None and verdict.trial:
+            return self._refuse(request, verdict)  # nobody was asked, and nobody can be here
+        refused, verdict = self._check(request, verdict)
         if refused is not None:
             return refused
         with shell_access(self._access(verdict)) if verdict else nullcontext():
             return handler(self._without_access(request))
 
     async def awrap_tool_call(self, request, handler):
-        refused, verdict = self._check(request)
+        verdict = _check(self.gate, request.tool_call)
+        if verdict is not None and verdict.trial:
+            result = await self._try(request, verdict, handler)
+            if result is not None:
+                return result
+        refused, verdict = self._check(request, verdict)
         if refused is not None:
             return refused
         request = self._without_access(request)

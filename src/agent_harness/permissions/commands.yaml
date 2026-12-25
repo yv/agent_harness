@@ -377,3 +377,36 @@ access:
      "make test", "make tests", "make check", "make lint", "make build", "make all",
      "cargo build", "cargo check", "cargo test", "cargo clippy", "cargo fmt",
      "go build", "go test", "go vet", mkdir, touch]
+
+# What `$(...)` can expand to, for commands where an argument could turn out to be an option.
+# Each entry is a pattern for one whole command with literal arguments. Levels, best first:
+#   token  only numbers and hashes
+#   words  no word starts with a dash
+#   lines  no line starts with a dash (a name may contain blanks, so this needs quotes)
+# Anything that is not listed can be anything. That includes names of branches and tags: git
+# does not make one that starts with a dash, but a cloned repository can bring one along.
+shapes:
+  token:
+    - 'git rev-list( (--all|--count|--merges|--no-merges|--first-parent|--reverse|--branches|--tags|-n ?\d+|-\d+|--max-count=\d+|[\w.@/][\w./~^@{}-]*))+( -- .*)?'
+    - 'git merge-base( --all)?( [\w.@/][\w./~^@{}-]*)+'
+    - 'git (log|show)( (-n ?\d+|-\d+|-s|--no-patch|--all|[\w.@/][\w./~^@{}-]*))* (--format=|--pretty=(format:|tformat:)?)%[hH]( (-n ?\d+|-\d+|-s|--no-patch|--all|[\w.@/][\w./~^@{}-]*))*( -- .*)?'
+    - 'git rev-parse( --verify| --short(=\d+)?| -q| --quiet)* (HEAD|@)[~^\d]*'
+    - 'wc -[lcwm]'
+    - 'id -[ug]'
+    - 'date \+%s'
+    - 'nproc'
+  words:
+    - 'date \+[%\w][%\w:./_-]*'
+    - 'uname( -[smr])?'
+    - 'whoami|id -un'
+  lines:
+    - 'pwd( -[PL])?'
+    - 'git rev-parse --(show-toplevel|git-dir|absolute-git-dir|git-common-dir)'
+    - 'mktemp( -d)?'
+    - 'which [\w.][\w.-]*|command -v [\w.][\w.-]*'
+    - 'find( \.?/?[\w][\w./-]*| \.)+( -(name|iname|path|type|maxdepth|mindepth) [^ ]+)*'
+  # Keep the level of what they read. `wc` above makes a number of anything.
+  filters:
+    - '(head|tail)( -n ?\d+| -\d+)?'
+    - 'sort( -[urnV]+)*'
+    - 'uniq'

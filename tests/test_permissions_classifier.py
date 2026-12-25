@@ -309,3 +309,82 @@ def test_find_credentials(tmp_path):
 )
 def test_key_of_a_command(command, key):
     assert classify(command, "/ws", CONFIG).deciding.key == key
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git grep -n x $(git rev-list --all) -- .",
+        "git grep -n x $(git rev-list --all 2>/dev/null | head -20)",
+        "git diff $(git merge-base main HEAD)",
+        "git diff $(git merge-base main HEAD)..HEAD --stat",
+        "git log -$(ls -a | wc -l) $(git rev-parse HEAD)",
+        "git show $(git log -1 --format=%H -- src/a.py)",
+        'git log -- "$(git rev-parse --show-toplevel)"',
+        'git diff "src/$name"',
+        'git diff "HEAD~$n"',
+        'git show "HEAD:$(cat list | head -1)"',
+        'ls "$x"; tree "src/$x"',
+        "git diff $(cd sub && git rev-parse HEAD)",
+        "git diff HEAD~${#x} $#",
+    ],
+)
+def test_an_expansion_that_cannot_be_an_option(command):
+    # `git log -$(...)` is the exception in the list: a number after a literal dash.
+    expected = "unknown" if command.startswith("git log -$") else "read"
+    assert classify(command, "/ws", CONFIG).effect == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git grep x $(cat revs)",
+        "git grep x $(ls)",
+        "git grep x $(git ls-files)",
+        "git grep x $(git rev-list --all --format=%s)",
+        "git grep x $(git rev-list --all --pretty=oneline)",
+        "git grep x $(git rev-parse $1)",
+        "git grep x $(git rev-parse -Ox)",
+        # A cloned repository can have a branch or a tag with the name `-Ox`.
+        "git log $(git branch --show-current)",
+        "git log $(git rev-parse --abbrev-ref HEAD)",
+        "git log $(git describe --tags)",
+        "IFS=a; git log $(git rev-parse HEAD)",
+        "git grep x $(git log -1 --format=%s)",
+        "git grep x $(git rev-list --all 2>&1)",
+        "git grep x $(git rev-list --all; cat f)",
+        "git grep x $(git rev-list --all || cat f)",
+        "git grep x $(git rev-list --all | sed s/^/-O/)",
+        "git grep x $(git rev-list --all | xargs echo)",
+        "git grep x $(wc -l f)",
+        "git grep x $(wc -l *)",
+        # Unquoted, a name with a blank becomes two words.
+        "git grep x $(pwd)",
+        "git grep x src/$y",
+        'git grep x "$y"',
+        'git grep x "$(pwd)$y" "$y$(pwd)"',
+        'git grep x " $y"$z',
+        'git grep x "-$(git rev-parse HEAD)"',
+        "git grep x -$(git rev-parse HEAD)",
+        "git grep x {-Oy,$(git rev-parse HEAD)}",
+        "git grep x $((1-2))",
+        # The names mean something else.
+        "git() { echo -Ox; }; git grep x $(git rev-parse HEAD)",
+        "export PATH=/x:$PATH; git grep x $(git rev-parse HEAD)",
+        "alias git=y; git grep x $(git rev-parse HEAD)",
+        "GIT_DIR=x git grep x $(git rev-parse HEAD)",
+        # No option, but the text itself or the number of words matters.
+        'jq ".a | $x" f',
+        "uniq $(git rev-list --all)",
+        'awk "{print $x}" f',
+    ],
+)
+def test_an_expansion_that_may_be_an_option(command):
+    assert classify(command, "/ws", CONFIG).effect == "unknown"
+
+
+def test_what_a_substitution_does_still_counts():
+    assert classify("git diff $(rm x; git rev-parse HEAD)", "/ws", CONFIG).effect == "destructive"
+    # The shape says nothing about which files are named.
+    assert classify('rm "$(git rev-parse --show-toplevel)"', "/ws", CONFIG).effect == "destructive"
+    assert classify('touch "$(pwd)/x"', "/ws", CONFIG).effect == "unknown"
