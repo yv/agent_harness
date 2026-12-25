@@ -94,6 +94,7 @@ def build_orchestrator(
             contained=ctx.sandboxed,
             trial=ctx.sandboxed and ctx.approver is not None and can_try(),
             path=ctx.path,
+            unsandboxed=ctx.sandbox.unsandboxed if ctx.sandbox else (),
         )
         interrupt_on = execute_interrupts(gate, ask_for_edits=MODES[mode]["ask_for_edits"])
     permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask, approver=ctx.approver)

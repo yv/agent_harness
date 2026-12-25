@@ -388,3 +388,84 @@ def test_what_a_substitution_does_still_counts():
     # The shape says nothing about which files are named.
     assert classify('rm "$(git rev-parse --show-toplevel)"', "/ws", CONFIG).effect == "destructive"
     assert classify('touch "$(pwd)/x"', "/ws", CONFIG).effect == "unknown"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl http://localhost:3000",
+        "curl -s -m 25 -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:3000/api",
+        "curl -sSI localhost:8080/x",
+        'curl -s "http://127.0.0.1:3000/$p"',
+        'for p in /a /b; do curl -s "http://127.0.0.1:3000$p"; done',
+        "curl -sm5 -D - -X GET -H 'Accept: text/html' 'http://[::1]:3000/a?b=c'",
+        "ps aux",
+        "ps -ef",
+        "ps -eo pid,etime,command",
+        "ps -p 12,13 -o command=",
+        "ps auxww",
+        "ps -axo pid=,args=",
+        "lsof -nP -iTCP:3000 -sTCP:LISTEN",
+        "lsof -ti :3000",
+    ],
+)
+def test_reads_of_this_machine(command):
+    result = classify(command, "/ws", CONFIG)
+    assert (result.effect, result.flags) == ("read", frozenset())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Another machine, or maybe one.
+        "curl https://example.com",
+        "curl http://localhost.example.com/",
+        "curl http://localhost@example.com/",
+        "curl http://localhost:x@example.com/",
+        "curl http://127.0.0.1:3000/ https://example.com",
+        'curl "http://127.0.0.1:3000$p"',
+        "curl http://127.0.0.1:3000/$p",
+        'curl "$url"',
+        "curl -x http://example.com http://localhost/",
+        "curl --resolve localhost:80:192.0.2.1 http://localhost/",
+        "curl -L http://localhost:3000/",
+        "curl file:///etc/hosts",
+        # More than getting something, or an option that reads or writes a file.
+        "curl -X POST http://localhost:3000/",
+        "curl -d a=b http://localhost:3000/",
+        "curl -sd a=b http://localhost:3000/",
+        "curl -T f http://localhost:3000/",
+        "curl -F a=@f http://localhost:3000/",
+        "curl -K f http://localhost:3000/",
+        "curl -H @f http://localhost:3000/",
+        'curl -H "$x" http://localhost:3000/',
+        "curl -w @f http://localhost:3000/",
+        "curl -w '%output{f}x' http://localhost:3000/",
+        "curl -o f http://localhost:3000/",
+        "curl -O http://localhost:3000/f",
+        "echo -K f | xargs curl http://localhost:3000/",
+        "curl",
+        # The environment of other programs.
+        "ps e",
+        "ps auxe",
+        "ps -E",
+        "ps -axE",
+        "ps -axwwEo pid",
+        "ps $x",
+        "ps -o environ",
+        "lsof -D b/tmp/x",
+        "lsof -r 5",
+    ],
+)
+def test_not_only_a_read_of_this_machine(command):
+    assert classify(command, "/ws", CONFIG).effect == "unknown"
+
+
+def test_curl_into_a_temporary_file_writes():
+    command = "curl -s -o /tmp/out.txt http://localhost:3000/"
+    assert classify(command, "/ws", CONFIG).effect == "write"
+
+
+def test_curl_with_a_credential_shows_it():
+    command = 'curl -H "Authorization: $API_KEY" http://localhost:3000/'
+    assert "secret" in classify(command, "/ws", CONFIG).flags

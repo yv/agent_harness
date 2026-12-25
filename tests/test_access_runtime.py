@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -273,3 +274,24 @@ async def test_questions_of_parallel_commands_come_one_at_a_time(tmp_path):
     results = [m for m in model.seen[-1] if m.type == "tool"]
     assert len(asked) == 1  # the first answer covers the second command
     assert all("reached" in r.text for r in results)
+
+
+async def test_reads_of_this_machine_need_no_question(tmp_path):
+    server = await asyncio.start_server(_answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        client, results, _, _ = await session(
+            tmp_path,
+            "plain",
+            [run(f"curl -s http://127.0.0.1:{port}/"), run(f"ps -p {os.getpid()} -o pid=", "c2")],
+            mode="ask",
+        )
+    assert client.requests == []
+    assert "hello" in results[0].text and str(os.getpid()) in results[1].text
+
+
+async def _answer(reader, writer):
+    await reader.readuntil(b"\r\n\r\n")
+    writer.write(b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+    await writer.drain()
+    writer.close()

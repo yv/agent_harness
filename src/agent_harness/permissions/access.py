@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent_harness.permissions.classifier import Classification, Effect, Part
+from agent_harness.permissions.classifier import LOCAL_CURL, Classification, Effect, Part
 
 NETWORK = "network"
 # The credential files of the workspace, not those in the home directory.
@@ -59,6 +59,8 @@ class AccessRules:
 
     def uses_network(self, part: Part) -> bool:
         key = part.key or ""
+        if key == LOCAL_CURL:
+            return False
         return not self.is_installer(part) and any(
             key == name or key.startswith(name + " ") for name in self.network
         )

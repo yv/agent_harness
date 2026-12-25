@@ -32,7 +32,7 @@ from deepagents.backends import LocalShellBackend
 from deepagents.backends.local_shell import _CommandCancelled
 from deepagents.backends.protocol import ExecuteResponse
 
-from agent_harness.permissions import CREDENTIALS, NETWORK
+from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
 SEATBELT = "/usr/bin/sandbox-exec"
@@ -140,6 +140,8 @@ class Limits:
 
 class Sandbox(Protocol):
     name: str
+    # Reads that do not work inside, by the classifier's key.
+    unsandboxed: tuple[str, ...]
     limits: Limits
 
     def wrap(
@@ -149,10 +151,11 @@ class Sandbox(Protocol):
         *,
         network: bool = False,
         interactive: bool = False,
+        localhost: bool = False,
     ) -> str:
         """The command line that runs `command` inside. The options lift limits for this one
-        command: `readable` for these files, the network, and with `interactive` writing to
-        /tmp and servers on this machine."""
+        command: `readable` for these files, the network, servers on this machine, and with
+        `interactive` those and writing to /tmp."""
 
 
 def _environment(limits: Limits, tmp: str) -> list[str]:
@@ -182,12 +185,12 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
     ]
 
 
-def _lifted(limits: Limits, network: bool, interactive: bool) -> Limits:
+def _lifted(limits: Limits, network: bool, interactive: bool, localhost: bool) -> Limits:
     return replace(
         limits,
         network=limits.network or network,
         shared_tmp=limits.shared_tmp or interactive,
-        localhost=limits.localhost or interactive,
+        localhost=limits.localhost or interactive or localhost,
     )
 
 
@@ -197,6 +200,7 @@ def _names(services: tuple[str, ...]) -> str:
 
 class Seatbelt:
     name = "seatbelt"
+    unsandboxed = ("ps",)  # it has special rights, and cannot start
 
     def __init__(self, limits: Limits, denied_file: str = "") -> None:
         self.limits = limits
@@ -262,8 +266,9 @@ class Seatbelt:
         *,
         network: bool = False,
         interactive: bool = False,
+        localhost: bool = False,
     ) -> str:
-        limits = _lifted(self.limits, network, interactive)
+        limits = _lifted(self.limits, network, interactive, localhost)
         return shlex.join(
             [
                 *_environment(limits, limits.tmp),
@@ -341,6 +346,9 @@ class Seatbelt:
 
 class Bubblewrap:
     name = "bwrap"
+    # With processes and a loopback of its own, a command sees none of the machine's, and
+    # `ps` does not even fail.
+    unsandboxed = ("ps", "lsof", LOCAL_CURL)
 
     def __init__(self, limits: Limits, denied_file: str = "") -> None:
         self.limits = limits
@@ -392,8 +400,9 @@ class Bubblewrap:
         *,
         network: bool = False,
         interactive: bool = False,
+        localhost: bool = False,
     ) -> str:
-        limits = _lifted(self.limits, network, interactive)
+        limits = _lifted(self.limits, network, interactive, localhost)
         return shlex.join(
             [
                 *_environment(limits, limits.tmp if limits.shared_tmp else "/tmp"),
@@ -547,6 +556,8 @@ class ShellAccess:
     # Inside, for code of an interactive session: /tmp can be written, servers on this machine
     # can be reached, and the agent can ask for more. What the command seems to have lacked is added to `blocked`.
     interactive: bool = False
+    # Inside, for a known read: servers on this machine.
+    localhost: bool = False
     blocked: set[str] | None = None
     # Read-only, and stopped at the first thing that is denied. The outcome is put here.
     trial: Trial | None = None
@@ -665,7 +676,11 @@ class SandboxedShellBackend(LocalShellBackend):
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
         readable = access.readable | frozenset(own if access.credentials else ())
         wrapped = self.sandbox.wrap(
-            command, readable, network=access.network, interactive=access.interactive
+            command,
+            readable,
+            network=access.network,
+            interactive=access.interactive,
+            localhost=access.localhost,
         )
         # `bwrap` cannot keep a file from being made. Git does not make this one in a `.git`
         # directory, so one that is new came from the command.

@@ -265,6 +265,7 @@ class HarnessServer(AgentServerACP):
             credentials=workspace.credentials,
             contained=workspace.sandbox is not None,
             path=workspace.path,
+            unsandboxed=workspace.sandbox.unsandboxed if workspace.sandbox else (),
         )
 
     async def _handle_interrupts(self, *, current_state, session_id, pending_interrupts=None):

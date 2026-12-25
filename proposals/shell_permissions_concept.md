@@ -809,7 +809,8 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
 
 - [ ] [review] `PATH` of the user's login shell for shell commands (`runtime/terminal.py`), asked once per session
 - [ ] [review] services of macOS closed in every sandbox, not only in a trial
-- [ ] [open] `curl` to this machine, `ps`, `lsof` and `pkill`: the most frequent questions that are left
+- [ ] [review] `curl` to this machine, `ps` and `lsof` are reads
+- [ ] [open] `pkill` of a development server that the agent started: the most frequent question that is left
 
 - **`PATH`:** nearly every question named `export PATH=.../node/bin:$PATH`, because a client started from the Dock has no
   `node`. The shell is started as for a terminal (`-i -l`) in the project's directory, which covers fnm, nvm, Volta and
@@ -821,3 +822,11 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
 - **Services:** an allowlist (names of users, log, notifications, watching files; with the network also name servers and
   certificates). Tried with Python, Node, npm, tsc, clang, Go, Rust, Ruby, git, make, and curl over HTTPS. Swift scripts
   fail in the sandbox with or without it.
+- **`curl` to this machine** is a read if every address is literally `localhost`, `127.0.0.1` or `[::1]` up to the slash after
+  the port, the method is GET or HEAD, and every option is on a short list. Not `-L`, which follows a redirect elsewhere. A
+  GET counts as a read, also where a development server does more on one. `-o` only to /tmp, as a write.
+- **`ps`** is asked for with `-E` or `e`, which show the environment of programs. Command lines are shown, and with them a key
+  that somebody passed as an argument.
+- **Outside the sandbox:** `ps` cannot start in Seatbelt. In `bwrap`, `ps` and `lsof` show only the sandbox's own processes
+  without an error (3 of 368), and `curl` finds no server. So these run outside if the whole line is a literal read; a
+  line with a variable or with code is asked for, and the answer is not remembered.

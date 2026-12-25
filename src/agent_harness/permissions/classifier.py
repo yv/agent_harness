@@ -317,6 +317,63 @@ class _Stage:
     output: str | None = None
 
 
+# The name by which a `curl` that only asks a server on this machine is known.
+LOCAL_CURL = "curl localhost"
+
+# The address ends at a slash, so that nothing after it can name another machine
+# (`http://127.0.0.1:3000$p` with `@example.com` in `p`).
+_LOCAL_URL = re.compile(r"(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:/|$)")
+_CURL_FLAGS = frozenset("sSfiIvkgN46")
+_CURL_LONG_FLAGS = frozenset(
+    ["--silent", "--show-error", "--fail", "--include", "--head", "--verbose", "--insecure"]
+    + ["--globoff", "--no-buffer", "--compressed", "--fail-with-body", "--ipv4", "--ipv6"]
+    + ["--http1.1", "--no-progress-meter", "--path-as-is"]
+)
+_CURL_VALUES = {
+    "m": "--max-time",
+    "w": "--write-out",
+    "H": "--header",
+    "A": "--user-agent",
+    "e": "--referer",
+    "X": "--request",
+    "o": "--output",
+    "D": "--dump-header",
+}
+_CURL_LONG_VALUES = frozenset(_CURL_VALUES.values()) | {"--connect-timeout"}
+
+# `ps` shows the environment of programs, with their keys, for `-E` and for `e` without a dash.
+_PS_FLAGS = frozenset("AacdefjLlMmrSTvwxy")
+_PS_VALUES = frozenset("CGgOoptUu")
+_PS_BARE = re.compile(r"[Aacfjlmruvwx]+|[\d,]+")
+_PS_LONG = re.compile(r"--(?:sort=[\w,+-]+|no-headers?|headers|forest|(?:ppid|pid)=[\d,]+)")
+
+
+def _ps_is_read(args: list[Arg]) -> bool:
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg.value is None or arg.glob:
+            return False
+        word = arg.value
+        if not word.startswith("-"):
+            if not _PS_BARE.fullmatch(word):
+                return False
+            continue
+        if word.startswith("--"):
+            if not _PS_LONG.fullmatch(word):
+                return False
+            continue
+        letters = word[1:].lstrip("".join(_PS_FLAGS))
+        if not letters:
+            continue
+        if letters[0] not in _PS_VALUES:
+            return False
+        value = letters[1:] or (rest.pop(0).value if rest else None)
+        if value is None or not re.fullmatch(r"[\w ,=%./:+-]+", value) or "env" in value.lower():
+            return False
+    return True
+
+
 def _shape_of_text(text: str) -> Shape:
     if re.fullmatch(r"[0-9a-f]*", text):
         return Shape.TOKEN
@@ -1276,10 +1333,75 @@ class _Walker:
             return self._sed(args, st, text, stdin_args)
         if name == "find":
             return self._find(args, st, text)
+        if name == "curl" and not stdin_args:
+            effect = self._local_curl(args, st)
+            if effect is not None:
+                self.key = LOCAL_CURL
+                return Part(text, effect, LOCAL_CURL)
+        if name == "ps":
+            if not stdin_args and _ps_is_read(args):
+                return Part(text, Effect.READ, "ps")
+            return Part(text, Effect.UNKNOWN, "ps: may show the environment of programs")
         entry = tables.commands.get(name)
         if entry is None:
             return Part(text, Effect.UNKNOWN, f"{name} is not in the tables")
         return self._entry(name, entry, args, st, text, stdin_args)
+
+    def _local_curl(self, args: list[Arg], st: _State) -> Effect | None:
+        """The effect of a `curl` that only gets something from a server on this machine; None
+        for any other one, and with every option that is not known here."""
+        effect = Effect.READ
+        urls = 0
+        rest = list(args)
+        while rest:
+            arg = rest.pop(0)
+            if arg.glob or (arg.value is None and not arg.quoted):
+                return None
+            # Without the quote; what is expanded later shows as `$...`.
+            shown = arg.value if arg.value is not None else arg.text[1:-1]
+            if not shown.startswith("-"):
+                if not _LOCAL_URL.match(shown):
+                    return None
+                urls += 1
+                continue
+            if arg.value is None:
+                return None
+            if shown.startswith("--"):
+                if shown in _CURL_LONG_FLAGS:
+                    continue
+                option, value = shown, None
+                if option not in _CURL_LONG_VALUES:
+                    return None
+            else:
+                letters = shown[1:].lstrip("".join(_CURL_FLAGS))
+                if not letters:
+                    continue
+                if letters[0] not in _CURL_VALUES:
+                    return None
+                option, value = _CURL_VALUES[letters[0]], letters[1:] or None
+            if value is not None:
+                target = Arg(value, value)
+            elif rest:
+                target = rest.pop(0)
+                if target.glob or (target.value is None and not target.quoted):
+                    return None
+                value = target.value if target.value is not None else target.text[1:-1]
+            else:
+                return None
+            if option in ("--output", "--dump-header"):
+                if value in ("-", "/dev/null"):
+                    continue
+                if self._locate([target], st) != "temp":
+                    return None
+                effect = Effect.WRITE
+            elif option == "--request":
+                if value not in ("GET", "HEAD"):
+                    return None
+            elif value[:1] in ("@", "$", "`"):
+                return None  # `@` reads a file
+            elif option == "--write-out" and (target.value is None or "%output" in value):
+                return None
+        return effect if urls else None
 
     def _entry(
         self, label: str, entry: dict, args: list[Arg], st: _State, text: str, stdin_args: bool

@@ -33,6 +33,7 @@ from agent_harness.permissions.access import (
 )
 from agent_harness.permissions.classifier import (
     GIT_CONFIG,
+    LOCAL_CURL,
     PROTECTED,
     SECRET,
     TABLES_PATH,
@@ -124,6 +125,7 @@ class Policy:
         contained: bool = False,
         trial: bool = False,
         path: str = "",
+        unsandboxed: tuple[str, ...] = (),
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -136,6 +138,7 @@ class Policy:
             contained=contained,
             trial=trial,
             path=path,
+            unsandboxed=unsandboxed,
         )
 
     def subagent_gate(
@@ -174,6 +177,8 @@ class Verdict:
     # The question can wait: nothing in the line is known to do more than read, so it can be
     # tried where it cannot do more.
     trial: bool = False
+    # A read that has to run outside the sandbox. If it is asked for, that is why.
+    outside: bool = False
 
     @property
     def access_keys(self) -> tuple[str, ...]:
@@ -225,6 +230,8 @@ class Verdict:
         for. Empty if the command must be asked for every time: when it is destructive, shows
         a credential or changes the policy, and when a part has no name to remember it by."""
         # A question about access is not one about the class; see `access_keys`.
+        if self.outside:
+            return ()  # the answer is about this line, and not about the next one with `ps`
         asked = [p for p in self.asked if p not in self.code]
         if any(p.flags or p.effect == Effect.DESTRUCTIVE or not p.key for p in asked):
             return ()
@@ -371,6 +378,8 @@ class Gate:
     trial: bool = False
     # `PATH` of the shell that runs the commands.
     path: str = ""
+    # Reads that give no result, or a wrong one, in the sandbox of this session, by their key.
+    unsandboxed: tuple[str, ...] = ()
 
     @property
     def can_ask(self) -> bool:
@@ -408,6 +417,7 @@ class Gate:
             and not result.flags
             and not _BACKGROUND.search(result.command)
             and not _ASKS_WRITABLE.search(result.command)
+            and self._needs_outside(result) is None
             and not any(
                 p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE)
                 or p.effect == Effect.WRITE
@@ -420,6 +430,9 @@ class Gate:
     def _decide(self, result: Classification, requested: frozenset[str]) -> Verdict:
         if self.setting is not None:
             verdict = self._orchestrator(result)
+            outside = self._needs_outside(result)
+            if outside is not None and verdict.decision == Decision.ALLOW:
+                return self._outside(verdict, result, outside)
             # The answer about `PATH=...` is not one about the code that runs after it.
             only_variables = all(is_assignment(p) and not p.flags for p in verdict.asked)
             if self.contained and verdict.decision != Decision.REFUSE and only_variables:
@@ -447,6 +460,32 @@ class Gate:
             # The code search tools take every path as relative to the workspace.
             return self._check_read(path if tool == "read_file" else path.lstrip("/"))
         return None
+
+    def _needs_outside(self, result: Classification) -> Part | None:
+        """A part that the sandbox of this session cannot serve: `ps` sees no other program."""
+        if not self.contained:
+            return None
+        found = [p for p in result.parts if p.key in self.unsandboxed]
+        if any(runs_code(p) for p in result.parts):
+            # What the line starts itself, `curl` can reach from inside.
+            found = [p for p in found if p.key != LOCAL_CURL]
+        return found[0] if found else None
+
+    def _outside(self, verdict: Verdict, result: Classification, part: Part) -> Verdict:
+        """Without a question only if the whole line is known to read, and what it reads can be
+        seen: a file behind a variable is one that only the sandbox keeps closed."""
+        plain = result.effect == Effect.READ and not result.flags
+        if plain and not re.search(r"[$`]|[<>]\(", result.command):
+            return replace(verdict, outside=True)
+        reason = f"`{_shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"
+        return replace(
+            verdict,
+            decision=Decision.ASK,
+            part=part,
+            reason=reason,
+            asked=(part,),
+            outside=True,
+        )
 
     def _contain(
         self, verdict: Verdict, result: Classification, requested: frozenset[str]

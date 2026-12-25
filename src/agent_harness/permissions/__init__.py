@@ -2,6 +2,7 @@
 
 from agent_harness.permissions.access import CREDENTIALS, NETWORK, OUTSIDE, AccessRules
 from agent_harness.permissions.classifier import (
+    LOCAL_CURL,
     PROTECTED,
     SECRET,
     Classification,
@@ -43,6 +44,7 @@ __all__ = [
     "FILE_WRITE_TOOLS",
     "HEADLESS",
     "INTERACTIVE",
+    "LOCAL_CURL",
     "NETWORK",
     "NO_CREDENTIALS",
     "OUTSIDE",

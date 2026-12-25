@@ -66,6 +66,10 @@ Commands get the `PATH` that your login shell sets up in the project's directory
 terminal has there, whichever version manager selects it. The shell is asked once, when the session starts. Setting
 `PATH` to directories that it already contains needs no approval.
 
+Looking at this machine is a read: `lsof`, `ps` without the environment of the programs, and `curl` that gets something from
+`localhost`. Where the sandbox cannot serve them (`ps` on macOS, all three on Linux) a line that only reads runs outside it,
+and any other line with them is asked for.
+
 In the sandbox on macOS the services of the system are closed as well: the keychain, the clipboard, preferences.
 
 The tables are `src/agent_harness/permissions/commands.yaml` and `policy.yaml`. Your own

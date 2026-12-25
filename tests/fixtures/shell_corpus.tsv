@@ -229,7 +229,8 @@ destructive	sudo	sudo -s
 #
 # --- unknown
 unknown	not in the tables	pkill -f "next dev"
-unknown	not in the tables	curl -s http://localhost:3999/api/health
+read	curl localhost	curl -s http://localhost:3999/api/health
+read	lsof	lsof -nP -iTCP:3000 -sTCP:LISTEN
 unknown	inline code	python -c 'print(1)'
 unknown	inline code	node -e "console.log(1)"
 unknown	inline code	uv run python -c 'print(1)'

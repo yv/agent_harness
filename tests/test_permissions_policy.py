@@ -535,3 +535,37 @@ def test_only_the_command_that_needs_the_network_asks_for_it():
     gate = default_policy().orchestrator_gate("accept_edits", "/ws", contained=True)
     verdict = gate.check("export PATH=/x:$PATH; npm install 2>&1 | tail -25")
     assert verdict.access_keys == ("npm install",) and "tail" not in verdict.request_text()
+
+
+@pytest.mark.parametrize(
+    ("command", "decision", "outside"),
+    [
+        ("ps -ef | grep node | head", "allow", True),
+        ("ps -ef; cat $f", "ask", True),
+        ("ps -ef; npm test", "ask", True),
+        ("ps -ef; foo", "ask", False),
+        ("curl -s http://localhost:3000/", "allow", True),
+        # The server that the line starts is in the sandbox with it.
+        ("(npm run dev &) ; sleep 5; curl -s http://localhost:3000/", "allow", False),
+        ("git status", "allow", False),
+    ],
+)
+def test_reads_that_the_sandbox_cannot_serve(command, decision, outside):
+    options = {"contained": True, "trial": True}
+    keys = ("ps", "curl localhost")
+    policy = default_policy()
+    gate = policy.orchestrator_gate("accept_edits", "/ws", unsandboxed=keys, **options)
+    verdict = gate.check(command)
+    assert (verdict.decision, verdict.outside) == (decision, outside)
+    assert not verdict.trial
+    if verdict.outside:
+        assert verdict.keys == ()
+    # Where the sandbox can serve them, they stay inside.
+    gate = policy.orchestrator_gate("accept_edits", "/ws", **options)
+    assert not gate.check(command).outside
+
+
+def test_curl_to_this_machine_is_not_the_network():
+    gate = default_policy().orchestrator_gate("auto", "/ws", contained=True)
+    assert gate.check("curl -s http://localhost:3000/").decision == "allow"
+    assert gate.check("curl -s https://example.com/").decision == "ask"

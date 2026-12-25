@@ -22,6 +22,7 @@ from agent_harness.permissions import (
     CREDENTIALS,
     EXECUTE,
     FILE_WRITE_TOOLS,
+    LOCAL_CURL,
     NETWORK,
     OUTSIDE,
     Decision,
@@ -207,7 +208,8 @@ class PermissionMiddleware(AgentMiddleware):
             )
         plain_read = result.effect == Effect.READ and not result.flags
         return ShellAccess(
-            outside=self.asked and not plain_read,
+            outside=self.asked and (verdict.outside or not plain_read),
+            localhost=self.asked and any(p.key == LOCAL_CURL for p in result.parts),
             # The whole line is known, and none of it shows the values.
             readable=frozenset(result.masked) if plain_read else frozenset(),
         )
