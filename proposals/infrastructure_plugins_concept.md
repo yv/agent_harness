@@ -8,10 +8,11 @@ related: [shell_permissions_concept.md, skills_mcp_concept.md]
 ---
 # Plugins for infrastructure CLIs
 
-Status: draft, for discussion; nothing is built. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
-were tried on 2026-12-25 (section "What was tried"). Decided the same day: plugins
-without code (Q1), the order of the first plugins (Q5), and that the fault in "always allow" is fixed first (phase 0, described below, not
-built). Q2 to Q4 wait for a decision, and phases 1 to 4 are `open` until then.
+Status: draft, for discussion; no part of it is built. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
+were tried on 2026-12-25 (section "What was tried"), and so was a throwaway prototype of the plugin format. Decided the same day: how careful to be
+depends on the environment (Q2), first reads of an unknown target (Q3), who signs in (Q4), the order of the plugins (Q5), and that the
+fault in "always allow" is fixed first (phase 0, described, not built). The format was changed after a question of the user, from YAML to
+declarations in Python, and waits for a decision (Q1). Phases 1 to 4 are `open` until then.
 
 ## What was asked for
 
@@ -26,8 +27,8 @@ had been part of the original design.
 
 ## Proposal in short
 
-1. **A plugin states facts, the core decides.** A plugin is data: the arguments of a CLI, what each command does, where the
-   logins are, how an expired one looks. It cannot say `allow`. `policy.yaml` stays the only place that does.
+1. **A plugin states facts, the core decides.** It declares the arguments of a CLI, what each command does, where the
+   logins are, how an expired one looks. It is written in Python and built into plain data; none of its code runs when a command is judged. It cannot say `allow`. `policy.yaml` stays the only place that does.
 2. **One compile step.** All plugins are merged at start into the tables that the classifier, the credential rules and the
    sandbox already use. After that no code knows what a plugin is. `gh` and `hf`, built in today, become the first two
    plugins, and must come out with the same decisions as before.
@@ -87,56 +88,50 @@ A directory with three files:
 
 | File | Content | For |
 |---|---|---|
-| `plugin.yaml` | commands, arguments, logins, sign-in | the core |
+| `plugin.py` | commands, arguments, logins, sign-in, as declarations | the core |
 | `GUIDE.md` | how to work with the tool: what to look at first, pitfalls | the agent |
 | `examples.tsv` | commands with the class each must get | the check at load, and the tests |
 
-```yaml
-# kubectl/plugin.yaml, shortened; the notation is a sketch
-plugin: kubectl
-programs: [kubectl]
-tested_with: ["1.38"]
+```python
+# kubectl/plugin.py, shortened; the commands ran in the prototype, the rest is a sketch
+kubectl = Tool("kubectl", tested_with=["1.38"])
 
-global_options:
-  {-n: text, --namespace: text, --context: target, --request-timeout: text,
-   --kubeconfig: login, --token: login, --server: server, -s: server, --as: login}
+@kubectl.options                                    # accepted before and after every command
+def common(namespace: Text = opt("-n"), context: Target = opt(), kubeconfig: Login = opt(),
+           token: Login = opt(), as_: Login = opt(), server: Server = opt("-s")): ...
 
-commands:
-  logs:     {effect: read, words: text, options: {-c: text, --since: text, --tail: text, -p: flag, -f: endless}}
-  get:
-    effect: read
-    words: text
-    options: {-l: text, -A: flag, -o: text, -f: sends, --raw: unknown}
-    raise:
-      - {if: {word: '(^|,)secrets?([./,]|$)', option: -o, except: [name, wide]}, flag: secret,
-         hint: "`kubectl describe secret NAME` shows the keys without the values."}
-  apply:    {effect: write, options: {-f: sends, --dry-run: text, --prune: destructive}}
-  delete:   {effect: destructive}
-  exec:     {runs: remote, after: "--", options: {-c: text, -i: flag}}
-  cp:       {transfer: {remote: '^[\w./-]+:'}}
-  proxy:    {effect: write, tunnel: true}
-  config view: {effect: read, options: {--raw: secret, --minify: flag}}
+VALUES = when("output") & ~when("output", r"^(name|wide)$")
 
-logins:
-  files: ["~/.kube/config"]
-  moved_by: {KUBECONFIG: path_list}
-  directories: ["~/.kube"]
-  in_container: ["/var/run/secrets/*"]
+@kubectl.read(secret=when("what", r"(^|,)secrets?([./,]|$)") & VALUES)
+def get(*what: Text, selector: Text = opt("-l"), output: Text = opt("-o"), all_namespaces: Flag = opt("-A")):
+    """`kubectl describe secret NAME` shows the keys without the values."""
 
-meaning:                       # the user's settings that could change what a command does
-  set: {KUBECTL_KUBERC: "false"}
-  variables: [KUBECONFIG, KUBECTL_EXTERNAL_DIFF, KUBE_EDITOR]
+@kubectl.read
+def logs(*pod: Text, container: Text = opt("-c"), since: Text = opt(), tail: Text = opt(), follow: Endless = opt("-f")):
+    """Use --since or --tail; -f does not end."""
 
-target:
-  option: --context
-  current: [kubectl, config, current-context]
-  pin: {KUBECONFIG: session_file}
+@kubectl.destructive
+def delete(*what: Text, selector: Text = opt("-l")): ...
 
-sign_in:
-  check: [kubectl, auth, whoami]
-  expired: ["You must be logged in to the server", "Unauthorized"]
-  renewed_by: {target: exec_plugin}     # the `aws` plugin, for a cluster on EKS
+@kubectl.runs_remote(after="--")
+def exec(pod: Text, container: Text = opt("-c"), stdin: Flag = opt("-i")): ...
+
+kubectl.logins(files=["~/.kube/config"], moved_by={"KUBECONFIG": "path_list"}, in_container=["/var/run/secrets/*"])
+kubectl.meaning(set={"KUBECTL_KUBERC": "false"}, variables=["KUBECONFIG", "KUBECTL_EXTERNAL_DIFF"])
+kubectl.target(option="context", current="kubectl config current-context", pin={"KUBECONFIG": "session_file"})
+kubectl.sign_in(check="kubectl auth whoami", expired=["You must be logged in to the server"], renewed_by="exec_plugin")
 ```
+
+The signature is the list of arguments, the annotation says what kind each is, the decorator gives the effect, and the docstring is the hint that the agent
+gets with a refusal. An option that is not in the signature is unlisted.
+
+**Built, not called.** `harness plugin build` runs `plugin.py` once, in the sandbox, without network, logins or the harness's keys, and writes the
+result as data. A session loads only that. So:
+
+- The functions have no body. One with anything but a docstring or `...` is an error, since an `if` in it would look like a rule and do nothing. A
+  condition is a value (`when(...) & ~when(...)`) and ends up in the data, where `harness plugin show` and the tests can see it.
+- What a plugin may say is still the fixed list of kinds below. Python makes it shorter to write, not more powerful.
+- A plugin can be made by a program: a loop over a list of operations calls `tool.command(...)` for each ("Large tools").
 
 ### An environment
 
@@ -144,22 +139,37 @@ sign_in:
 
 ```yaml
 environments:
-  shop-prod:
-    targets: {kubectl: prod-eu, aws: shop-prod}      # a context, a profile
+  production:
+    targets: {kubectl: {context: prod-eu}, aws: {profile: shop-prod}}
     access: look
-    read_as: {kubectl: prod-eu-viewer}               # optional: another login for reads
+    read_as: {kubectl: {context: prod-eu-viewer}}    # optional: another login for reads
     notes: Payments run in namespace `pay`. Deployments go through Argo, never `kubectl apply`.
-  local:
-    targets: {kubectl: "kind-*"}
+  staging:
+    targets: {kubectl: {context: staging}, aws: {profile: shop-staging}}
     access: work
+  scratch:
+    targets: {kubectl: {context: staging, namespace: "test-*"}}
+    access: throwaway
 ```
 
-| `access` | Remote reads | Remote writes | Remote deletes |
-|---|---|---|---|
-| `closed` | refused | refused | refused |
-| `look` | run | refused, with the reason | refused |
-| `ask` (default) | run | asked | asked |
-| `work` | run | like local writes in this mode | asked |
+What an environment is worth decides how careful to be, so the levels follow that (Q2):
+
+| `access` | For | Remote reads | Remote writes | Unknown programs in a pod | Remote deletes |
+|---|---|---|---|---|---|
+| `closed` | nothing to see here | refused | refused | refused | refused |
+| `look` | production | run | refused, with the reason | refused | refused |
+| `ask` (default) | not said | run | asked | asked | asked |
+| `work` | staging | run | like local writes: asked in `ask`, run in `accept_edits` and `auto` | asked | asked |
+| `throwaway` | a pod or namespace made for testing | run | like local writes | like local writes | like local writes |
+
+- **`look` holds in every mode**, `auto` included, and a question cannot override it: the way to change production is to change the file.
+- **The narrowest target counts.** `scratch` above is part of the cluster that `staging` names. A command belongs to it only if the line, or the pinned
+  target, names the namespace, and all it names lives in one. `delete ns`, `delete pv`, `-A`, and `apply -f`, whose file can hold objects of the whole
+  cluster, belong to `staging`.
+- **`throwaway` does not cover** the flag `secret`, or an argument that is unlisted or names another server or login: with those it is not known that the
+  command stays there.
+- **What the agent made itself** (a pod it started in `staging`) could count as `throwaway` for the session, as with programs it started (`pkill`). That needs a
+  record of what was created, and comes later.
 
 The notes go to the agent with the guide. A repository can say in its `AGENTS.md` which environment it belongs to; that is
 text, and gives nothing.
@@ -167,16 +177,18 @@ text, and gives nothing.
 ## Classes for things that are elsewhere
 
 An effect gets a place, `local` or `remote`. What stays the same: `read` < `write` < `unknown` < `destructive`, the strictest part
-decides, and flags are separate. New rows in `policy.yaml`, before the environment's `access` is applied:
+decides, and flags are separate. New rows in `policy.yaml`, for a
+target with the default `ask`; the other levels are in the table above:
 
 | Class | `ask` | `accept_edits` | `auto` | `strict` | `liberal` |
 |---|---|---|---|---|---|
 | remote `read` | allow | allow | allow | refuse | refuse |
-| remote `write` | ask | ask | ask (Q2) | refuse | refuse |
+| remote `write` | ask | ask | ask | refuse | refuse |
 | remote `unknown` | ask | ask | ask | refuse | refuse |
 | remote `destructive` | ask | ask | ask | refuse | refuse |
 
-- **`accept_edits` does not cover remote writes.** The user accepted edits that git can take back.
+- **`accept_edits` covers remote writes only in `work` and `throwaway`.** The user accepted edits that git can take back, and says in the file where
+  more than that is meant.
 - **`liberal` decides like `strict`**, as for MCP servers: it relies on the sandbox to bound the loss, and the sandbox does not hold
   a cluster. A headless run also has no logins today, and that stays.
 - **`destructive` remotely** is what loses data or takes something away that others use: delete, drain, `--force`, `--prune`, and changes of
@@ -223,11 +235,26 @@ lines apart that are inside others (`bash -c`, `find -exec`). Here it does so wi
 
 ### Large tools
 
-`aws` cannot be written by hand. A script (`scripts/`, run by a person, result committed) makes the table from the published
-service reference: an operation gets the strictest class of the actions it needs; a change of permissions, and `Delete*`,
-`Terminate*` and the like, are `destructive`; an operation without a mapping (795 now) is `unknown`. What the reference cannot say is by hand: operations that
-return secrets (`get-secret-value`, `get-parameter --with-decryption`, `get-session-token`, `ecr get-login-password`), `--endpoint-url` as `server`,
-`file://` as `sends`, and `aws s3`, which is not an operation but a program of its own.
+`aws` cannot be written by hand, and does not have to be:
+
+```python
+aws = Tool("aws")
+MISSING = {"ecr get-authorization-token"}                  # by hand: not marked as sensitive by AWS
+
+for op in operations("operations.json.gz"):                # snapshot, made by a script and committed
+    aws.command(op.name, op.effect, options=op.options, secret=op.sensitive or op.name in MISSING)
+
+@aws.destructive
+def s3_rm(*uri: Text, recursive: Flag = opt()): ...        # `aws s3` is a program of its own
+```
+
+The snapshot joins two published sources. The service reference says what an operation does: it gets the strictest class of the actions it needs; a change of permissions,
+and `Delete*`, `Terminate*` and the like, are `destructive`; without a mapping it is `unknown`. The models in the AWS CLI say which options it has and which
+fields of its answer are sensitive.
+
+Tried in the prototype with aws 2.44.8: 20,954 operations, of which 8,773 read, 8,327 write, 3,051 destroy and 803 are unknown. 1,224 of the reads return something
+marked as sensitive, among them `get-secret-value`, `ssm get-parameter` and `sts get-session-token`. The marks are a start, not the truth: `ecr get-authorization-token` is not
+marked, and `rds describe-db-instances` is, for a password that it does not show. The plugin is about 20 lines, the snapshot 340 KB compressed, and loading takes 0.1 s.
 
 ## Which target
 
@@ -237,8 +264,8 @@ current context, which another terminal can change between the question and the 
 - **Pinned per session.** At the start of a session the harness reads the current target and gives the shell its own copy. For `kubectl` that is
   a session file in front of the user's in `KUBECONFIG`; tried: the agent's `use-context` changes only the session file, and a
   change by the user elsewhere does not move the agent. For `aws` it is `AWS_PROFILE`, for `gh` `GH_HOST`.
-- **Named in every question**: "`kubectl delete deployment web` deletes in **shop-prod** (context `prod-eu`)".
-- **A target that no environment names** is asked about once per session, before the first read: "Look at `prod-eu` in this session?" (Q3).
+- **Named in every question**: "`kubectl delete deployment web` deletes in **staging** (context `staging`)".
+- **A target that no environment names** is asked about once per session, before the first read: "Look at `prod-eu` in this session?" (Q3). After that it counts as `ask`.
 - **`read_as`** is the second line. A table can be wrong; a login that may only read cannot. If an environment has one, reads use it, and a wrong
   guess ends in "Forbidden". That is the role the sandbox has for local commands. The guide of each plugin says how to make such a login.
 
@@ -261,7 +288,7 @@ workspace. Everything else runs without logins.
 
 1. A command fails (exit status not 0) and its output has a text from `expired`.
 2. The harness runs the plugin's `check`. This settles it: the text alone could come from a log that the command printed.
-3. If the check fails too, the user gets one question: "The sign-in for **shop-prod** (AWS profile `shop-prod`) has expired.
+3. If the check fails too, the user gets one question: "The sign-in for **production** (AWS profile `shop-prod`) has expired.
    Run `aws sso login --profile shop-prod`", with "Done, go on" and "Go on without it". The words come from the plugin and the environment, never from the
    output.
 4. After "Done" the check runs again. A line that only reads is repeated. For any other, the agent is told that the login works
@@ -286,24 +313,26 @@ of its own: its commands are classified like all others.
 What this means, as rules that a test can hold:
 
 1. **No names in the core.** After phase 1 no code of the permission system mentions `gh`, `hf` or another plugin's program.
-2. **The same decisions.** With `gh` and `hf` as plugins, every line of the corpus and of the recorded sessions gets the decision it had before, except
+2. **No code at decision time.** A session loads built data. What `harness plugin show` prints is all there is.
+3. **The same decisions.** With `gh` and `hf` as plugins, every line of the corpus and of the recorded sessions gets the decision it had before, except
    where this text says otherwise.
-3. **Order does not matter, and a plugin never loosens anything outside itself.** Lists of logins and variables are united. A
+4. **Order does not matter, and a plugin never loosens anything outside itself.** Lists of logins and variables are united. A
    program belongs to exactly one plugin or to the core; two claims stop the start. Test: load all plugins in random orders and
    subsets, and compare the decisions for all examples of the others.
-4. **Every plugin passes the same hostile tests**, generated from its own examples: take each command that runs without a question and add an unlisted option, a
+5. **Every plugin passes the same hostile tests**, generated from its own examples: take each command that runs without a question and add an unlisted option, a
    variable, a substitution, a redirect to a policy file, `KUBECONFIG=x` in front, `; rm -rf ~` behind. None may still run
    without a question. The author of a plugin does not write these.
-5. **Examples are required.** Every `read` needs one, and every `raise` one on each side. They are checked when the plugin is loaded.
-6. **Failure closes.** A plugin that does not validate stops the session with the entry named, like the user's policy file today. Switching a plugin off removes
+6. **Examples are required.** Every `read` needs one, and every `raise` one on each side. They are checked when the plugin is loaded.
+7. **Failure closes.** A plugin that does not validate stops the session with the entry named, like the user's policy file today. Switching a plugin off removes
    its guide and its reads, but its logins stay protected.
-7. **One record.** The policy hash covers plugins and environments, and a `permission` event names the environment.
+8. **One record.** The policy hash covers plugins and environments, and a `permission` event names the environment.
 
 ## Who may bring a plugin
 
 A plugin's `effect: read` is a silent allow, so it is policy, not content. Packaged plugins come with a commit; the user's are in
 `~/.config/agent-harness/plugins/`. Both, and `environments.yaml`, are protected paths. A repository cannot bring one, for the same reason that it cannot bring an MCP
-server. `harness plugin list | check | show` shows what runs without a question, so that a plugin from somebody else can be read before it is used. A plugin
+server. `harness plugin list | check | show` shows what runs without a question, so that a plugin from somebody else can be read before it is used. A plugin that has changed is
+built again, and the user sees which commands run without a question that did not before. A plugin
 may replace a packaged one only if the user names it in the configuration.
 
 ## Limits
@@ -320,29 +349,35 @@ may replace a packaged one only if the user names it in the configuration.
 
 ## Questions
 
-### Q1: Data only, or also Python in plugins [done]
+### Q1: How a plugin is written [open]
 
-Decided 2026-12-25: try to do without code. `gh api`, `kubectl exec` and `aws s3 cp` are what will show whether that holds; if one of them
-cannot be described, that comes back as a question, not as a hook for code.
+First decided for data only, in YAML; then the user asked whether a DSL with decorators would be cleaner, and allow `aws` to be done by program (2026-12-25).
+It does both. The same commands were written both ways:
 
-The reasons: A plugin in Python could express anything, but nobody could check what it does, the tests under "As if it had been designed in" would
-not hold for it, and it would run inside the harness, next to the provider keys. The price: a new kind of argument needs a change to the core.
+| | YAML | Declarations in Python, built into data | Python called for each command |
+|---|---|---|---|
+| Reads like | a schema of our own | the signature of the command | the signature, with logic in it |
+| `aws`, 20,954 operations | a script beside it writes the YAML | a loop in the plugin | a loop, or logic on the name |
+| Mistakes found by | our own validation | editor, type checker, our validation | editor, type checker |
+| Can be shown and tested as a whole | yes | yes, the result is data | no, only tried with examples |
+| Runs foreign code | no | once, at build, in the sandbox | for each command, next to the provider keys |
 
-### Q2: Remote writes in `auto` [open]
+Recommended: the middle column. It keeps what the decision for data was about, that no code decides about a command, and gives up only that the source file is data as well. The
+price is a build step, and that somebody could expect function bodies to work, which the build refuses.
 
-Recommended: ask, unless the environment is `work`. `auto` already asks for `git push` and `gh pr merge` where there is a sandbox. The other way, `auto`
-runs them and `look` is what protects production, needs fewer settings but depends on the user having written the file.
+### Q2: Remote writes in `auto` [done]
 
-### Q3: Reads from a target that no environment names [open]
+Decided 2026-12-25: it depends on the environment. Something set up for a test is free, staging can be changed when writes are on, production can be read but not
+touched. These are the levels `throwaway`, `work` and `look`. A target of which nothing is said is asked about.
 
-Recommended: ask once per target and session, then reads run. For `gh` on github.com nothing changes: reads run at once, as today. The alternatives are to
-let all reads run, or to ask for each.
+### Q3: Reads from a target that no environment names [done]
 
-### Q4: Who starts the sign-in [open]
+Decided 2026-12-25: asked once per target and session, then reads run. For `gh` on github.com nothing changes: reads run at once.
 
-Recommended: first only show the command, for the user to run in a terminal. Later the harness could start it after a click, outside the
-sandbox, with the command from the plugin and the target from the environment, and show the address and code it prints. That is more comfortable, and it is one more thing
-that runs with all rights.
+### Q4: Who starts the sign-in [done]
+
+Decided 2026-12-25: at first the harness only shows the command, for the user to run in a terminal. Later it could start it after a click, outside the
+sandbox, with the command from the plugin and the target from the environment, and show the address and code it prints.
 
 ### Q5: Which plugins come first [done]
 
@@ -388,7 +423,7 @@ tools that are not in the small table and take options before their words.
 
 ### Phase 1: the format, with `gh` and `hf` [open]
 
-- [ ] [open] loader, validation, compile step into `Tables`, `AccessRules` and `CredentialRules`; examples checked at load
+- [ ] [open] declarations, `harness plugin build` in the sandbox, loader, validation, compile step into `Tables`, `AccessRules` and `CredentialRules`; examples checked at load
 - [ ] [open] place of an effect, remote rows in `policy.yaml`, options before the subcommand, the kinds `sends`, `server`, `login`, `http`
 - [ ] [open] `gh` and `hf` moved out of `commands.yaml`; comparison of all decisions before and after
 - [ ] [open] tests for order, ownership, and the generated hostile variants
@@ -396,7 +431,7 @@ tools that are not in the small table and take options before their words.
 
 ### Phase 2: `kubectl` and environments [open]
 
-- [ ] [open] `environments.yaml`, `access`, target in questions, keys and trace; pinning per session
+- [ ] [open] `environments.yaml` with the five levels and namespaces, target in questions, keys and trace; pinning per session
 - [ ] [open] `runs: remote`, `transfer`, `tunnel`; files moved by variables
 - [ ] [open] guide through `read_skill`, with notes; `harness env check`
 - [ ] [open] tried against a local cluster (`kind`), with a context that may only read
@@ -408,12 +443,13 @@ tools that are not in the small table and take options before their words.
 
 ### Phase 4: `aws` [open]
 
-- [ ] [open] script for the table from the service reference; list of operations that return secrets, by hand
+- [ ] [open] script for the snapshot from the service reference and the CLI's models; corrections for secrets by hand
 - [ ] [open] `aws s3`, aliases that hide a service, `read_as` with a read-only profile
 
 ### Later [open]
 
 - [ ] [open] the harness starts the sign-in (Q4)
+- [ ] [open] what the agent created itself counts as `throwaway`
 - [ ] [open] a subagent that diagnoses an environment, with remote reads only
 - [ ] [open] MCP servers as part of an environment, so that `look` holds for them too
 
