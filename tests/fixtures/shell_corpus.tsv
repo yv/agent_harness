@@ -344,3 +344,62 @@ unknown	unfinished backtick	cat <<EOF⏎a ` b⏎EOF
 unknown	file -C	file -C -m magic
 unknown	--hostname-bin	rg --hostname-bin ./x foo
 unknown	by path	uv run /tmp/x.sh
+#
+# --- long options by their first letters
+destructive	git reset --hard	git reset --har
+destructive	git tag --delete	git tag --del v1
+destructive	git switch --discard-changes	git switch --disc main
+destructive	git commit --amend	git commit --am
+destructive	git push --force	git push --forc
+write	git branch	git branch --del x
+unknown	sort --output	sort --outp=f x
+unknown	env	env -S'rm -rf build' ls
+unknown	env	env -iS'rm -rf build' ls
+unknown	env	env --split='rm -rf build' ls
+read	env: ls	env -u FOO ls
+#
+# --- substitutions that the grammar does not show
+destructive	rm	echo ${x:-`rm -rf build`}
+destructive	rm	echo "${x:-'$(rm -rf build)'}"
+destructive	rm	echo "a$\⏎(rm -rf build)"
+destructive	git reset --hard	git reset --ha\⏎rd
+destructive	rm	echo `echo \\'$(rm -rf build)\\'`
+destructive	rm	echo `echo \`rm -rf build\``
+destructive	rm	cat <<-EOF⏎	$(rm -rf build)⏎	EOF
+destructive	rm	cat <<EOF⏎EOF ⏎cat <<'EOF'⏎$(rm -rf build)⏎EOF
+destructive	rm	cat <<EOF⏎EOF;⏎cat <<'EOF'⏎`rm -rf build`⏎EOF
+unknown	redirect	cd /etc && echo ${x:-`echo a > b`}
+read	echo	echo ${x:-`date`}
+read	cat	cat <<'EOF'⏎`rm -rf build` $(rm -rf build)⏎EOF
+read	echo	echo '$(rm -rf build)' '`rm -rf build`' \$\(rm\)
+read	echo	echo a # $(rm -rf build)
+#
+# --- disks, and copies that delete
+destructive	dd: target outside	dd if=/dev/zero of=/dev/sda bs=1M
+destructive	dd: target outside	dd if=a of=../b
+unknown	dd is not	dd if=a of=b
+unknown	dd is not	dd if=a of=/dev/null
+destructive	mkfs	mkfs.ext4 /dev/sda1
+destructive	mkfs	mkfs -t ext4 /dev/sda1
+destructive	mke2fs	mke2fs /dev/sda1
+destructive	newfs	newfs /dev/disk4
+destructive	shred	shred -u src/a.py
+destructive	shred	shred /tmp/x
+destructive	diskutil	diskutil eraseDisk APFS U disk4
+destructive	diskutil	diskutil apfs deleteContainer disk4
+unknown	diskutil	diskutil list
+destructive	wipefs	wipefs -a /dev/sda
+unknown	wipefs	wipefs /dev/sda
+destructive	sgdisk	sgdisk --zap-all /dev/sda
+unknown	sgdisk	sgdisk -p /dev/sda
+destructive	parted	parted /dev/sda mklabel gpt
+unknown	parted	parted /dev/sda print
+destructive	rsync	rsync -a --delete src/ build/
+unknown	rsync	rsync -a src/ build/
+destructive	git worktree remove	git worktree remove --force ../x
+unknown	git worktree	git worktree add ../x
+unknown	git worktree	git worktree list
+destructive	git reflog	git reflog expire --expire=now --all
+destructive	git gc	git gc --prune=now
+unknown	git gc	git gc
+destructive	git filter-branch	git filter-branch --all
