@@ -1,6 +1,8 @@
 """The permission policy: decisions per mode, subagent profiles, the user's file."""
 
 import dataclasses
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +10,7 @@ from agent_harness.headless import headless_permissions
 from agent_harness.permissions import (
     CredentialSources,
     Decision,
+    Effect,
     PolicyError,
     Targets,
     default_policy,
@@ -291,6 +294,9 @@ def test_credentials_by_mode():
         assert gate.check("cat .env").decision == decision
         assert gate.check("cut -d= -f1 .env").decision == "allow"
         assert gate.check_call("read_file", {"file_path": "/ws/.env"}).decision == decision
+        for login in ("/home/u/.config/gh/hosts.yml", "/home/u/.kube/config"):
+            assert gate.check(f"cat {login}").decision == decision
+            assert gate.check_call("read_file", {"file_path": login}).decision == decision
         assert gate.check_call("read_file", {"file_path": "/ws/.env.example"}) is None
     helper = dataclasses.replace(policy, subagents={"helper": "scratch"})
     gate = helper.subagent_gate("helper", "/ws", scratch_workspace=True, liberal=True)
@@ -626,3 +632,127 @@ def test_a_question_about_the_line_covers_the_pkill():
     # Approved, the line runs outside the sandbox, where nothing holds the `pkill`.
     verdict = _stopping().check("(npm run dev &) ; pkill -f mixed; rm -rf /etc")
     assert "pkill -f mixed" in [p.text for p in verdict.asked]
+
+
+# --- commands that may use the login of their tool ------------------------------------------
+
+
+@pytest.fixture
+def tools():
+    """A directory outside the workspace and /tmp, with programs that do nothing."""
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
+        for name in ("hf", "gh"):
+            program = Path(directory).resolve() / name
+            program.write_text("#!/bin/sh\n")
+            program.chmod(0o755)
+        yield str(Path(directory).resolve())
+
+
+def _with_tools(tools, mode="accept_edits", workspace="/ws", **options):
+    options = {"contained": True, "trial": True, "path": tools, **options}
+    return default_policy().orchestrator_gate(mode, workspace, **options)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr view 12 --comments",
+        "gh pr view feature/x --json title,body --jq '.title'",
+        "gh pr list -R yv/agent_harness --state=open | head -5",
+        "gh run view 123 --log-failed 2>&1 | tail -50",
+        "cd sub && gh pr diff 12 --name-only",
+        "hf models info org/model",
+        "hf auth whoami",
+    ],
+)
+def test_reads_with_the_tools_own_login(tools, command):
+    for mode in ("ask", "accept_edits", "auto"):
+        verdict = _with_tools(tools, mode).check(command)
+        assert (verdict.decision, verdict.outside) == ("allow", True), mode
+        assert not verdict.code and not verdict.trial
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "hf download org/model",
+        "hf download org/model config.json data/a.json --quiet",
+        "hf download org/data --repo-type dataset --include '*.json' 2>&1 | tail -3",
+        "mkdir -p models && hf download org/model --local-dir models/x",
+        "hf download org/model --local-dir=/tmp/x",
+    ],
+)
+def test_downloads_with_the_tools_own_login_are_writes(tools, command):
+    for mode in ("accept_edits", "auto"):
+        verdict = _with_tools(tools, mode).check(command)
+        assert (verdict.decision, verdict.outside) == ("allow", True), mode
+    verdict = _with_tools(tools, "ask").check(command)
+    assert verdict.decision == "ask" and not verdict.trial
+    assert ("hf download", Effect.WRITE) in verdict.keys
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "hf auth token",
+        "hf upload org/model .",
+        "hf download org/model --token abc",
+        "hf download org/model --local-dir /etc/x",
+        "hf download org/model --local-dir ../x",
+        "hf download org/model --local-dir .git/hooks",
+        "cd /etc && hf download org/model --local-dir x",
+        "hf download ../../x",
+        "hf download org/model --include *.json",
+        "hf download $MODEL",
+        "HF_ENDPOINT=https://x.y hf download org/model",
+        "export HF_ENDPOINT=https://x.y; hf download org/model",
+        "hf download org/model &",
+        "hf download org/model && python run.py",
+        "hf download org/model && git push",
+        "gh auth token",
+        "gh api repos/a/b",
+        "gh pr merge 12",
+        "gh pr view https://x.y/a/b/pull/1",
+        "gh pr view 12 --web",
+        "gh pr view 12 -R x.y/a/b",
+        "gh repo view x.y/a/b",
+        "gh pr list --json title --jq env.GH_TOKEN",
+        "gh pr list --json title --jq '$ENV.GH_TOKEN'",
+        "gh pr view $(cat x)",
+        "./gh pr view 12",
+        "/ws/bin/gh pr view 12",
+    ],
+)
+def test_other_commands_do_not_get_the_login(tools, command):
+    for mode in ("ask", "accept_edits", "auto"):
+        verdict = _with_tools(tools, mode).check(command)
+        # In `auto`, code may run, but in the sandbox.
+        assert verdict.decision == "ask" or (verdict.code and not verdict.outside), mode
+
+
+def test_a_tool_from_the_workspace_does_not_run_outside(tools, tmp_path):
+    command = "gh pr view 12"
+    assert _with_tools(tools).check(command).outside
+    assert _with_tools(tools, workspace=tools).check(command).decision == "ask"
+    assert _with_tools(str(tmp_path / "none")).check(command).decision == "ask"
+    # A link in the workspace to a program elsewhere can be changed by the agent.
+    links = Path(tools) / "ws" / "bin"
+    links.mkdir(parents=True)
+    (links / "gh").symlink_to(Path(tools) / "gh")
+    gate = _with_tools(f"{links}:{tools}", workspace=str(links.parent))
+    assert gate.check(command).decision == "ask"
+
+
+def test_downloads_do_not_overwrite_the_policy(tools):
+    package = POLICY_PATH.parents[1]
+    gate = _with_tools(tools, workspace=str(package))
+    assert gate.check("hf download org/model --local-dir models").outside
+    for path in ("permissions", "."):
+        assert gate.check(f"hf download org/model --local-dir {path}").decision == "ask"
+
+
+def test_no_login_without_a_user_or_a_sandbox(tools):
+    for setting in ("strict", "liberal"):
+        gate = default_policy().orchestrator_gate(setting, "/ws", path=tools)
+        assert not gate.check("gh pr view 12").outside
+    assert not _with_tools(tools, contained=False).check("gh pr view 12").outside

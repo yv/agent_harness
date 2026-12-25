@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
+import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -474,6 +476,9 @@ class Gate:
                 if verdict is not None:
                     return verdict
                 stops = ()
+            login = self._own_login(result)
+            if login is not None:
+                return login
             verdict = self._orchestrator(result, held=stops)
             outside = self._needs_outside(result)
             if outside is not None and verdict.decision == Decision.ALLOW:
@@ -578,6 +583,88 @@ class Gate:
             classification=result,
             asked=stops if decision == Decision.ASK else (),
             outside=True,
+        )
+
+    def _own_login(self, result: Classification) -> Verdict | None:
+        """A line whose only commands beyond plain reads and writes are ones that may use the
+        login of their tool (`own_login` in `commands.yaml`). In the sandbox they would have
+        neither the login nor the network. None if the line is anything else."""
+        if (
+            not self.contained
+            or sets_variables(result)
+            or _BACKGROUND.search(result.command)
+            or re.search(r"[$`]|[<>]\(", result.command)
+        ):
+            return None
+        rules = self.policy.access
+        effects: dict[Part, Effect] = {}
+        found: Part | None = None
+        for part in result.parts:
+            if part.flags:
+                return None
+            use = None
+            # A user's table may call the command something worse, and then that holds.
+            if part.effect in (Effect.READ, Effect.UNKNOWN):
+                use = rules.login_use(part)
+            if use is not None:
+                effect, paths = use
+                if paths and any(p.rule == "cd" for p in result.parts):
+                    return None  # the paths are relative to a directory that is not followed here
+                program = shlex.split(part.text)[0]
+                if not self._is_installed(program) or not all(map(self._may_fill, paths)):
+                    return None
+                effects[part] = effect
+                found = found or part
+            elif part.effect not in (Effect.READ, Effect.WRITE) or (
+                runs_code(part) or rules.uses_network(part)
+            ):
+                return None
+            else:
+                effects[part] = part.effect
+        if found is None:
+            return None
+        row = self.policy.orchestrator[self.setting]
+        asked = tuple(
+            replace(p, effect=e) for p, e in effects.items() if row[e.value] != Decision.ALLOW
+        )
+        reason = f"`{_shorten(found.text)}` uses the login of `{found.text.split()[0]}`"
+        if not asked:
+            return Verdict(
+                Decision.ALLOW, part=found, reason=reason, classification=result, outside=True
+            )
+        if any(row[p.effect.value] == Decision.REFUSE for p in asked):
+            return None
+        # Approved, it runs outside like every command that the user approved.
+        if found.text in [p.text for p in asked]:
+            reason += " and writes files"
+            part = next(p for p in asked if p.text == found.text)
+        else:
+            part = asked[0]
+            reason = _describe(part)
+        return Verdict(Decision.ASK, part=part, reason=reason, classification=result, asked=asked)
+
+    def _is_installed(self, program: str) -> bool:
+        """Whether the shell finds the program where the agent does not write: one from the
+        workspace could be anything, and would run outside the sandbox."""
+        path = shutil.which(program, path=self.path)
+        if path is None:
+            return False
+        return not any(self._in_reach(p) for p in (os.path.abspath(path), os.path.realpath(path)))
+
+    def _in_reach(self, path: str) -> bool:
+        roots = (self.workspace, *self.policy.tables.temp_dirs)
+        roots = {r for root in roots for r in (os.path.normpath(root), os.path.realpath(root))}
+        return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
+
+    def _may_fill(self, path: str) -> bool:
+        """Whether a command may write files of any name below `path`."""
+        target = os.path.realpath(self._absolute(path))
+        holds_policy = any(p.startswith(target.rstrip("/") + "/") for p in self.policy.protected)
+        return (
+            self._in_reach(target)
+            and not holds_policy
+            and not self.protects(target)
+            and ".git" not in target.lower().split("/")
         )
 
     def _needs_outside(self, result: Classification) -> Part | None:

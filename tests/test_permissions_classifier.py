@@ -262,6 +262,15 @@ def test_find_credentials(tmp_path):
         home / ".ssh" / "id_ed25519",
         home / ".ssh" / "id_ed25519.pub",
         home / ".aws" / "credentials",
+        home / ".aws" / "sso" / "cache" / "a.json",
+        home / ".git-credentials",
+        home / ".kube" / "config",
+        home / ".kube" / "cache" / "x",
+        home / ".config" / "gh" / "hosts.yml",
+        home / ".config" / "gh" / "config.yml",
+        home / ".config" / "gcloud" / "legacy_credentials" / "me" / "adc.json",
+        home / ".ssh" / "id_ecdsa",
+        home / ".ssh" / "config",
         home / "other" / ".env",
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -276,8 +285,23 @@ def test_find_credentials(tmp_path):
         "home/.netrc",
         "home/.ssh/id_ed25519",
         "home/.aws/credentials",
+        "home/.aws/sso/cache/a.json",
+        "home/.git-credentials",
+        "home/.kube/config",
+        "home/.config/gh/hosts.yml",
+        "home/.config/gcloud/legacy_credentials/me/adc.json",
+        "home/.ssh/id_ecdsa",
     }
     assert found.ignored == {str(root / "ws/.env")}
+
+
+def test_every_login_has_files_that_are_asked_for():
+    """What the sandbox closes with the network on must not be readable without a question."""
+    rules = default_tables().credentials
+    keys = {"~/.ssh": "id_rsa"}
+    for login in rules.logins:
+        inside = [p for p in rules.files if p == login or p.startswith(login + "/")]
+        assert inside or rules.is_file(f"{login}/{keys.get(login, '')}".rstrip("/")), login
 
 
 @pytest.mark.parametrize(

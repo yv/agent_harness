@@ -24,7 +24,63 @@ OUTSIDE = "outside"
 ACCESS = (NETWORK, CREDENTIALS, OUTSIDE)
 
 _ASSIGNMENT = re.compile(r"(?:^|[\s;&|({\"'])[A-Za-z_]\w*\+?=")
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+# What the shell would still change in a word that is not quoted.
+_EXPANDS = re.compile(r"[*?\[{~\\]")
+_REPO = re.compile(r"[\w.-]+/[\w.-]+")
+_JQ_ENV = re.compile(r"\benv\b|\$ENV")
+_KINDS = ("flag", "text", "repo", "path", "jq")
 _NEW_FILE = re.compile(r"\d*&?>(?!>)")
+
+
+@dataclass(frozen=True)
+class OwnLogin:
+    """One entry of `own_login`: the arguments with which a command may use its login."""
+
+    effect: Effect
+    options: dict[str, str] = field(default_factory=dict)
+    words: str | None = None
+
+    @classmethod
+    def from_dict(cls, name: str, data: dict[str, Any]) -> OwnLogin:
+        extra = set(data) - {"effect", "options", "words"}
+        if extra:
+            raise ValueError(f"own_login: {name}: unknown keys {sorted(extra)}")
+        options = dict(data.get("options") or {})
+        wrong = sorted(o for o, kind in options.items() if kind not in _KINDS)
+        if wrong:
+            raise ValueError(f"own_login: {name}: options {wrong} are none of {_KINDS}")
+        effect = Effect(data.get("effect"))
+        if effect not in (Effect.READ, Effect.WRITE):
+            raise ValueError(f"own_login: {name}: effect must be read or write")
+        return cls(effect, options, data.get("words"))
+
+    def paths(self, words: list[str]) -> list[str] | None:
+        """What the command may write to, or None if an argument is not one of the listed."""
+        out = []
+        rest = iter(words)
+        for word in rest:
+            if not word.startswith("-"):
+                if not self.words or not re.fullmatch(self.words, word) or ".." in word.split("/"):
+                    return None
+                continue
+            name, joined, value = word.partition("=")
+            kind = self.options.get(name)
+            if kind is None or (kind == "flag" and joined):
+                return None
+            if kind == "flag":
+                continue
+            if not joined:
+                value = next(rest, "")
+            if not value or value.startswith("-"):
+                return None
+            if kind == "repo" and not _REPO.fullmatch(value):
+                return None
+            if kind == "jq" and _JQ_ENV.search(value):
+                return None
+            if kind == "path":
+                out.append(value)
+        return out
 
 
 @dataclass(frozen=True)
@@ -32,17 +88,37 @@ class AccessRules:
     network: tuple[str, ...] = ()
     installers: dict[str, frozenset[str]] = field(default_factory=dict)
     repeatable: tuple[str, ...] = ()
+    own_login: dict[str, OwnLogin] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AccessRules:
-        extra = set(data) - {"network", "installers", "repeatable"}
+        extra = set(data) - {"network", "installers", "repeatable", "own_login"}
         if extra:
             raise ValueError(f"access: unknown keys {sorted(extra)}")
         return cls(
             network=tuple(data.get("network") or ()),
             installers={k: frozenset(v or ()) for k, v in (data.get("installers") or {}).items()},
             repeatable=tuple(data.get("repeatable") or ()),
+            own_login={
+                k: OwnLogin.from_dict(k, v) for k, v in (data.get("own_login") or {}).items()
+            },
         )
+
+    def login_use(self, part: Part) -> tuple[Effect, list[str]] | None:
+        """The class of a command that may use its tool's login, and what it writes to; None for
+        any other command. Like for an installer, the text itself is compared."""
+        if _EXPANDS.search(_QUOTED.sub("", part.text)):
+            return None
+        try:
+            words = shlex.split(part.text)
+        except ValueError:
+            return None
+        for name, entry in self.own_login.items():
+            start = name.split()
+            if words[: len(start)] == start:
+                paths = entry.paths(words[len(start) :])
+                return None if paths is None else (entry.effect, paths)
+        return None
 
     def is_installer(self, part: Part) -> bool:
         """The text itself is compared, so an assignment or a wrapper in front, an argument

@@ -52,7 +52,13 @@ def session_sandbox(
     read either; an interactive session may show them, as `cat` on them is allowed there.
     """
     hidden = credentials.paths if interactive else (*credentials.paths, *policy.protected)
-    return make_sandbox(cwd, unreadable=hidden, read_only=policy.protected, network=network)
+    return make_sandbox(
+        cwd,
+        unreadable=hidden,
+        logins=policy.tables.credentials.logins,
+        read_only=policy.protected,
+        network=network,
+    )
 
 
 @dataclass

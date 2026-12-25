@@ -326,3 +326,30 @@ async def test_a_server_from_an_earlier_command_is_stopped_without_a_question(tm
     finally:
         theirs.kill()
         theirs.wait()
+
+
+async def test_a_download_uses_the_login_of_its_tool_and_nothing_else_does(tmp_path, monkeypatch):
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
+        home, tools = Path(directory).resolve() / "home", Path(directory).resolve() / "bin"
+        token = home / ".cache" / "huggingface" / "token"
+        token.parent.mkdir(parents=True)
+        token.write_text("hunter2")
+        tools.mkdir()
+        # Shows that it could read the login and write to its cache, not the login itself.
+        (tools / "hf").write_text(f"#!/bin/sh\nwc -c < {token}\ntouch {token.parent}/model\n")
+        (tools / "hf").chmod(0o755)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("SHELL", "")
+        monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+        (tmp_path / "ws").mkdir()
+        (tmp_path / "ws" / "GNUmakefile").write_text(f"test:\n\t@cat {token}\n")
+        client, results, _, _ = await session(
+            tmp_path,
+            "plain",
+            [run("hf download org/model"), run("make test", "c2")],
+            ["reject"],
+        )
+        download, other = results
+        assert download.text.split()[0] == "7" and (token.parent / "model").exists()
+        assert client.requests == []
+        assert "hunter2" not in other.text and "denied" in other.text.lower()
