@@ -81,6 +81,8 @@ NO_CREDENTIALS = CredentialSources()
 @dataclass(frozen=True)
 class CredentialRules:
     files: tuple[str, ...] = ()
+    # Files and directories in the home directory (`~/...`) that hold logins of other tools.
+    logins: tuple[str, ...] = ()
     not_files: tuple[str, ...] = ()
     keyed: tuple[str, ...] = ()
     variables: tuple[str, ...] = ()
@@ -96,6 +98,7 @@ class CredentialRules:
             raise ValueError(f"credentials: unknown fields {sorted(extra)}")
         return cls(
             files=tuple(data.get("files") or ()),
+            logins=tuple(data.get("logins") or ()),
             not_files=tuple(data.get("not_files") or ()),
             keyed=tuple(data.get("keyed") or ()),
             variables=tuple(data.get("variables") or ()),
@@ -128,7 +131,8 @@ class CredentialRules:
                 if fnmatch.fnmatchcase(name, pattern):
                     return True
             elif pattern.startswith("~/"):
-                if ("/" + path).endswith(pattern[1:]):
+                # Any home directory; `*` also matches what is further down.
+                if fnmatch.fnmatchcase("/" + path, "*" + pattern[1:]):
                     return True
             elif fnmatch.fnmatchcase(path, pattern):
                 return True
@@ -163,7 +167,9 @@ def find_credentials(
     ignored = _git_ignored(root, found)
     if home is not None:
         base = Path(home)
-        candidates = [base / p[2:] for p in rules.files if p.startswith("~/")]
+        candidates = [
+            c for p in rules.files if p.startswith("~/") for c in _files_matching(base, p[2:])
+        ]
         for directory in (base, base / ".ssh"):
             try:
                 candidates += [e for e in directory.iterdir() if rules.is_file(str(e))]
@@ -171,6 +177,19 @@ def find_credentials(
                 continue
         found += [os.path.realpath(c) for c in candidates if c.is_file()]
     return CredentialSources(tuple(sorted(set(found))), ignored)
+
+
+def _files_matching(base: Path, pattern: str) -> list[Path]:
+    """What a pattern of `files` names below `base`, with everything in directories it matches."""
+    if not _PLURAL_GLOB.search(pattern):
+        return [base / pattern]
+    found: list[Path] = []
+    try:
+        for entry in base.glob(pattern):
+            found += entry.rglob("*") if entry.is_dir() else [entry]
+    except OSError as error:
+        logger.warning("cannot look for %s in %s: %s", pattern, base, error)
+    return found
 
 
 def _git_ignored(root: str, paths: list[str]) -> frozenset[str]:

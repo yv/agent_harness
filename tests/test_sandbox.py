@@ -22,7 +22,7 @@ from agent_harness.bundle import load_bundle
 from agent_harness.headless import run_orchestrator
 from agent_harness.models import ModelSet
 from agent_harness.permissions import CredentialSources, default_policy
-from agent_harness.runtime import HarnessContext, session_sandbox
+from agent_harness.runtime import HarnessContext, session_sandbox, workspace_credentials
 from agent_harness.runtime.sandbox import (
     Bubblewrap,
     Limits,
@@ -212,6 +212,29 @@ def test_logins_of_other_tools_with_the_network(workspace, monkeypatch, tmp_path
     for name in (".ssh/id_test", ".git-credentials"):
         done = backend.execute(f"cat {shlex.quote(str(home / name))}")
         assert done.exit_code != 0 and "hunter2" not in done.output
+
+
+@needs_sandbox
+@pytest.mark.parametrize("network", [False, True])
+def test_logins_are_hidden_from_code_with_and_without_the_network(
+    workspace, monkeypatch, elsewhere, network
+):
+    home = elsewhere / "home"
+    logins = (".config/gh/hosts.yml", ".kube/config", ".ssh/id_ecdsa", ".git-credentials")
+    for name in logins:
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("hunter2")
+    (home / ".ssh" / "config").write_text("Host x")
+    monkeypatch.setenv("HOME", str(home))
+    policy = default_policy()
+    credentials = workspace_credentials(policy, workspace)
+    sandbox = session_sandbox(policy, workspace, credentials, interactive=True, network=network)
+    backend = SandboxedShellBackend(root_dir=str(workspace), sandbox=sandbox, inherit_env=True)
+    for name in logins:
+        done = backend.execute(f"python3 -c 'print(open(\"{home / name}\").read())'")
+        assert done.exit_code != 0 and "hunter2" not in done.output
+    if not network:
+        assert backend.execute(f"cat {home}/.ssh/config").output == "Host x"
 
 
 @needs_sandbox

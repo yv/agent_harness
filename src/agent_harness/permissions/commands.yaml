@@ -35,7 +35,11 @@ null_targets: [/dev/null, /dev/stdout, /dev/stderr, /dev/tty]
 
 # What counts as a credential, and which commands do not show one. A command that shows the
 # content of a credential file, a credential variable or the environment gets the flag `secret`.
-#   files         file names, or paths where the pattern has a `/`; upper and lower case alike
+#   files         file names, or paths where the pattern has a `/`; upper and lower case alike.
+#                 Showing one is asked for, and the sandbox hides those that exist
+#   logins        files and directories in the home directory that hold logins of other tools. The
+#                 sandbox closes them as a whole while the network is on. What is secret in them
+#                 belongs in `files` too: the rest (`~/.ssh/config`) can be read without a question
 #   not_files     exceptions: files without a secret in them
 #   keyed         files of NAME=value lines, where `cut -d= -f1` hides the values
 #   variables     names of credential variables
@@ -52,15 +56,45 @@ credentials:
     - "*.key"
     - "id_rsa*"
     - "id_ed25519*"
+    - "id_ecdsa*"
+    - "id_dsa*"
     - .netrc
     - .npmrc
     - .pypirc
+    - .git-credentials
+    - "~/.config/git/credentials"
+    - "~/.config/gh/hosts.yml"
+    - "~/.kube/config"
+    - "~/.docker/config.json"
     - "~/.aws/credentials"
+    - "~/.aws/config"
+    - "~/.aws/sso/cache/*"
+    - "~/.aws/cli/cache/*"
+    - "~/.azure/msal_token_cache.*"
+    - "~/.azure/service_principal_entries.*"
+    - "~/.azure/accessTokens.json"
+    - "~/.config/gcloud/application_default_credentials.json"
+    - "~/.config/gcloud/credentials.db"
+    - "~/.config/gcloud/access_tokens.db"
+    - "~/.config/gcloud/legacy_credentials/*"
+    - "~/.gnupg/private-keys-v1.d/*"
+    - "~/.gnupg/secring.gpg"
     - "~/.config/agent-harness/env"
     - "~/.config/agent-harness/oauth/oauth.sqlite3"
     - "/proc/*/environ"
+  logins:
+    - "~/.ssh"
+    - "~/.gnupg"
+    - "~/.aws"
+    - "~/.azure"
+    - "~/.kube"
+    - "~/.docker/config.json"
+    - "~/.git-credentials"
+    - "~/.config/git/credentials"
+    - "~/.config/gh"
+    - "~/.config/gcloud"
   not_files: [.env.example, .env.sample, .env.template, "*.pub"]
-  keyed: [.env, ".env.*", .npmrc, "~/.aws/credentials", "~/.config/agent-harness/env"]
+  keyed: [.env, ".env.*", .npmrc, "~/.aws/credentials", "~/.aws/config", "~/.config/agent-harness/env"]
   variables: ["*KEY*", "*TOKEN*", "*SECRET*", "*PASSWORD*"]
   skip_dirs: [.git, node_modules, .venv, venv, site-packages, __pycache__, .tox, .next]
   no_content:

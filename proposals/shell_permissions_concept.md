@@ -12,7 +12,8 @@ allow", local sandbox) are done, and so are the parts of phases 6 to 8 that were
 into `main` on 2026-12-25 (pull request #1). The sandbox was tested on macOS and on the benchmark host (Linux).
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
-after the merge and waiting for review: stopping programs that the agent started (phase 8).
+after the merge and waiting for review: stopping programs that the agent started (phase 8), and the logins of other
+tools as credential files (phase 3).
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -196,7 +197,7 @@ reaches standard output, a file outside the workspace, or the network.
 
 - **Sources.** Files matching a list in the bundle (first version: `.env`, `.env.*` except `.env.example`,
   `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `.pypirc`, `~/.aws/credentials`,
-  `~/.config/agent-harness/env`); the whole environment (`env`, `printenv`, `set`, `export -p`); a variable
+  `~/.config/agent-harness/env`; the logins of other tools were added later, see phase 3); the whole environment (`env`, `printenv`, `set`, `export -p`); a variable
   whose name matches `*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`.
 - **Masks.** A pipeline stage after the source clears the flag if it cannot pass a value on: `wc`,
   `grep -c`, `grep -q`, `grep -l`, `cut -d= -f1`, `awk -F= '{print $1}'`, and a `sed` substitution whose
@@ -560,13 +561,14 @@ Changed after the first sessions (2026-12-25). Two sessions on one project in `a
   named: "`PATH=...` cannot be classified" for a line that also had an `rm`. Now the part with the
   strictest class is named; the decision was right before and has not changed.
 
-### Phase 3: credentials [done]
+### Phase 3: credentials [review]
 
 - [x] source list, masks, sinks; the `secret` flag in the classifier
 - [x] credential sources of the workspace found once per session and passed to `classify()`; recursive
   reads and globs that cover one set `secret` unless excluded or masked
 - [x] the same rule for `read_file`, `grep`, `read_span`
 - [x] provider keys are not passed to the shell environment
+- [ ] [review] logins of other tools (`gh`, `kubectl`, git, cloud tools, all ssh keys) are credential files too
 
 As built (2026-12-25): `permissions/credentials.py`, the section `credentials` of `commands.yaml`, and
 `tests/fixtures/shell_credentials.tsv` (about 250 commands: shows a credential, masks it, or neither).
@@ -590,6 +592,20 @@ As built (2026-12-25): `permissions/credentials.py`, the section `credentials` o
   whose name looks like a credential. A project whose own tests need `OPENROUTER_API_KEY` has to get it another way.
 - **Not caught:** a copy inside the workspace (`cp .env notes.txt`, then `cat notes.txt`), as the rule only
   speaks of files outside it; a tracked credential file in `git diff` or `git log -p` without its name.
+
+Logins of other tools (2026-12-25): `cat` on `~/.config/gh/hosts.yml`, `~/.kube/config`, `~/.git-credentials` or
+`~/.ssh/id_ecdsa` ran without a question in `ask`. Only the sandbox knew these places, and it closed them only while the
+network was on, so their content could go to the model provider.
+
+- **One place for both:** the section `credentials` of `commands.yaml` now has the sandbox's list too (`logins`). A test checks
+  that every entry of it has something in `files`.
+- **`files` names the secrets, not whole directories.** `~/.ssh/config`, `known_hosts` and `~/.config/gh/config.yml` stay
+  ordinary reads with the network off. Added are the logins of git, gh, kubectl, Docker, AWS, Azure, gcloud and GnuPG, and
+  the ssh keys of type ECDSA and DSA.
+- **Follows from the list:** the file tools ask as well, headless runs refuse, and the sandbox hides the files with the
+  network off too, whatever program reads them.
+- **Not caught:** a login made after the session started is asked for when named, but not hidden from code. Tools that are
+  not on the list (`~/.pgpass`, `~/.cargo/credentials.toml`, the token of Hugging Face) can still be read.
 
 Found on the way: deepagents offers a **`delete` tool**, which no rule covered; it ran without a question in
 every mode, on policy files too. It is now decided like `rm`.

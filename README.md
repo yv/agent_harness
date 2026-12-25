@@ -101,7 +101,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
 | commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
-| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool) | ask | ask | ask |
+| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) | ask | ask | ask |
 
 A request says which part of the command it is about. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and

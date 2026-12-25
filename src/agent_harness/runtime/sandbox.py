@@ -32,7 +32,7 @@ from deepagents.backends import LocalShellBackend
 from deepagents.backends.local_shell import _CommandCancelled
 from deepagents.backends.protocol import ExecuteResponse
 
-from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK
+from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_tables
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
 SEATBELT = "/usr/bin/sandbox-exec"
@@ -49,20 +49,6 @@ _USER_SOCKETS = (
     ".colima/default/docker.sock",
     ".orbstack/run/docker.sock",
 )
-
-_LOGINS = (
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".azure",
-    ".kube",
-    ".docker/config.json",
-    ".git-credentials",
-    ".config/git/credentials",
-    ".config/gh",
-    ".config/gcloud",
-)
-
 
 # Bash keeps a here-document in a file of its own in /tmp, whatever `TMPDIR` says.
 _HERE_DOCUMENTS = (
@@ -502,6 +488,7 @@ def make_sandbox(
     workspace: str | Path,
     *,
     unreadable: tuple[str, ...] = (),
+    logins: tuple[str, ...] | None = None,
     read_only: tuple[str, ...] = (),
     network: bool = False,
     git_writable: bool = True,
@@ -509,7 +496,8 @@ def make_sandbox(
     """A sandbox for commands in `workspace`, or None if this machine has none that works.
 
     `git_writable` is for the orchestrator, and leaves out the hooks and the configuration;
-    a subagent's sandbox cannot write to `.git` at all.
+    a subagent's sandbox cannot write to `.git` at all. `logins` are those of the default
+    policy (`credentials` in `commands.yaml`) if not given.
     """
     kind = available_sandbox()
     if kind is None:
@@ -520,6 +508,8 @@ def make_sandbox(
     tmp = f"{root}/tmp"
     os.mkdir(tmp)
     workspace = os.path.realpath(workspace)
+    if logins is None:
+        logins = default_tables().credentials.logins
     if git_writable:
         git_read_only, pinned = _git_limits(workspace)
         read_only = (*read_only, *git_read_only)
@@ -532,7 +522,7 @@ def make_sandbox(
         unreadable=tuple(dict.fromkeys(os.path.realpath(p) for p in unreadable)),
         read_only=tuple(dict.fromkeys(os.path.realpath(p) for p in read_only)),
         pinned=pinned,
-        logins=tuple(os.path.realpath(Path.home() / p) for p in _LOGINS),
+        logins=tuple(os.path.realpath(os.path.expanduser(p)) for p in logins),
         sockets=tuple(dict.fromkeys(os.path.realpath(s) for s in sockets)),
         network=network,
     )

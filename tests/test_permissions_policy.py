@@ -291,6 +291,9 @@ def test_credentials_by_mode():
         assert gate.check("cat .env").decision == decision
         assert gate.check("cut -d= -f1 .env").decision == "allow"
         assert gate.check_call("read_file", {"file_path": "/ws/.env"}).decision == decision
+        for login in ("/home/u/.config/gh/hosts.yml", "/home/u/.kube/config"):
+            assert gate.check(f"cat {login}").decision == decision
+            assert gate.check_call("read_file", {"file_path": login}).decision == decision
         assert gate.check_call("read_file", {"file_path": "/ws/.env.example"}) is None
     helper = dataclasses.replace(policy, subagents={"helper": "scratch"})
     gate = helper.subagent_gate("helper", "/ws", scratch_workspace=True, liberal=True)
