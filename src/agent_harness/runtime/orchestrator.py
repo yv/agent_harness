@@ -12,9 +12,11 @@ from langgraph.types import Checkpointer
 
 import agent_harness.subagents  # noqa: F401 - registers the subagent implementations
 from agent_harness.bundle import render
+from agent_harness.models import shell_env
 from agent_harness.runtime.context import HarnessContext
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
+from agent_harness.runtime.sandbox import SandboxedShellBackend, can_try
 from agent_harness.runtime.subagent import delegation_tool
 from agent_harness.trace import AGENT_KEY, MODEL_KEY
 
@@ -28,6 +30,19 @@ MODES: dict[str, dict[str, Any]] = {
 }
 DEFAULT_MODE = "ask"
 ORCHESTRATOR = "orchestrator"
+
+
+def shell_backend(ctx: HarnessContext) -> LocalShellBackend:
+    """The orchestrator's files and shell, in the sandbox of the session if it has one."""
+    # Real paths, not a virtual root: the client opens files by the paths in tool calls,
+    # and relative paths (as in subagent evidence) resolve against the workspace.
+    env = shell_env()
+    if ctx.path:
+        env["PATH"] = ctx.path
+    options: dict[str, Any] = {"root_dir": str(ctx.cwd), "virtual_mode": False, "env": env}
+    if ctx.sandbox is None:
+        return LocalShellBackend(**options)
+    return SandboxedShellBackend(**options, sandbox=ctx.sandbox)
 
 
 def build_orchestrator(
@@ -61,18 +76,31 @@ def build_orchestrator(
         per_turn=True,
     )
     if ctx.permissions is not None:
-        gate = ctx.policy.orchestrator_gate(ctx.permissions, ctx.cwd)
+        if ctx.permissions == "liberal" and not ctx.sandboxed:
+            raise ValueError("`liberal` permissions need a sandbox")
+        gate = ctx.policy.orchestrator_gate(
+            ctx.permissions,
+            ctx.cwd,
+            credentials=ctx.credentials,
+            writable=ctx.sandbox.limits.writable if ctx.sandbox else None,
+        )
         interrupt_on: dict[str, Any] = {}
     else:
         mode = mode if mode in MODES else DEFAULT_MODE
-        gate = ctx.policy.orchestrator_gate(mode, ctx.cwd)
+        gate = ctx.policy.orchestrator_gate(
+            mode,
+            ctx.cwd,
+            credentials=ctx.credentials,
+            contained=ctx.sandboxed,
+            trial=ctx.sandboxed and ctx.approver is not None and can_try(),
+            path=ctx.path,
+            unsandboxed=ctx.sandbox.unsandboxed if ctx.sandbox else (),
+        )
         interrupt_on = execute_interrupts(gate, ask_for_edits=MODES[mode]["ask_for_edits"])
-    permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask)
+    permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask, approver=ctx.approver)
     ctx.handoff_dir.mkdir(parents=True, exist_ok=True)
     backend = CompositeBackend(
-        # Real paths, not a virtual root: the client opens files by the paths in tool calls,
-        # and relative paths (as in subagent evidence) resolve against the workspace.
-        default=LocalShellBackend(root_dir=str(ctx.cwd), virtual_mode=False, inherit_env=True),
+        default=shell_backend(ctx),
         # Full subagent results, readable by the orchestrator, kept out of the workspace.
         routes={"/handoffs/": FilesystemBackend(root_dir=str(ctx.handoff_dir), virtual_mode=True)},
     )

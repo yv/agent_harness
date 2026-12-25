@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import dataclass, field
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
@@ -17,8 +19,23 @@ from typing import Any
 
 import yaml
 
+from agent_harness.permissions.access import (
+    ACCESS,
+    NETWORK,
+    OUTSIDE,
+    AccessRules,
+    consequences,
+    describe_access,
+    is_assignment,
+    keys_of,
+    runs_code,
+    sets_variables,
+)
 from agent_harness.permissions.classifier import (
+    GIT_CONFIG,
+    LOCAL_CURL,
     PROTECTED,
+    SECRET,
     TABLES_PATH,
     Classification,
     ClassifierConfig,
@@ -26,6 +43,14 @@ from agent_harness.permissions.classifier import (
     Part,
     Tables,
     classify,
+    is_git_config,
+)
+from agent_harness.permissions.credentials import (
+    NO_CREDENTIALS,
+    CredentialSources,
+    Exposure,
+    ExposureRules,
+    ripgrep_reaches,
 )
 
 POLICY_PATH = Path(__file__).with_name("policy.yaml")
@@ -33,8 +58,22 @@ POLICY_PATH = Path(__file__).with_name("policy.yaml")
 INTERACTIVE = ("ask", "accept_edits", "auto")
 HEADLESS = ("strict", "liberal")
 PROFILES = ("none", "read", "scratch")
-ROWS = ("read", "write", "unknown", "destructive", "secret", PROTECTED)
-FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file"})
+ROWS = ("read", "write", "unknown", "destructive", "secret", PROTECTED, GIT_CONFIG)
+EXECUTE = "execute"
+FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete"})
+# Tools that show the content of the file in this argument. The first two are deepagents',
+# the others the code search tools of the subagents.
+FILE_READ_TOOLS = {
+    "read_file": "file_path",
+    "grep": "path",
+    "read_span": "path",
+    "outline": "path",
+    "find_symbol": "path",
+    "find_references": "path",
+    "search_pattern": "path",
+    "search_rule": "path",
+    "search_text": "path",
+}
 
 
 class PolicyError(Exception):
@@ -68,6 +107,7 @@ class Policy:
     hash: str
     # The policy files themselves, as paths no agent may write without a question.
     protected: tuple[str, ...] = ()
+    access: AccessRules = field(default_factory=AccessRules)
 
     def profile(self, subagent: str, *, scratch_workspace: bool = False) -> str:
         profile = self.subagents.get(subagent, "none")
@@ -75,10 +115,31 @@ class Policy:
             return "read"
         return profile
 
-    def orchestrator_gate(self, setting: str, workspace: Path | str) -> Gate:
+    def orchestrator_gate(
+        self,
+        setting: str,
+        workspace: Path | str,
+        *,
+        credentials: CredentialSources = NO_CREDENTIALS,
+        writable: tuple[str, ...] | None = None,
+        contained: bool = False,
+        trial: bool = False,
+        path: str = "",
+        unsandboxed: tuple[str, ...] = (),
+    ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
-        return Gate(self, str(workspace), setting=setting)
+        return Gate(
+            self,
+            str(workspace),
+            setting=setting,
+            credentials=credentials,
+            writable=writable,
+            contained=contained,
+            trial=trial,
+            path=path,
+            unsandboxed=unsandboxed,
+        )
 
     def subagent_gate(
         self,
@@ -87,9 +148,10 @@ class Policy:
         *,
         liberal: bool = False,
         scratch_workspace: bool = False,
+        credentials: CredentialSources = NO_CREDENTIALS,
     ) -> Gate:
         profile = self.profile(subagent, scratch_workspace=scratch_workspace)
-        return Gate(self, str(workspace), profile=profile, liberal=liberal)
+        return Gate(self, str(workspace), profile=profile, liberal=liberal, credentials=credentials)
 
 
 @dataclass(frozen=True)
@@ -103,10 +165,91 @@ class Verdict:
     classification: Classification | None = None
     # Set when a run allows what a stricter one would not: `unclassified` or `destructive`.
     marker: str | None = None
+    # The parts that need the question.
+    asked: tuple[Part, ...] = ()
+    # The parts that run code nobody was asked about, so that the line runs in the sandbox.
+    # Empty for a line without such parts, and where the question was about the command itself.
+    code: tuple[Part, ...] = ()
+    # What such a line gets in the sandbox (`access.ACCESS`) once the decision is `allow`, and
+    # which of it the question is about.
+    access: frozenset[str] = frozenset()
+    wants: frozenset[str] = frozenset()
+    # The question can wait: nothing in the line is known to do more than read, so it can be
+    # tried where it cannot do more.
+    trial: bool = False
+    # A read that has to run outside the sandbox. If it is asked for, that is why.
+    outside: bool = False
+
+    @property
+    def access_keys(self) -> tuple[str, ...]:
+        """The command names by which the user can allow the access for the session."""
+        return keys_of(self._own_code)
+
+    @property
+    def _own_code(self) -> tuple[Part, ...]:
+        """Without the `tail` in `PATH=...; npm test | tail`, which is only unclear because of
+        what was set. It gets the access as well, but it is not what asks for it."""
+        return tuple(p for p in self.code if p.untainted != Effect.READ) or self.code
+
+    def without(self, allowed: Callable[[tuple[str, Effect]], bool]) -> Verdict:
+        """The same question, about a part that the user has not allowed for the session."""
+        if self.wants or self.part is None:
+            return self
+
+        def settled(part: Part) -> bool:
+            if part.flags or part.effect == Effect.DESTRUCTIVE or not part.key:
+                return False
+            return allowed((part.key, part.untainted or part.effect))
+
+        left = [p for p in self.asked if not settled(p)]
+        if not left or not settled(self.part):
+            return self
+        part = max(left, key=lambda p: p.severity)
+        return replace(self, part=part, reason=_describe(part), asked=tuple(left))
+
+    def wanting(self, wants: frozenset[str], granted: frozenset[str] = frozenset()) -> Verdict:
+        """The question whether this line may have `wants`, on top of what it has."""
+        total = self.access | wants | granted
+        names = ", ".join(dict.fromkeys(f"`{_shorten(p.text)}`" for p in self._own_code))
+        verb = "asks for" if len(self._own_code) == 1 else "ask for"
+        if wants == {OUTSIDE}:
+            verb = verb.removesuffix(" for")
+        reason = f"{names} {verb} {describe_access(wants)}. {consequences(total)}"
+        return replace(
+            self,
+            decision=Decision.ASK,
+            reason=reason,
+            asked=tuple(dict.fromkeys((*self.asked, *self.code))),
+            access=total,
+            wants=wants,
+        )
+
+    @property
+    def keys(self) -> tuple[tuple[str, Effect], ...]:
+        """What the user would allow with "always": command names with the class each was asked
+        for. Empty if the command must be asked for every time: when it is destructive, shows
+        a credential or changes the policy, and when a part has no name to remember it by."""
+        # A question about access is not one about the class; see `access_keys`.
+        if self.outside:
+            return ()  # the answer is about this line, and not about the next one with `ps`
+        asked = [p for p in self.asked if p not in self.code]
+        if any(p.flags or p.effect == Effect.DESTRUCTIVE or not p.key for p in asked):
+            return ()
+        return tuple(dict.fromkeys((p.key, p.untainted or p.effect) for p in asked if p.key))
 
     def request_text(self) -> str:
         """What the user is shown with a question."""
         return self.reason or "This command needs approval."
+
+    def rejection_text(self) -> str | None:
+        """What the model is told when the user says no, if the policy knows another way."""
+        if self.part is None or self.part.exposure is None:
+            return None
+        return (
+            "none given. The call was not executed; do not repeat it as it is. The permission "
+            f"check had asked because: {self.reason}. If you still need the rest of it: "
+            f"{self.part.exposure.hint}"
+        )
 
     def refusal_text(self) -> str:
         """The tool result the model gets instead of the command's output."""
@@ -129,6 +272,7 @@ class Verdict:
                     "rule": p.rule,
                     "flags": sorted(p.flags),
                     "confined": p.confined,
+                    **({"exposes": p.exposure.what} if p.exposure else {}),
                 }
                 for p in result.parts
             ]
@@ -136,6 +280,9 @@ class Verdict:
             out["deciding"] = self.part.text
         if self.marker:
             out["marker"] = self.marker
+        if self.code:
+            out["contained"] = True
+            out["access"] = sorted(self.access)
         return out
 
 
@@ -160,15 +307,43 @@ _HINTS = (
 def _hint(part: Part) -> str | None:
     if PROTECTED in part.flags:
         return "The permission policy files cannot be changed by an agent."
+    if GIT_CONFIG in part.flags:
+        return "Git hooks and configuration cannot be changed in this run."
+    if part.exposure is not None:
+        return part.exposure.hint
     return next((hint for needle, hint in _HINTS if needle in part.rule), None)
 
 
+# `&` alone: not `&&`, `2>&1`, `&>file`. One inside quotes counts too.
+_BACKGROUND = re.compile(r"(?<![&>])&(?![&>])")
+
+# Whether a file can be written is a question that the sandbox answers with no, unlogged.
+_ASKS_WRITABLE = re.compile(r"(?:\btest|\[)\s[^\]]*-w\s|os\.access|accessSync|W_OK")
+
+_GIT_REASON = "changes git hooks or configuration, which can run programs outside the sandbox"
+
+
+def _shorten(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
+def _included(exposure: Exposure) -> str:
+    return f"This search includes `{exposure.what}`, so matching lines would show its values"
+
+
 def _describe(part: Part) -> str:
-    text = " ".join(part.text.split())
-    if len(text) > 120:
-        text = text[:117] + "..."
+    text = _shorten(part.text)
     if PROTECTED in part.flags:
         return f"`{text}` changes a permission policy file"
+    if GIT_CONFIG in part.flags:
+        return f"`{text}` {_GIT_REASON}"
+    if part.exposure is not None:
+        if part.exposure.included:
+            # The file first: the command may be long, and does not show it.
+            return f"{_included(part.exposure)}: `{text}`"
+        shown = "" if part.exposure.what in text else f" ({part.exposure.what})"
+        return f"`{text}` exposes credentials{shown}"
     detail = "" if part.rule in (part.effect.value, text.split(" ")[0]) else f" ({part.rule})"
     if part.effect == Effect.UNKNOWN:
         return f"`{text}` cannot be classified{detail}"
@@ -191,6 +366,20 @@ class Gate:
     profile: str = "none"
     liberal: bool = False
     home: str = field(default_factory=lambda: str(Path.home()))
+    # The credential files that exist, for reads that do not name them.
+    credentials: CredentialSources = NO_CREDENTIALS
+    # In a sandboxed run without a user, the only directories the file tools may write to.
+    # The sandbox holds the shell, but the file tools run outside it.
+    writable: tuple[str, ...] | None = None
+    # An interactive session with a sandbox: code that the mode runs without a question runs
+    # inside, and gets more only as `access` says.
+    contained: bool = False
+    # Commands that cannot be classified are tried read-only before the user is asked.
+    trial: bool = False
+    # `PATH` of the shell that runs the commands.
+    path: str = ""
+    # Reads that give no result, or a wrong one, in the sandbox of this session, by their key.
+    unsandboxed: tuple[str, ...] = ()
 
     @property
     def can_ask(self) -> bool:
@@ -202,26 +391,234 @@ class Gate:
             home=self.home,
             tables=self.policy.tables,
             protected=self.policy.protected,
+            credentials=self.credentials,
+            path_dirs=frozenset(
+                os.path.normpath(p) for p in self.path.split(os.pathsep) if p.startswith("/")
+            ),
         )
         return classify(command, cwd or self.workspace, config)
 
-    def check(self, command: str) -> Verdict:
-        """The decision for a shell command."""
+    def check(self, command: str, requested: frozenset[str] = frozenset()) -> Verdict:
+        """The decision for a shell command. `requested` is the access the agent asks for."""
         result = self.classify(command)
+        verdict = self._decide(result, requested)
+        if verdict.decision == Decision.ASK and not requested and self._may_only_read(result):
+            return replace(verdict, trial=True)
+        return verdict
+
+    def _may_only_read(self, result: Classification) -> bool:
+        """Whether trying the line read-only makes sense. A line with a part that is known to
+        write or to use the network would only fail, and one that leaves a program running in
+        the background has no result to wait for."""
+        access = self.policy.access
+        return (
+            self.trial
+            and result.effect == Effect.UNKNOWN
+            and not result.flags
+            and not _BACKGROUND.search(result.command)
+            and not _ASKS_WRITABLE.search(result.command)
+            and self._needs_outside(result) is None
+            and not any(
+                p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE)
+                or p.effect == Effect.WRITE
+                or access.uses_network(p)
+                or access.is_installer(p)
+                for p in result.parts
+            )
+        )
+
+    def _decide(self, result: Classification, requested: frozenset[str]) -> Verdict:
         if self.setting is not None:
-            return self._orchestrator(result)
+            verdict = self._orchestrator(result)
+            outside = self._needs_outside(result)
+            if outside is not None and verdict.decision == Decision.ALLOW:
+                return self._outside(verdict, result, outside)
+            # The answer about `PATH=...` is not one about the code that runs after it.
+            only_variables = all(is_assignment(p) and not p.flags for p in verdict.asked)
+            if self.contained and verdict.decision != Decision.REFUSE and only_variables:
+                return self._contain(verdict, result, requested)
+            return verdict
         return self._subagent(result)
+
+    def check_call(self, tool: str, args: dict[str, Any]) -> Verdict | None:
+        """The decision for a tool call; None if the policy has nothing to say about it."""
+
+        def text(name: str) -> str:
+            value = args.get(name)
+            return value if isinstance(value, str) else ""
+
+        if tool == EXECUTE:
+            return self.check(text("command"), requested_access(args))
+        if tool == "delete":
+            return self.check_file(text("file_path")) or self._check_delete(text("file_path"))
+        if tool in FILE_WRITE_TOOLS:
+            return self.check_file(text("file_path"))
+        if tool == "grep":
+            return self._check_search(text("path"), text("glob"), text("output_mode"))
+        if tool in FILE_READ_TOOLS:
+            path = text(FILE_READ_TOOLS[tool])
+            # The code search tools take every path as relative to the workspace.
+            return self._check_read(path if tool == "read_file" else path.lstrip("/"))
+        return None
+
+    def _needs_outside(self, result: Classification) -> Part | None:
+        """A part that the sandbox of this session cannot serve: `ps` sees no other program."""
+        if not self.contained:
+            return None
+        found = [p for p in result.parts if p.key in self.unsandboxed]
+        if any(runs_code(p) for p in result.parts):
+            # What the line starts itself, `curl` can reach from inside.
+            found = [p for p in found if p.key != LOCAL_CURL]
+        return found[0] if found else None
+
+    def _outside(self, verdict: Verdict, result: Classification, part: Part) -> Verdict:
+        """Without a question only if the whole line is known to read, and what it reads can be
+        seen: a file behind a variable is one that only the sandbox keeps closed."""
+        plain = result.effect == Effect.READ and not result.flags
+        if plain and not re.search(r"[$`]|[<>]\(", result.command):
+            return replace(verdict, outside=True)
+        reason = f"`{_shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"
+        return replace(
+            verdict,
+            decision=Decision.ASK,
+            part=part,
+            reason=reason,
+            asked=(part,),
+            outside=True,
+        )
+
+    def _contain(
+        self, verdict: Verdict, result: Classification, requested: frozenset[str]
+    ) -> Verdict:
+        """The sandbox for a line whose code the mode runs without a question.
+
+        The limits hold for the line as a whole. So an installer gets the network by itself
+        only if nothing else in the line runs code or sets a variable.
+        """
+        code = tuple(p for p in result.parts if runs_code(p))
+        if not code:
+            return verdict
+        verdict = replace(verdict, code=code)
+        wants = requested
+        if any(self.policy.access.is_installer(p) for p in code):
+            alone = all(self.policy.access.is_installer(p) for p in code)
+            if alone and not sets_variables(result):
+                verdict = replace(verdict, access=frozenset({NETWORK}))
+            else:
+                wants |= {NETWORK}
+        wants -= verdict.access
+        if OUTSIDE in wants:
+            wants = frozenset({OUTSIDE})
+        return verdict.wanting(wants) if wants else verdict
+
+    def _absolute(self, path: str) -> str:
+        return os.path.normpath(Path(self.workspace) / Path(path).expanduser())
+
+    @property
+    def _exposure_rules(self) -> ExposureRules:
+        return ExposureRules(self.policy.tables.credentials, self.credentials, self.home)
+
+    def _exposed(self, what: str, exposure: Exposure) -> Verdict | None:
+        reason = _included(exposure) if exposure.included else f"{what} exposes credentials"
+        part = Part(what, Effect.READ, "read", frozenset({SECRET}), exposure=exposure)
+        if self.setting is None:
+            return Verdict(Decision.REFUSE, part=part, reason=reason + ".")
+        decision = self.policy.orchestrator[self.setting][SECRET]
+        if decision == Decision.ALLOW:
+            return None
+        if decision == Decision.REFUSE:
+            reason += f", which is refused in a `{self.setting}` run."
+        return Verdict(decision, part=part, reason=reason, asked=(part,))
+
+    def _check_read(self, path: str) -> Verdict | None:
+        if not path:
+            return None
+        absolute = self._absolute(path)
+        rules = self.policy.tables.credentials
+        # The name as given, and the file behind a symbolic link.
+        if not any(rules.is_file(p) for p in (absolute, os.path.realpath(absolute))):
+            return None
+        return self._exposed(f"reading `{path}`", self._exposure_rules.file(absolute, path))
+
+    def _check_search(self, path: str, glob: str, output_mode: str) -> Verdict | None:
+        """The `grep` tool: ripgrep with hidden files, without those that git ignores."""
+        if output_mode != "content":
+            return None  # file names and counts
+        direct = self._check_read(path)
+        if direct is not None:
+            return direct
+        # The sources are real paths.
+        base = os.path.realpath(self._absolute(path or "."))
+        found = self._exposure_rules.below(
+            [base],
+            lambda name: "Narrow the search with `path` or `glob`, or ask for file names only.",
+            lambda relative, source: ripgrep_reaches(
+                relative,
+                globs=[glob] if glob else [],
+                ignored=source in self.credentials.ignored,
+                hidden=True,
+            ),
+        )
+        if not found:
+            return None
+        return self._exposed(f"a search that includes `{found[0].what}`", found[0])
+
+    def _check_delete(self, path: str) -> Verdict:
+        """The `delete` tool: the same decision as `rm`."""
+        absolute = self._absolute(path)
+        root = os.path.normpath(self.workspace)
+        inside = absolute == root or absolute.startswith(root + "/")
+        # A workspace may itself be below /tmp; what is in it is not temporary.
+        temporary = not inside and any(
+            absolute.startswith(d + "/") for d in self.policy.tables.temp_dirs
+        )
+        effect = Effect.WRITE if temporary else Effect.DESTRUCTIVE
+        part = Part(f"delete {path}", effect, "delete")
+        reason = _describe(part)
+        if self.setting is None:
+            return Verdict(Decision.REFUSE, part=part, reason=reason + ".")
+        decision = self.policy.orchestrator[self.setting][effect.value]
+        if decision == Decision.REFUSE:
+            reason += f", which is refused in a `{self.setting}` run."
+        marker = effect.value if self.setting == "liberal" and not temporary else None
+        return Verdict(decision, part=part, reason=reason, marker=marker, asked=(part,))
 
     def check_file(self, path: str) -> Verdict | None:
         """The decision for a file tool that writes `path`; None if the policy does not care."""
         if not self.protects(path):
-            return None
+            absolute = self._absolute(path)
+            # The name as given, and the file behind a symbolic link.
+            if any(is_git_config(p) for p in (absolute, os.path.realpath(absolute))):
+                return self._check_git_config(path)
+            return self._check_writable(path)
         reason = f"`{path}` is a permission policy file"
         if self.can_ask:
             return Verdict(Decision.ASK, reason=reason)
         return Verdict(
             Decision.REFUSE,
             reason=reason + ", which an agent cannot change in this run.",
+        )
+
+    def _check_git_config(self, path: str) -> Verdict | None:
+        part = Part(f"write {path}", Effect.WRITE, "write", frozenset({GIT_CONFIG}))
+        reason = f"writing `{path}` {_GIT_REASON}"
+        row = self.policy.orchestrator[self.setting] if self.setting else {}
+        decision = row.get(GIT_CONFIG, Decision.REFUSE)
+        if decision == Decision.ALLOW:
+            return self._check_writable(path)
+        if decision == Decision.REFUSE:
+            reason += ", which is refused in this run."
+        return Verdict(decision, part=part, reason=reason, asked=(part,))
+
+    def _check_writable(self, path: str) -> Verdict | None:
+        if self.writable is None:
+            return None
+        target = os.path.realpath(self._absolute(path))
+        if any(target == d or target.startswith(d.rstrip("/") + "/") for d in self.writable):
+            return None
+        return Verdict(
+            Decision.REFUSE,
+            reason=f"`{path}` is outside the workspace, and this run can only write inside it.",
         )
 
     def protects(self, path: str) -> bool:
@@ -237,13 +634,36 @@ class Gate:
     def _orchestrator(self, result: Classification) -> Verdict:
         row = self.policy.orchestrator[self.setting]
         decision, part = Decision.ALLOW, None
+        asked: list[Part] = []
+        rules = self.policy.access
         for candidate in result.parts:
-            for key in (candidate.effect.value, *sorted(candidate.flags)):
+            effect = candidate.effect
+            if self.contained and effect == Effect.UNKNOWN and rules.is_installer(candidate):
+                effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
+            for key in (effect.value, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
+                uses_network = self.contained and rules.uses_network(candidate)
+                if uses_network and found == Decision.ALLOW:
+                    found = Decision.ASK
                 # Among parts with the same decision, name the one with the worst class:
                 # the `rm`, not the `export PATH` in front of it.
                 worse = found == decision and part is not None
-                worse = worse and candidate.effect.rank > part.effect.rank
+                # And rather the command than the variable set for it.
+                worse = worse and (
+                    candidate.severity > part.severity
+                    or (
+                        candidate.severity == part.severity
+                        and is_assignment(part)
+                        and not is_assignment(candidate)
+                        and candidate.untainted not in (Effect.READ, Effect.WRITE)
+                    )
+                )
+                if found == Decision.ASK and candidate not in asked:
+                    # What is only unclear because of an earlier part (`PATH=...`) is settled
+                    # by the answer about that part.
+                    own = candidate.untainted
+                    if own is None or candidate.flags or row[own.value] != Decision.ALLOW:
+                        asked.append(candidate)
                 if found.rank > decision.rank or worse:
                     decision, part = found, candidate
         if part is None:
@@ -259,14 +679,18 @@ class Gate:
                 marker=marker,
             )
         reason = _describe(part)
+        if self.contained and rules.uses_network(part) and row[part.effect.value] != Decision.ASK:
+            reason = f"`{_shorten(part.text)}` uses the network"
         if decision == Decision.REFUSE:
             reason += f", which is refused in a `{self.setting}` run."
-        return Verdict(decision, part=part, reason=reason, classification=result)
+        return Verdict(
+            decision, part=part, reason=reason, classification=result, asked=tuple(asked)
+        )
 
     def _subagent(self, result: Classification) -> Verdict:
         refused = max(
             (p for p in result.parts if not self._profile_allows(p)),
-            key=lambda p: p.effect.rank,
+            key=lambda p: p.severity,
             default=None,
         )
         if refused is None:
@@ -293,6 +717,14 @@ class Gate:
             # Only where every target is a literal path inside the scratch workspace.
             return part.confined is True
         return self.liberal  # unknown: runs, and is recorded, in a sandbox only
+
+
+def requested_access(args: dict[str, Any]) -> frozenset[str]:
+    """The `access` argument of an `execute` call, without what is not known."""
+    value = args.get("access")
+    if isinstance(value, str):
+        value = [value]
+    return frozenset(a for a in value if a in ACCESS) if isinstance(value, list) else frozenset()
 
 
 # --- loading -----------------------------------------------------------------------------
@@ -388,11 +820,13 @@ def load_policy(user_file: Path | None = None) -> Policy:
         protected.append(user_file)
 
     try:
+        access = AccessRules.from_dict(tables_data.get("access") or {})
         tables = Tables.from_dict(tables_data)
     except ValueError as exc:
         raise PolicyError(f"{user_file or TABLES_PATH}: {exc}") from exc
     return Policy(
         tables=tables,
+        access=access,
         orchestrator=orchestrator,
         subagents=dict(subagents),
         hash=digest.hexdigest()[:16],

@@ -17,6 +17,8 @@ import yaml
 from ast_grep_py import SgRoot
 from langchain_core.tools import BaseTool, StructuredTool
 
+from agent_harness.permissions import default_tables
+
 MAX_RESULTS = 40
 MAX_SPAN_LINES = 200
 MAX_FILE_BYTES = 1_000_000
@@ -134,7 +136,13 @@ def _rel(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+def _is_credential(path: Path) -> bool:
+    return default_tables().credentials.is_file(str(path))
+
+
 def _source(path: Path) -> str:
+    if _is_credential(path):
+        raise ToolInputError(f"{path.name} is a credential file and cannot be read")
     if not path.is_file():
         raise ToolInputError(f"no such file: {path.name}")
     if path.stat().st_size > MAX_FILE_BYTES:
@@ -208,10 +216,24 @@ def _rg(root: Path, args: list[str]) -> list[str]:
     return [line.removeprefix("./") for line in proc.stdout.splitlines() if line]
 
 
+def _rg_content(root: Path, base: Path, args: list[str]) -> list[str]:
+    """Search file contents below `base`, leaving credential files out."""
+    if _is_credential(base):
+        raise ToolInputError(f"{base.name} is a credential file and cannot be searched")
+    # Behind the caller's globs: the last glob that matches a file decides.
+    names = [p for p in default_tables().credentials.files if "/" not in p]
+    excludes = [arg for name in names for arg in ("--iglob", f"!{name}")]
+    separator = next(i for i, arg in enumerate(args) if arg in ("--", "-e"))
+    return _rg(
+        root,
+        [*args[:separator], *excludes, *args[separator:], _rel(root, base) or "."],
+    )
+
+
 def files_mentioning(root: Path, word: str, path: str = "") -> list[str]:
     """Files containing `word` as a whole word, sorted."""
     base = _resolve(root, path)
-    return sorted(_rg(root, ["-l", "-w", "-F", "--", word, _rel(root, base) or "."]))
+    return sorted(_rg_content(root, base, ["-l", "-w", "-F", "--", word]))
 
 
 def _files_for_lang(root: Path, base: Path, lang: str) -> list[Path]:
@@ -456,7 +478,7 @@ def search_text(root: Path, regex: str, glob: str = "", path: str = "") -> ToolO
     args = ["-n", "--no-heading", "-S", "--max-columns", "200", "--max-columns-preview"]
     if glob:
         args += ["-g", glob]
-    lines = sorted(_rg(root, [*args, "-e", regex, _rel(root, base) or "."]))
+    lines = sorted(_rg_content(root, base, [*args, "-e", regex]))
     text, shown = _capped(lines, "Narrow the regex, or pass `glob` or `path`.")
     spans = []
     for line in lines[:shown]:

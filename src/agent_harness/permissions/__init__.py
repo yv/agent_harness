@@ -1,7 +1,10 @@
 """Automatic permission checks for shell commands (proposals/shell_permissions_concept.md)."""
 
+from agent_harness.permissions.access import CREDENTIALS, NETWORK, OUTSIDE, AccessRules
 from agent_harness.permissions.classifier import (
+    LOCAL_CURL,
     PROTECTED,
+    SECRET,
     Classification,
     ClassifierConfig,
     Effect,
@@ -10,7 +13,16 @@ from agent_harness.permissions.classifier import (
     classify,
     default_tables,
 )
+from agent_harness.permissions.credentials import (
+    NO_CREDENTIALS,
+    CredentialRules,
+    CredentialSources,
+    Exposure,
+    find_credentials,
+)
 from agent_harness.permissions.policy import (
+    EXECUTE,
+    FILE_READ_TOOLS,
     FILE_WRITE_TOOLS,
     HEADLESS,
     INTERACTIVE,
@@ -21,18 +33,31 @@ from agent_harness.permissions.policy import (
     Verdict,
     default_policy,
     load_policy,
+    requested_access,
     user_policy_file,
 )
 
 __all__ = [
+    "CREDENTIALS",
+    "EXECUTE",
+    "FILE_READ_TOOLS",
     "FILE_WRITE_TOOLS",
     "HEADLESS",
     "INTERACTIVE",
+    "LOCAL_CURL",
+    "NETWORK",
+    "NO_CREDENTIALS",
+    "OUTSIDE",
     "PROTECTED",
+    "SECRET",
+    "AccessRules",
     "Classification",
     "ClassifierConfig",
+    "CredentialRules",
+    "CredentialSources",
     "Decision",
     "Effect",
+    "Exposure",
     "Gate",
     "Part",
     "Policy",
@@ -42,6 +67,8 @@ __all__ = [
     "classify",
     "default_policy",
     "default_tables",
+    "find_credentials",
     "load_policy",
+    "requested_access",
     "user_policy_file",
 ]

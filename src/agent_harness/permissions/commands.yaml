@@ -33,6 +33,75 @@ temp_dirs: [/tmp, /private/tmp]
 # Redirect targets that change nothing.
 null_targets: [/dev/null, /dev/stdout, /dev/stderr, /dev/tty]
 
+# What counts as a credential, and which commands do not show one. A command that shows the
+# content of a credential file, a credential variable or the environment gets the flag `secret`.
+#   files         file names, or paths where the pattern has a `/`; upper and lower case alike
+#   not_files     exceptions: files without a secret in them
+#   keyed         files of NAME=value lines, where `cut -d= -f1` hides the values
+#   variables     names of credential variables
+#   skip_dirs     directories of installed packages, not searched for credential files
+#   no_content    commands that do not print the content of a file given to them
+#   silent        commands that do not print the value of a variable given to them either
+#   load_options  options whose file is loaded into the environment of a program
+# A command that is in none of the lists shows what it is given.
+credentials:
+  files:
+    - .env
+    - ".env.*"
+    - "*.pem"
+    - "*.key"
+    - "id_rsa*"
+    - "id_ed25519*"
+    - .netrc
+    - .npmrc
+    - .pypirc
+    - "~/.aws/credentials"
+    - "~/.config/agent-harness/env"
+    - "/proc/*/environ"
+  not_files: [.env.example, .env.sample, .env.template, "*.pub"]
+  keyed: [.env, ".env.*", .npmrc, "~/.aws/credentials", "~/.config/agent-harness/env"]
+  variables: ["*KEY*", "*TOKEN*", "*SECRET*", "*PASSWORD*"]
+  skip_dirs: [.git, node_modules, .venv, venv, site-packages, __pycache__, .tox, .next]
+  no_content:
+    - echo
+    - printf
+    - pwd
+    - ls
+    - stat
+    - file
+    - du
+    - df
+    - tree
+    - find
+    - basename
+    - dirname
+    - realpath
+    - which
+    - type
+    - rmdir
+    - truncate
+    - tee
+    - source
+    - "."
+    - git status
+    - git add
+    - git commit
+    - git rm
+    - git mv
+    - git reset
+    - git restore
+    - git checkout
+    - git switch
+    - git stash
+    - git branch
+    - git ls-files
+    - git ls-tree
+    - git check-ignore
+    - git rev-parse
+    - git rev-list
+  silent: [test, "[", "true", "false", cd, mkdir, touch, rm, chmod, read, sleep]
+  load_options: [--env-file]
+
 # Assigning one of these changes what later command names or programs do. As a prefix
 # (`VAR=x cmd`) it makes that command unknown; as an assignment or export, everything after it.
 taint_variables:
@@ -72,7 +141,7 @@ shell_state_commands: [eval, source, ".", alias, hash, enable, exec, trap, pushd
 #                  (an entry point of the project)
 #   read_options   with one of these as first argument the wrapper only looks something up
 wrappers:
-  env: {assignments: true, value_options: [-u, --unset, -C, --chdir, -S, --split-string], unknown_options: [-C, --chdir, -S, --split-string]}
+  env: {empty: read, assignments: true, value_options: [-u, --unset, -C, --chdir, -S, --split-string], unknown_options: [-C, --chdir, -S, --split-string]}
   time: {}
   timeout: {value_options: [-s, --signal, -k, --kill-after], skip: 1}
   nohup: {}
@@ -110,8 +179,9 @@ commands:
   pwd: {effect: read}
   sleep: {effect: read}
   read: {effect: read}
-  # Without arguments `set` prints every variable (the flag `secret` of phase 3).
-  set: {effect: read, no_args: unknown}
+  # Without arguments these print every variable: flag `secret`, see `credentials`.
+  set: {effect: read}
+  printenv: {effect: read}
   uname: {effect: read}
 
   # --- reading files ----------------------------------------------------------------------
@@ -124,6 +194,9 @@ commands:
   tr: {effect: read}
   column: {effect: read}
   uniq: {effect: read, max_args: 1}
+  # Which programs use which files and ports. `-D` writes a cache, `-r` never ends. `ps` and
+  # `curl` to this machine are in the code (`_ps`, `_local_curl`).
+  lsof: {effect: read, options: {-D: unknown, -r: unknown}, patterns: {'^\+[^cdDfLw]': unknown}}
   sort: {effect: read, options: {-o: unknown, --output: unknown, --compress-program: unknown}}
   diff: {effect: read}
   cmp: {effect: read}
@@ -274,3 +347,69 @@ runners:
       test: {runner: true}
       vet: {runner: true}
       run: {runner: true}
+
+# What commands need beyond the sandbox, for interactive sessions that have one. A command that
+# runs code and that nobody was asked about starts with the network off and the credential files
+# unreadable. These lists do not have to be complete: a command that is missing fails in the
+# sandbox, and then the user is asked. Names are command keys (`npm run test`), as in "always allow".
+access:
+  # Need the network, and often keys: the user is asked, and an approved one runs outside.
+  network:
+    [curl, wget, ssh, scp, sftp, rsync, gh, glab, nc, git push, git fetch, git pull, git clone,
+     git ls-remote, npm audit, npm view, npm info, npm show, npm outdated, npm search, npm publish, npm install, npm i, npm add, npm update, pnpm add, pnpm publish,
+     yarn add, uv add, uv publish, uv pip, pip install, pip3 install, python -m pip,
+     python3 -m pip, brew, cargo publish, cargo install, docker, podman, kubectl, aws, gcloud, az]
+  # Fetch what a lock file or manifest of the project names: get the network without a question,
+  # and no credential file. Only with these arguments: another one may name an index or a package.
+  installers:
+    npm ci: &npm_flags [--ignore-scripts, --no-audit, --no-fund, --silent, -s, --omit=dev, --prefer-offline]
+    npm install: *npm_flags
+    npm i: *npm_flags
+    pnpm install: [--frozen-lockfile, --ignore-scripts, --silent, --prefer-offline, --prod]
+    yarn install: [--frozen-lockfile, --immutable, --ignore-scripts, --silent]
+    uv sync: [--frozen, --locked, --dev, --no-dev, --all-extras, --all-groups, --all-packages, -q, --quiet]
+  # May run twice: after a failure in the sandbox the user is asked to allow a second run.
+  # Patterns. Any other command is given back to the agent, which decides what to repeat.
+  repeatable:
+    [pytest, tox, ruff, mypy, pyright, tsc, eslint, "python -m pytest", "python -m unittest",
+     "python -m mypy", "python3 -m pytest", "python3 -m unittest", "python3 -m mypy",
+     "npm ci", "npm install", "npm i", "pnpm install", "yarn install", "uv sync",
+     "npm test", "pnpm test", "yarn test", "* run test", "* run test:*", "* run build",
+     "* run build:*", "* run lint", "* run lint:*", "* run typecheck", "* run type-check",
+     "* run check", "npx tsc", "npx eslint", "npx vitest", "npx jest", "npx prettier",
+     "make test", "make tests", "make check", "make lint", "make build", "make all",
+     "cargo build", "cargo check", "cargo test", "cargo clippy", "cargo fmt",
+     "go build", "go test", "go vet", mkdir, touch]
+
+# What `$(...)` can expand to, for commands where an argument could turn out to be an option.
+# Each entry is a pattern for one whole command with literal arguments. Levels, best first:
+#   token  only numbers and hashes
+#   words  no word starts with a dash
+#   lines  no line starts with a dash (a name may contain blanks, so this needs quotes)
+# Anything that is not listed can be anything. That includes names of branches and tags: git
+# does not make one that starts with a dash, but a cloned repository can bring one along.
+shapes:
+  token:
+    - 'git rev-list( (--all|--count|--merges|--no-merges|--first-parent|--reverse|--branches|--tags|-n ?\d+|-\d+|--max-count=\d+|[\w.@/][\w./~^@{}-]*))+( -- .*)?'
+    - 'git merge-base( --all)?( [\w.@/][\w./~^@{}-]*)+'
+    - 'git (log|show)( (-n ?\d+|-\d+|-s|--no-patch|--all|[\w.@/][\w./~^@{}-]*))* (--format=|--pretty=(format:|tformat:)?)%[hH]( (-n ?\d+|-\d+|-s|--no-patch|--all|[\w.@/][\w./~^@{}-]*))*( -- .*)?'
+    - 'git rev-parse( --verify| --short(=\d+)?| -q| --quiet)* (HEAD|@)[~^\d]*'
+    - 'wc -[lcwm]'
+    - 'id -[ug]'
+    - 'date \+%s'
+    - 'nproc'
+  words:
+    - 'date \+[%\w][%\w:./_-]*'
+    - 'uname( -[smr])?'
+    - 'whoami|id -un'
+  lines:
+    - 'pwd( -[PL])?'
+    - 'git rev-parse --(show-toplevel|git-dir|absolute-git-dir|git-common-dir)'
+    - 'mktemp( -d)?'
+    - 'which [\w.][\w.-]*|command -v [\w.][\w.-]*'
+    - 'find( \.?/?[\w][\w./-]*| \.)+( -(name|iname|path|type|maxdepth|mindepth) [^ ]+)*'
+  # Keep the level of what they read. `wc` above makes a number of anything.
+  filters:
+    - '(head|tail)( -n ?\d+| -\d+)?'
+    - 'sort( -[urnV]+)*'
+    - 'uniq'

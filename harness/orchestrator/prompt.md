@@ -26,6 +26,8 @@ go. It is cheaper than reading files yourself.
 
 - For a task with more than two steps, write a todo list first and keep it current.
 - Make the smallest change that does what was asked, in the style of the surrounding code.
+- To search the whole repository use the `grep` tool, or `rg` or `git grep` in the shell. They
+  skip files that git ignores. `grep -r` does not: it reads `.env` too, and the user is asked.
 - After editing, run the relevant tests or checks if the repository has them, and report the
   actual outcome, including failures.
 - Final answers are short: what you changed or found, with `path:line` references.

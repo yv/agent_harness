@@ -49,7 +49,7 @@ confirmed by whoever implements that part.
 | Guard rails | One middleware for budget, loop guard, truncation and result repair, applied to orchestrator and subagents alike | Section 5.6 |
 | Models | Each role names a model in config; OpenRouter and Anthropic supported from day one. Default profile: DeepSeek V4.1 Flash orchestrator with GLM 5.3 Flash subagents. Claude Sonnet with Haiku is a comparison profile only | `langchain-openrouter` (0.3.1), `langchain-anthropic`; section 4.1 |
 | Benchmarks | SWE-bench Verified subset is primary; Terminal-Bench 2 is secondary | Section 9.2 |
-| Benchmark host | End-to-end suites run on a Linux x86-64 server reached over ssh, with Docker as the task sandbox | Section 9.2 |
+| Benchmark host | End-to-end suites run on a Linux x86-64 server reached over ssh, with rootless Podman behind the `docker` command as the task sandbox | Section 9.2 |
 | Trace | Native append-only event log; ATIF as the primary export | Section 8 |
 | Toolchain | Python 3.12, `uv`, `pytest`, `ruff`, `pyright` | |
 
@@ -472,8 +472,13 @@ Both sit behind one `Suite` interface (`tasks()`, `run(task, bundle, profile)`, 
   remote environment.
 - **R2** A long run survives a dropped connection (started detached on the host) and can be
   re-attached or resumed; finished tasks are not rerun.
-- **R3** Task isolation is Docker: SWE-bench's published images for `swe`, Harbor's Docker
-  environment for `tb2`. A `ContainerBackend` implements `SandboxBackendProtocol` over
+- **R3** Task isolation is Docker, provided on the server by rootless Podman 5.7 (`podman-docker`,
+  `docker-compose-v2`, the user's `podman.socket`; clients of the API need
+  `DOCKER_HOST=unix:///run/user/UID/podman/podman.sock`). In `~/.config/containers/containers.conf`
+  `default_rootless_network_cmd` must be `slirp4netns`: with the default, `pasta`, Ubuntu 26.04's
+  AppArmor profile makes `docker compose up` and `podman rm` fail after a container has succeeded.
+  CPU, memory and process limits work; pinning to cores needs `cpuset` delegated by root.
+  Images are SWE-bench's published ones for `swe` and Harbor's Docker environment for `tb2`. A `ContainerBackend` implements `SandboxBackendProtocol` over
   `docker exec`, so agent tools and `ScratchWorkspace` operate inside the task container.
 - **R4** `--parallel N` bounds concurrent task containers. Bubblewrap and Firecracker are available
   on the host but not needed in v1; the backend interface is where they would plug in.
@@ -624,6 +629,7 @@ T1–T4.
 | Orchestrator stack | — | Built with `create_deep_agent`, so deepagents' default middleware and any per-provider profile it applies are part of behaviour but not of the bundle hash | Known gap; pin `deepagents` exactly, or assemble the stack ourselves |
 | Subagents (5.4), workflow (5.5) | Reproducer, fixer, ranker, reviewer, runner; `resolve_issue` | Explorer only | Owed (stage 6) |
 | Workspace (X1, X2) | Through the client when offered | Local filesystem and shell; unsaved editor buffers are not seen | Owed (stage 8) |
+| Permissions (6) | Allow-always keyed by tool and normalized argument | Built, awaiting review: a policy by class of command, credentials, keys by command and subcommand, a process sandbox (`proposals/shell_permissions_concept.md`) | Subagent requests on child sessions replaced by fixed profiles; sandbox tested on macOS and the benchmark host |
 | Trace export (T5), redaction (T7) | ATIF and OpenTelemetry exporters | Not started | Owed (stage 7) |
 | Replay (T6) | Live and deterministic | Live only | Deterministic replay owed |
 | Suites (9.1, 9.2) | `loc`, `repro`, `swe`, `tb2`; `--remote` | `loc` only, run locally | Owed (stages 6–7) |

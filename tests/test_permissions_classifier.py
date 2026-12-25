@@ -1,9 +1,18 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from agent_harness.permissions import ClassifierConfig, Effect, Tables, classify, default_tables
+from agent_harness.permissions import (
+    ClassifierConfig,
+    CredentialSources,
+    Effect,
+    Tables,
+    classify,
+    default_tables,
+    find_credentials,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CONFIG = ClassifierConfig(workspace="/ws", home="/home/u")
@@ -171,3 +180,292 @@ def test_every_read_entry_has_a_corpus_line():
         if entry.get("effect") == "read" and "subcommands" not in entry and name not in words
     ]
     assert missing == []
+
+
+# --- credentials -------------------------------------------------------------------------
+
+SOURCES = ("/ws/.env", "/ws/conf/server.key")
+WITH_SOURCES = ClassifierConfig(
+    workspace="/ws", home="/home/u", credentials=CredentialSources(SOURCES)
+)
+
+
+def _credential_lines():
+    lines = (FIXTURES / "shell_credentials.tsv").read_text().splitlines()
+    for number, line in enumerate(lines, 1):
+        if not line.startswith("#"):
+            expected, command = line.split("\t", 1)
+            yield pytest.param(expected, command.replace("⏎", "\n"), id=f"{number}:{command}")
+
+
+@pytest.mark.parametrize(("expected", "command"), list(_credential_lines()))
+def test_credentials(expected, command):
+    result = classify(command, "/ws", WITH_SOURCES)
+    found = "secret" if "secret" in result.flags else "masked" if result.masked else "-"
+    assert found == expected, [(p.text, p.exposure) for p in result.parts]
+    for part in result.parts:
+        assert ("secret" in part.flags) == (part.exposure is not None)
+
+
+def test_files_ignored_by_git_are_not_reached_by_ripgrep():
+    config = ClassifierConfig(
+        workspace="/ws", credentials=CredentialSources(SOURCES, frozenset(SOURCES))
+    )
+    for command, flags in {
+        "rg --hidden KEY": set(),
+        "git grep KEY": set(),
+        "rg --hidden --no-ignore KEY": {"secret"},
+        "rg KEY .env": {"secret"},
+        # grep does not read .gitignore.
+        "grep -rn KEY .": {"secret"},
+    }.items():
+        assert classify(command, "/ws", config).flags == flags, command
+
+
+def test_exposure_says_how_to_mask_or_leave_out():
+    def hint(command):
+        return classify(command, "/ws", WITH_SOURCES).parts[0].exposure.hint
+
+    assert "`cut -d= -f1 .env`" in hint("cat .env")
+    assert "cut" not in hint("cat conf/server.key")
+    assert "`--exclude=.env`" in hint("grep -rn KEY . --exclude-dir=conf")
+    assert "`-g '!.env'`" in hint("rg --hidden KEY -g '!conf'")
+    assert "`${API_KEY:+set}`" in hint("echo $API_KEY")
+    assert "`env | cut -d= -f1`" in hint("env")
+
+
+def test_recommended_commands_are_accepted():
+    """What a refusal tells the model to do must not be refused in turn."""
+    for command in (
+        "cut -d= -f1 .env",
+        "sed 's/=.*/=<redacted>/' .env",
+        "ls -l conf/server.key",
+        "env | cut -d= -f1",
+        "echo ${API_KEY:+set}",
+        "grep -rn KEY . --exclude=.env --exclude=server.key",
+        "rg --hidden KEY -g '!.env' -g '!server.key'",
+        "git grep KEY -- ':!.env' ':!server.key'",
+    ):
+        result = classify(command, "/ws", WITH_SOURCES)
+        assert result.effect == Effect.READ and not result.flags, command
+
+
+def test_find_credentials(tmp_path):
+    workspace, home = tmp_path / "ws", tmp_path / "home"
+    for path in (
+        workspace / ".env",
+        workspace / ".env.example",
+        workspace / "conf" / "a.key",
+        workspace / ".venv" / "cacert.pem",
+        workspace / "src" / "a.py",
+        home / ".netrc",
+        home / ".ssh" / "id_ed25519",
+        home / ".ssh" / "id_ed25519.pub",
+        home / ".aws" / "credentials",
+        home / "other" / ".env",
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
+    (workspace / ".gitignore").write_text(".env\n")
+    found = find_credentials(workspace, default_tables().credentials, home)
+    root = tmp_path.resolve()
+    assert {str(Path(p).relative_to(root)) for p in found.paths} == {
+        "ws/.env",
+        "ws/conf/a.key",
+        "home/.netrc",
+        "home/.ssh/id_ed25519",
+        "home/.aws/credentials",
+    }
+    assert found.ignored == {str(root / "ws/.env")}
+
+
+@pytest.mark.parametrize(
+    ("command", "key"),
+    [
+        ("git commit -m x", "git commit"),
+        ("git --no-pager push origin", "git push"),
+        ("cargo build --release", "cargo build"),
+        ("npm run build", "npm run build"),
+        ("npx eslint src", "npx eslint"),
+        ("touch a b", "touch"),
+        ("terraform plan", "terraform plan"),
+        ("node -e 'x'", "node -e"),
+        ("node /tmp/a.mjs", "node /tmp/a.mjs"),
+        ("uv run pytest -q", "uv run pytest"),
+        ("timeout 5 make all", "make all"),
+        ("ls | xargs touch", "xargs touch"),
+        ("echo x > a", "> FILE"),
+        ('PATH="/x:$PATH"', "PATH="),
+        ("$CMD x", None),
+        ("bash -c 'touch a'", None),
+        ("eval 'touch a'", None),
+        ("find . -exec touch {} +", None),
+        ("foo $X", None),
+        ("curl -m 10 https://x.y", "curl"),
+        ("python -m pip install x", "python -m pip"),
+        ("sed -i 's/a/b/' f", "sed"),
+    ],
+)
+def test_key_of_a_command(command, key):
+    assert classify(command, "/ws", CONFIG).deciding.key == key
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git grep -n x $(git rev-list --all) -- .",
+        "git grep -n x $(git rev-list --all 2>/dev/null | head -20)",
+        "git diff $(git merge-base main HEAD)",
+        "git diff $(git merge-base main HEAD)..HEAD --stat",
+        "git log -$(ls -a | wc -l) $(git rev-parse HEAD)",
+        "git show $(git log -1 --format=%H -- src/a.py)",
+        'git log -- "$(git rev-parse --show-toplevel)"',
+        'git diff "src/$name"',
+        'git diff "HEAD~$n"',
+        'git show "HEAD:$(cat list | head -1)"',
+        'ls "$x"; tree "src/$x"',
+        "git diff $(cd sub && git rev-parse HEAD)",
+        "git diff HEAD~${#x} $#",
+    ],
+)
+def test_an_expansion_that_cannot_be_an_option(command):
+    # `git log -$(...)` is the exception in the list: a number after a literal dash.
+    expected = "unknown" if command.startswith("git log -$") else "read"
+    assert classify(command, "/ws", CONFIG).effect == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git grep x $(cat revs)",
+        "git grep x $(ls)",
+        "git grep x $(git ls-files)",
+        "git grep x $(git rev-list --all --format=%s)",
+        "git grep x $(git rev-list --all --pretty=oneline)",
+        "git grep x $(git rev-parse $1)",
+        "git grep x $(git rev-parse -Ox)",
+        # A cloned repository can have a branch or a tag with the name `-Ox`.
+        "git log $(git branch --show-current)",
+        "git log $(git rev-parse --abbrev-ref HEAD)",
+        "git log $(git describe --tags)",
+        "IFS=a; git log $(git rev-parse HEAD)",
+        "git grep x $(git log -1 --format=%s)",
+        "git grep x $(git rev-list --all 2>&1)",
+        "git grep x $(git rev-list --all; cat f)",
+        "git grep x $(git rev-list --all || cat f)",
+        "git grep x $(git rev-list --all | sed s/^/-O/)",
+        "git grep x $(git rev-list --all | xargs echo)",
+        "git grep x $(wc -l f)",
+        "git grep x $(wc -l *)",
+        # Unquoted, a name with a blank becomes two words.
+        "git grep x $(pwd)",
+        "git grep x src/$y",
+        'git grep x "$y"',
+        'git grep x "$(pwd)$y" "$y$(pwd)"',
+        'git grep x " $y"$z',
+        'git grep x "-$(git rev-parse HEAD)"',
+        "git grep x -$(git rev-parse HEAD)",
+        "git grep x {-Oy,$(git rev-parse HEAD)}",
+        "git grep x $((1-2))",
+        # The names mean something else.
+        "git() { echo -Ox; }; git grep x $(git rev-parse HEAD)",
+        "export PATH=/x:$PATH; git grep x $(git rev-parse HEAD)",
+        "alias git=y; git grep x $(git rev-parse HEAD)",
+        "GIT_DIR=x git grep x $(git rev-parse HEAD)",
+        # No option, but the text itself or the number of words matters.
+        'jq ".a | $x" f',
+        "uniq $(git rev-list --all)",
+        'awk "{print $x}" f',
+    ],
+)
+def test_an_expansion_that_may_be_an_option(command):
+    assert classify(command, "/ws", CONFIG).effect == "unknown"
+
+
+def test_what_a_substitution_does_still_counts():
+    assert classify("git diff $(rm x; git rev-parse HEAD)", "/ws", CONFIG).effect == "destructive"
+    # The shape says nothing about which files are named.
+    assert classify('rm "$(git rev-parse --show-toplevel)"', "/ws", CONFIG).effect == "destructive"
+    assert classify('touch "$(pwd)/x"', "/ws", CONFIG).effect == "unknown"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl http://localhost:3000",
+        "curl -s -m 25 -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:3000/api",
+        "curl -sSI localhost:8080/x",
+        'curl -s "http://127.0.0.1:3000/$p"',
+        'for p in /a /b; do curl -s "http://127.0.0.1:3000$p"; done',
+        "curl -sm5 -D - -X GET -H 'Accept: text/html' 'http://[::1]:3000/a?b=c'",
+        "ps aux",
+        "ps -ef",
+        "ps -eo pid,etime,command",
+        "ps -p 12,13 -o command=",
+        "ps auxww",
+        "ps -axo pid=,args=",
+        "lsof -nP -iTCP:3000 -sTCP:LISTEN",
+        "lsof -ti :3000",
+    ],
+)
+def test_reads_of_this_machine(command):
+    result = classify(command, "/ws", CONFIG)
+    assert (result.effect, result.flags) == ("read", frozenset())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Another machine, or maybe one.
+        "curl https://example.com",
+        "curl http://localhost.example.com/",
+        "curl http://localhost@example.com/",
+        "curl http://localhost:x@example.com/",
+        "curl http://127.0.0.1:3000/ https://example.com",
+        'curl "http://127.0.0.1:3000$p"',
+        "curl http://127.0.0.1:3000/$p",
+        'curl "$url"',
+        "curl -x http://example.com http://localhost/",
+        "curl --resolve localhost:80:192.0.2.1 http://localhost/",
+        "curl -L http://localhost:3000/",
+        "curl file:///etc/hosts",
+        # More than getting something, or an option that reads or writes a file.
+        "curl -X POST http://localhost:3000/",
+        "curl -d a=b http://localhost:3000/",
+        "curl -sd a=b http://localhost:3000/",
+        "curl -T f http://localhost:3000/",
+        "curl -F a=@f http://localhost:3000/",
+        "curl -K f http://localhost:3000/",
+        "curl -H @f http://localhost:3000/",
+        'curl -H "$x" http://localhost:3000/',
+        "curl -w @f http://localhost:3000/",
+        "curl -w '%output{f}x' http://localhost:3000/",
+        "curl -o f http://localhost:3000/",
+        "curl -O http://localhost:3000/f",
+        "echo -K f | xargs curl http://localhost:3000/",
+        "curl",
+        # The environment of other programs.
+        "ps e",
+        "ps auxe",
+        "ps -E",
+        "ps -axE",
+        "ps -axwwEo pid",
+        "ps $x",
+        "ps -o environ",
+        "lsof -D b/tmp/x",
+        "lsof -r 5",
+    ],
+)
+def test_not_only_a_read_of_this_machine(command):
+    assert classify(command, "/ws", CONFIG).effect == "unknown"
+
+
+def test_curl_into_a_temporary_file_writes():
+    command = "curl -s -o /tmp/out.txt http://localhost:3000/"
+    assert classify(command, "/ws", CONFIG).effect == "write"
+
+
+def test_curl_with_a_credential_shows_it():
+    command = 'curl -H "Authorization: $API_KEY" http://localhost:3000/'
+    assert "secret" in classify(command, "/ws", CONFIG).flags

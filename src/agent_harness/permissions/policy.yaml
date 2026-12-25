@@ -3,7 +3,8 @@
 # not part of the bundle. Design: proposals/shell_permissions_concept.md.
 #
 # Decisions: allow | ask | refuse. A command gets the strictest decision among its effect and
-# its flags. `ask` exists only where somebody can be asked.
+# its flags. `ask` exists only where somebody can be asked. The flags: `secret` shows a
+# credential, `protected` writes a policy file, `git_config` writes git hooks or configuration.
 
 # The orchestrator, by session mode (ask, accept_edits, auto) or, for a run without a user,
 # by its permissions setting (strict, liberal).
@@ -15,6 +16,7 @@ orchestrator:
     destructive: ask
     secret: ask
     protected: ask
+    git_config: ask
   accept_edits:
     read: allow
     write: allow
@@ -22,6 +24,7 @@ orchestrator:
     destructive: ask
     secret: ask
     protected: ask
+    git_config: ask
   auto:
     read: allow
     write: allow
@@ -29,6 +32,7 @@ orchestrator:
     destructive: ask
     secret: ask
     protected: ask
+    git_config: ask
   strict:
     read: allow
     write: allow
@@ -36,6 +40,7 @@ orchestrator:
     destructive: refuse
     secret: refuse
     protected: refuse
+    git_config: refuse
   # Only inside a sandbox. `unknown` and `destructive` commands run and are recorded.
   liberal:
     read: allow
@@ -44,6 +49,7 @@ orchestrator:
     destructive: allow
     secret: refuse
     protected: refuse
+    git_config: refuse
 
 # Shell profile of each subagent: none | read | scratch. A subagent that is not listed has
 # `none`. `scratch` applies only where the subagent works in a scratch copy of the workspace;

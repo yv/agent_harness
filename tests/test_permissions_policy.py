@@ -6,6 +6,7 @@ import pytest
 
 from agent_harness.headless import headless_permissions
 from agent_harness.permissions import (
+    CredentialSources,
     Decision,
     PolicyError,
     default_policy,
@@ -233,3 +234,338 @@ def test_headless_setting():
     assert setting is None and "--no-sandbox" in problem
     setting, problem = headless_permissions("liberal", sandboxed=False, no_sandbox=True)
     assert setting is None and "not offered without a sandbox" in problem
+
+
+def test_keys_for_always_allow():
+    policy = default_policy()
+    ask = policy.orchestrator_gate("ask", "/ws")
+    edits = policy.orchestrator_gate("accept_edits", "/ws")
+    line = 'export PATH="/x:$PATH"; cd src && ls && touch a && node -v'
+    # What follows a change of PATH is judged by its own class once that change is allowed.
+    assert edits.check(line).keys == (("PATH=", "unknown"), ("node", "unknown"))
+    assert ask.check(line).keys == (("PATH=", "unknown"), ("touch", "write"), ("node", "unknown"))
+    for command in (
+        "touch a && rm b",
+        "cat .env",
+        "touch a; echo $API_KEY",
+        "alias ls=rm; ls a",
+        "read PATH; ls",
+        "source x.sh && $CMD",
+        "echo x > /etc/x",
+    ):
+        verdict = ask.check(command)
+        assert verdict.decision == Decision.ASK and verdict.keys == (), command
+
+
+def test_a_credential_is_named_before_an_unknown_command():
+    gate = default_policy().orchestrator_gate("ask", "/ws")
+    verdict = gate.check("cat .env && hostname")
+    assert verdict.request_text() == "`cat .env` exposes credentials"
+    assert verdict.event()["parts"][0]["exposes"] == ".env"
+    text = default_policy().orchestrator_gate("strict", "/ws").check("cat .env").refusal_text()
+    assert "`cut -d= -f1 .env`" in text
+
+
+def test_a_search_says_which_file_it_includes():
+    sources = CredentialSources(("/ws/.env",), frozenset({"/ws/.env"}))
+    gate = default_policy().orchestrator_gate("ask", "/ws", credentials=sources)
+    verdict = gate.check(f"cat README.md && grep -rn '{'long|' * 60}' --exclude-dir=.git . | head")
+    text = verdict.request_text()
+    assert text.startswith(
+        "This search includes `.env`, so matching lines would show its values: `grep -rn"
+    )
+    assert "Leave it out with `--exclude=.env`." in verdict.rejection_text()
+    assert gate.check("rg -n KEY").decision == gate.check("git grep KEY").decision == "allow"
+    # A file that is named, and a question that is not about credentials.
+    assert gate.check("cat .env").request_text() == "`cat .env` exposes credentials"
+    assert "`cut -d= -f1 .env`" in gate.check("cat .env").rejection_text()
+    assert gate.check("rm x").rejection_text() is None
+
+
+def test_credentials_by_mode():
+    policy = default_policy()
+    expected = {"ask": "ask", "accept_edits": "ask", "auto": "ask"}
+    for setting, decision in {**expected, "strict": "refuse", "liberal": "refuse"}.items():
+        gate = policy.orchestrator_gate(setting, "/ws")
+        assert gate.check("cat .env").decision == decision
+        assert gate.check("cut -d= -f1 .env").decision == "allow"
+        assert gate.check_call("read_file", {"file_path": "/ws/.env"}).decision == decision
+        assert gate.check_call("read_file", {"file_path": "/ws/.env.example"}) is None
+    helper = dataclasses.replace(policy, subagents={"helper": "scratch"})
+    gate = helper.subagent_gate("helper", "/ws", scratch_workspace=True, liberal=True)
+    assert gate.check("cat .env").decision == "refuse"
+    assert gate.check_call("read_span", {"path": "/.env"}).decision == "refuse"
+
+
+def test_the_delete_tool_is_decided_like_rm():
+    policy = default_policy()
+    for setting in ("ask", "accept_edits", "auto", "strict", "liberal"):
+        gate = policy.orchestrator_gate(setting, "/ws")
+        for path in ("/ws/a.txt", "/tmp/a.txt"):
+            verdict = gate.check_call("delete", {"file_path": path})
+            assert verdict.decision == gate.check(f"rm {path}").decision, (setting, path)
+        assert verdict.keys == ()
+
+
+def test_delete_in_a_workspace_below_tmp_is_not_temporary():
+    gate = default_policy().orchestrator_gate("strict", "/tmp/ws")
+    for path in (".env", "/tmp/ws/a", "/tmp/ws"):
+        assert gate.check_call("delete", {"file_path": path}).decision == "refuse"
+    assert gate.check_call("delete", {"file_path": "/tmp/x"}).decision == "allow"
+
+
+def test_file_behind_a_link_is_still_a_credential(tmp_path):
+    (tmp_path / ".env").write_text("A=1\n")
+    (tmp_path / "settings").symlink_to(tmp_path / ".env")
+    gate = default_policy().orchestrator_gate("strict", tmp_path)
+    assert gate.check_call("read_file", {"file_path": "settings"}).decision == "refuse"
+
+
+# --- access in the sandbox ----------------------------------------------------------------
+
+
+def _contained(mode="accept_edits"):
+    return default_policy().orchestrator_gate(mode, "/ws", contained=True)
+
+
+@pytest.mark.parametrize(
+    ("command", "decision", "access", "keys"),
+    [
+        # Code of the project: runs, with nothing.
+        ("npm test", "allow", set(), ("npm test",)),
+        ("uv run pytest -q 2>&1 | tail -5", "allow", set(), ("uv run pytest",)),
+        # What the line itself says needs no sandbox.
+        ("git commit -m x", "allow", set(), ()),
+        ("mkdir a && ls", "allow", set(), ()),
+        # Installers get the network, but not for other code and not with other settings.
+        ("npm ci", "allow", {"network"}, ("npm ci",)),
+        ("cd web && npm ci --no-audit 2>&1 | tail", "allow", {"network"}, ("npm ci",)),
+        ("uv sync --frozen", "allow", {"network"}, ("uv sync",)),
+        ("npm ci && npm test", "ask", {"network"}, ("npm ci", "npm test")),
+        ("export UV_INDEX_URL=http://x; uv sync", "ask", {"network"}, ("uv sync",)),
+        ("UV_INDEX_URL=http://x uv sync", "ask", set(), ()),
+        ("npm ci --registry=http://x", "ask", set(), ()),
+        ("npm install left-pad", "ask", set(), ()),
+        ("npm ci $X", "ask", set(), ()),
+        ("npm() { ./x; }; npm ci", "ask", set(), ()),
+    ],
+)
+def test_what_a_command_starts_with(command, decision, access, keys):
+    verdict = _contained().check(command)
+    assert (verdict.decision, verdict.access, verdict.access_keys) == (decision, access, keys)
+
+
+def test_installers_and_network_commands_without_a_sandbox_are_as_before():
+    policy = default_policy()
+    for command in ("npm ci", "uv sync"):
+        assert policy.orchestrator_gate("accept_edits", "/ws").check(command).decision == "ask"
+        assert policy.orchestrator_gate("strict", "/ws").check(command).decision == "refuse"
+        assert _contained("ask").check(command).decision == "ask"
+    for command in ("curl https://x.y", "git push", "npm install left-pad"):
+        assert policy.orchestrator_gate("auto", "/ws").check(command).decision == "allow"
+        verdict = _contained("auto").check(command)
+        assert verdict.decision == "ask" and verdict.code == () and len(verdict.keys) == 1
+        assert verdict.request_text() == f"`{command}` uses the network"
+
+
+def test_requested_access_is_asked_for_with_its_consequences():
+    def ask(command, *access):
+        return _contained().check_call("execute", {"command": command, "access": list(access)})
+
+    assert ask("npm test", "network").request_text() == (
+        "`npm test` asks for the network. The command still cannot read the credential files or "
+        "write outside the workspace."
+    )
+    assert "goes to the model provider" in ask("npm test", "credentials").request_text()
+    both = ask("npm test", "network", "credentials")
+    assert "could send the credentials anywhere" in both.request_text()
+    # An installer has the network already, so this is the same combination.
+    assert "could send the credentials anywhere" in ask("npm ci", "credentials").request_text()
+    assert ask("npm test", "outside", "network").wants == {"outside"}
+    assert ask("npm test", "sudo").decision == "allow"
+    assert ask("npm ci", "network").decision == "allow"
+    # Nothing to give to a command that is not in the sandbox, or that is asked for anyway.
+    assert ask("git commit -m x", "network").decision == "allow"
+    assert ask("cat .env", "credentials").code == ()
+    # Access is a question about the command name, not about its class.
+    assert ask("npm test", "network").keys == ()
+
+
+def test_allowing_a_path_does_not_let_the_code_after_it_out():
+    verdict = _contained().check('export PATH="/x:$PATH"; npm test')
+    assert verdict.decision == "ask" and verdict.keys == (("PATH=", "unknown"),)
+    assert verdict.access_keys == ("npm test",) and verdict.access == set()
+
+
+def test_which_lines_may_run_twice():
+    policy = default_policy()
+    gate = _contained("auto")
+    for command, twice in {
+        "npm test": True,
+        "cd a && export PATH=/x:$PATH && npm run test:unit > /tmp/o 2>&1; tail /tmp/o": True,
+        "uv run pytest | tail": True,
+        "make test": True,
+        "npm test >> log": False,
+        "make": False,
+        "make deploy": False,
+        "npm run deploy": False,
+        "node x.js": False,
+        "npm version patch && npm test": False,
+        "git commit -m x && npm test": False,
+    }.items():
+        assert policy.access.is_repeatable(gate.classify(command)) is twice, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo x > .git/hooks/pre-commit",
+        "cp x .git/hooks/",
+        "cp -r hooks .git",
+        "mv .git g",
+        "ln -s .git g",
+        "cd .git && touch hooks/pre-commit",
+        "chmod +x .git/h*/pre-commit",
+        "chmod +x .g*/hooks",
+        "touch .GIT/Config",
+        "tee .git/config",
+        "tee sub/.git/hooks/pre-commit",
+        "tee .git/modules/a/hooks/pre-commit",
+        "echo ../x > .git/commondir",
+        "git config core.hooksPath x",
+        "git config --global alias.x '!y'",
+        "git -C sub config core.pager x",
+        "git config --unset a.b",
+        "git config set a.b c",
+        "git config $X",
+        "bash -c 'git config a.b c'",
+    ],
+)
+def test_git_hooks_and_configuration_are_always_asked_for(command):
+    policy = default_policy()
+    for contained in (False, True):
+        for mode in ("ask", "accept_edits", "auto"):
+            verdict = policy.orchestrator_gate(mode, "/ws", contained=contained).check(command)
+            assert verdict.decision == "ask" and verdict.keys == () and verdict.code == ()
+    for setting in ("strict", "liberal"):
+        assert policy.orchestrator_gate(setting, "/ws").check(command).decision == "refuse"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp a.txt .",
+        "chmod +x *",
+        "touch .gitignore .github/config",
+        "cat .git/config",
+        "cp .git/hooks/pre-commit.sample x",
+        "git config user.name",
+        "git config --get remote.origin.url",
+        "git commit -m config",
+        "git add config hooks",
+        "mkdir hooks config",
+    ],
+)
+def test_what_is_not_git_configuration(command):
+    result = default_policy().orchestrator_gate("auto", "/ws").check(command).classification
+    assert "git_config" not in result.flags
+
+
+def test_file_tools_on_git_hooks(tmp_path):
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / ".git" / "hooks")
+    policy = default_policy()
+    for tool in ("write_file", "edit_file", "delete"):
+        for path in (".git/hooks/pre-commit", str(tmp_path / ".git/config"), "link/pre-commit"):
+            for mode in ("ask", "accept_edits", "auto"):
+                verdict = policy.orchestrator_gate(mode, tmp_path).check_call(
+                    tool, {"file_path": path}
+                )
+                assert verdict.decision == "ask" and verdict.keys == ()
+            verdict = policy.orchestrator_gate("liberal", tmp_path).check_call(
+                tool, {"file_path": path}
+            )
+            assert verdict.decision == "refuse"
+    gate = policy.orchestrator_gate("auto", tmp_path)
+    assert gate.check_call("write_file", {"file_path": ".github/config"}) is None
+
+
+NODE = "/home/me/.fnm/v22/bin"
+
+
+@pytest.mark.parametrize(
+    ("command", "known"),
+    [
+        (f"export PATH={NODE}:$PATH && node_modules/x; git status", True),
+        (f'PATH="{NODE}:${{PATH}}"; git status', True),
+        (f"PATH={NODE}:$PATH git status", True),
+        (f"export PATH={NODE}/:/usr/bin; git status", True),
+        (f"export PATH=/evil:{NODE}:$PATH; git status", False),
+        (f"export PATH=.:{NODE}; git status", False),
+        (f"export PATH={NODE}/../x:$PATH; git status", False),
+        ("export PATH=$X:$PATH; git status", False),
+        ("export PATH=$(pwd):$PATH; git status", False),
+        ("export PATH=; git status", False),
+        (f"export PATH=/evil:$PATH; export PATH={NODE}:$PATH; git status", False),
+        (f"LD_PRELOAD={NODE} git status", False),
+    ],
+)
+def test_a_directory_that_is_in_the_path_already(command, known):
+    gate = default_policy().orchestrator_gate("ask", "/ws", path=f"{NODE}:/usr/bin:/bin")
+    parts = gate.check(command).classification.parts
+    assert (parts[-1].effect == "read") is known
+    # Without knowing the shell's `PATH`, every change of it counts.
+    gate = default_policy().orchestrator_gate("ask", "/ws")
+    assert gate.check(command).classification.parts[-1].effect == "unknown"
+
+
+def test_the_question_is_about_what_is_not_allowed_yet():
+    gate = default_policy().orchestrator_gate("accept_edits", "/ws", contained=True)
+    verdict = gate.check("export PATH=/x:$PATH; foo; bar | tail")
+    assert "`foo`" in verdict.request_text()
+    left = verdict.without(lambda key: key[0] in ("PATH=", "foo"))
+    assert "`bar`" in left.request_text() and [p.text for p in left.asked] == ["bar"]
+    assert verdict.without(lambda key: False) == verdict
+    # Never settled by an earlier answer.
+    verdict = gate.check("rm x; foo")
+    assert "`rm x`" in verdict.without(lambda key: True).request_text()
+
+
+def test_only_the_command_that_needs_the_network_asks_for_it():
+    gate = default_policy().orchestrator_gate("accept_edits", "/ws", contained=True)
+    verdict = gate.check("export PATH=/x:$PATH; npm install 2>&1 | tail -25")
+    assert verdict.access_keys == ("npm install",) and "tail" not in verdict.request_text()
+
+
+@pytest.mark.parametrize(
+    ("command", "decision", "outside"),
+    [
+        ("ps -ef | grep node | head", "allow", True),
+        ("ps -ef; cat $f", "ask", True),
+        ("ps -ef; npm test", "ask", True),
+        ("ps -ef; foo", "ask", False),
+        ("curl -s http://localhost:3000/", "allow", True),
+        # The server that the line starts is in the sandbox with it.
+        ("(npm run dev &) ; sleep 5; curl -s http://localhost:3000/", "allow", False),
+        ("git status", "allow", False),
+    ],
+)
+def test_reads_that_the_sandbox_cannot_serve(command, decision, outside):
+    options = {"contained": True, "trial": True}
+    keys = ("ps", "curl localhost")
+    policy = default_policy()
+    gate = policy.orchestrator_gate("accept_edits", "/ws", unsandboxed=keys, **options)
+    verdict = gate.check(command)
+    assert (verdict.decision, verdict.outside) == (decision, outside)
+    assert not verdict.trial
+    if verdict.outside:
+        assert verdict.keys == ()
+    # Where the sandbox can serve them, they stay inside.
+    gate = policy.orchestrator_gate("accept_edits", "/ws", **options)
+    assert not gate.check(command).outside
+
+
+def test_curl_to_this_machine_is_not_the_network():
+    gate = default_policy().orchestrator_gate("auto", "/ws", contained=True)
+    assert gate.check("curl -s http://localhost:3000/").decision == "allow"
+    assert gate.check("curl -s https://example.com/").decision == "ask"

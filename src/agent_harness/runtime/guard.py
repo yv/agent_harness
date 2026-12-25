@@ -20,7 +20,7 @@ from agent_harness.models import usage_from_message
 
 # Tools that change the workspace. A different call to one of them means the state moved
 # on, so earlier calls may legitimately be repeated afterwards.
-MUTATING_TOOLS = frozenset({"write_file", "edit_file", "execute"})
+MUTATING_TOOLS = frozenset({"write_file", "edit_file", "delete", "execute"})
 
 Span = tuple[str, int, int]
 

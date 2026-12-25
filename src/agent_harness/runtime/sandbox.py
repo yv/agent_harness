@@ -1,0 +1,739 @@
+"""Run the agent's shell commands inside the operating system's process sandbox.
+
+`Limits` is the one description of what a command may do: write to the workspace and a
+temporary directory of the run, read everything except credential files (and, in a run
+without a user, the policy files), and reach the network only if the run asks for it.
+`Seatbelt` (macOS) and `Bubblewrap` (Linux) translate it. `SandboxedShellBackend` applies it
+to every command, unless the permission middleware lets one out (`shell_access`).
+
+The classifier decides whether to ask; the sandbox bounds what a command can do, whatever it
+is. Design: proposals/shell_permissions_concept.md, section "Sandbox for local runs".
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from functools import cache
+from pathlib import Path
+from typing import Any, Protocol
+
+from deepagents.backends import LocalShellBackend
+from deepagents.backends.local_shell import _CommandCancelled
+from deepagents.backends.protocol import ExecuteResponse
+
+from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK
+from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
+
+SEATBELT = "/usr/bin/sandbox-exec"
+
+# Sockets through which a command could have another process act for it, outside the sandbox.
+_SOCKETS = (
+    "/run/docker.sock",
+    "/var/run/docker.sock",
+    "/run/podman/podman.sock",
+    "/run/containerd/containerd.sock",
+)
+_USER_SOCKETS = (
+    ".docker/run/docker.sock",
+    ".colima/default/docker.sock",
+    ".orbstack/run/docker.sock",
+)
+
+_LOGINS = (
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker/config.json",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".config/gh",
+    ".config/gcloud",
+)
+
+
+# Bash keeps a here-document in a file of its own in /tmp, whatever `TMPDIR` says.
+_HERE_DOCUMENTS = (
+    r'(allow file-write* (regex #"^/private/(var/)?tmp/sh-thd-[0-9]+$"))',
+    '(allow file-write-data (literal "/private/tmp") (literal "/private/var/tmp"))',
+)
+
+# The services of macOS that ordinary programs need: names of users, the log, notifications
+# about changed settings. Every other one stays closed, in all sandboxes: the clipboard, the
+# keychain, preferences, starting applications.
+_SERVICES = (
+    "com.apple.logd",
+    "com.apple.system.logger",
+    "com.apple.system.notification_center",
+    "com.apple.system.opendirectoryd.libinfo",
+    "com.apple.system.opendirectoryd.membership",
+    "com.apple.bsd.dirhelper",
+)
+# Outside a trial also watching files, for development servers and test runners.
+_WATCHING = ("com.apple.FSEvents",)
+# With the network: name servers, proxies and the check of certificates.
+_NETWORKING = (
+    "com.apple.SystemConfiguration.DNSConfiguration",
+    "com.apple.SystemConfiguration.configd",
+    "com.apple.dnssd.service",
+    "com.apple.networkd",
+    "com.apple.trustd",
+    "com.apple.trustd.agent",
+    # The same for the system's curl.
+    "com.apple.TrustEvaluationAgent",
+)
+# Asked for in passing by Node, Ruby and curl, which do the same without an answer.
+_TRIAL_IGNORED = (
+    "com.apple.coreservices.launchservicesd",
+    "com.apple.analyticsd.messagetracer",
+    "com.apple.SystemConfiguration.configd",
+    # The name servers. Asking one is use of the network, and that is noticed.
+    "com.apple.SystemConfiguration.DNSConfiguration",
+    # Every program tries it while somebody follows the system's log, as a trial does.
+    "com.apple.diagnosticd",
+)
+# Longer than nearly every read; a command that waits for something ends here.
+TRIAL_SECONDS = 30
+
+
+@dataclass(frozen=True)
+class Limits:
+    """What a command in the sandbox may do. All paths are real paths."""
+
+    workspace: str
+    # Temporary directory of the run; also `TMPDIR` of the commands.
+    tmp: str
+    # Files that cannot be read, moved away or linked to.
+    unreadable: tuple[str, ...] = ()
+    # Files and directories inside the workspace that cannot be written.
+    read_only: tuple[str, ...] = ()
+    # Paths that cannot be moved or removed, though what is in them can be written.
+    pinned: tuple[str, ...] = ()
+    sockets: tuple[str, ...] = ()
+    # Files and directories in the home directory that hold logins of other tools. They cannot
+    # be read while the network is on.
+    logins: tuple[str, ...] = ()
+    network: bool = False
+    # Whether /tmp itself can be written too: in an interactive session the policy treats it
+    # as temporary state, and its commands use it (`npm test > /tmp/out.txt`).
+    shared_tmp: bool = False
+    # Servers on this machine, with the network off: to listen, and to connect to them. With
+    # `bwrap` a command has a loopback of its own and reaches only what it started itself.
+    localhost: bool = False
+
+    @property
+    def writable(self) -> tuple[str, ...]:
+        return (self.workspace, self.tmp)
+
+
+class Sandbox(Protocol):
+    name: str
+    # Reads that do not work inside, by the classifier's key.
+    unsandboxed: tuple[str, ...]
+    limits: Limits
+
+    def wrap(
+        self,
+        command: str,
+        readable: frozenset[str] = frozenset(),
+        *,
+        network: bool = False,
+        interactive: bool = False,
+        localhost: bool = False,
+    ) -> str:
+        """The command line that runs `command` inside. The options lift limits for this one
+        command: `readable` for these files, the network, servers on this machine, and with
+        `interactive` those and writing to /tmp."""
+
+
+def _environment(limits: Limits, tmp: str) -> list[str]:
+    cache_dir = f"{tmp}/cache"
+    return [
+        "/usr/bin/env",
+        "-u",
+        "SSH_AUTH_SOCK",
+        f"TMPDIR={tmp}",
+        f"TMP={tmp}",
+        f"TEMP={tmp}",
+        # The caches in the home directory cannot be written.
+        f"XDG_CACHE_HOME={cache_dir}",
+        f"npm_config_cache={cache_dir}/npm",
+        f"GOCACHE={cache_dir}/go-build",
+        # Without a network they would otherwise try again, npm for minutes. And npm asks for
+        # its own latest version, whatever the command is.
+        *(
+            []
+            if limits.network
+            else [
+                "npm_config_fetch_retries=0",
+                "npm_config_update_notifier=false",
+                "UV_HTTP_RETRIES=0",
+            ]
+        ),
+    ]
+
+
+def _lifted(limits: Limits, network: bool, interactive: bool, localhost: bool) -> Limits:
+    return replace(
+        limits,
+        network=limits.network or network,
+        shared_tmp=limits.shared_tmp or interactive,
+        localhost=limits.localhost or interactive or localhost,
+    )
+
+
+def _names(services: tuple[str, ...]) -> str:
+    return " ".join(f'(global-name "{s}")' for s in services)
+
+
+class Seatbelt:
+    name = "seatbelt"
+    unsandboxed = ("ps",)  # it has special rights, and cannot start
+
+    def __init__(self, limits: Limits, denied_file: str = "") -> None:
+        self.limits = limits
+
+    @staticmethod
+    def _quoted(path: str) -> str:
+        return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def profile(self, readable: frozenset[str] = frozenset()) -> str:
+        limits = self.limits
+
+        def rule(action: str, matcher: str, paths: tuple[str, ...]) -> list[str]:
+            targets = " ".join(f"({matcher} {self._quoted(p)})" for p in paths)
+            return [f"({action} {targets})"] if paths else []
+
+        devices = ("/dev/null", "/dev/zero", "/dev/tty", "/dev/dtracehelper")
+        hidden = tuple(p for p in limits.unreadable if p not in readable)
+        # The last rule that matches decides.
+        lines = [
+            "(version 1)",
+            "(allow default)",
+            "(deny file-write*)",
+            *rule("allow file-write*", "subpath", limits.writable),
+            *rule("allow file-write*", "subpath", ("/private/tmp",) if limits.shared_tmp else ()),
+            *rule("allow file-write*", "literal", devices),
+            '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
+            *_HERE_DOCUMENTS,
+            *rule("deny file-write*", "subpath", limits.read_only),
+            # Metadata stays visible, so `ls -l` and `test -f` work.
+            *rule("deny file-read-data", "literal", hidden),
+            # Otherwise `mv .env x && cat x` reads it.
+            *rule("deny file-write-unlink file-link", "literal", limits.unreadable),
+            *rule("deny file-write-unlink", "literal", limits.pinned),
+            # Other programs of the user are neither stopped nor asked to act.
+            "(deny signal)",
+            "(allow signal (target same-sandbox))",
+            "(deny appleevent-send)",
+            "(deny job-creation)",
+            "(deny lsopen)",
+            "(deny mach-lookup)",
+            f"(allow mach-lookup {_names(_SERVICES + _WATCHING)})",
+        ]
+        if limits.network:
+            lines.append(f"(allow mach-lookup {_names(_NETWORKING)})")
+            lines += rule("deny network-outbound", "literal", limits.sockets)
+            lines += rule("deny file-read-data", "subpath", limits.logins)
+        else:
+            # This includes the system's resolver: a name to look up can carry data out.
+            lines.append("(deny network*)")
+            if limits.localhost:
+                lines += [
+                    '(allow network-bind network-inbound (local ip "localhost:*"))',
+                    '(allow network-outbound (remote ip "localhost:*"))',
+                    # Unix sockets that the command makes itself (test runners do).
+                    *rule("allow network*", "subpath", limits.writable),
+                ]
+        return "\n".join(lines)
+
+    def wrap(
+        self,
+        command: str,
+        readable: frozenset[str] = frozenset(),
+        *,
+        network: bool = False,
+        interactive: bool = False,
+        localhost: bool = False,
+    ) -> str:
+        limits = _lifted(self.limits, network, interactive, localhost)
+        return shlex.join(
+            [
+                *_environment(limits, limits.tmp),
+                SEATBELT,
+                "-p",
+                Seatbelt(limits).profile(readable),
+                "/bin/sh",
+                "-c",
+                command,
+            ]
+        )
+
+    @staticmethod
+    @cache
+    def _special_programs() -> tuple[str, ...]:
+        out = []
+        for directory in ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec"):
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    status = entry.stat(follow_symlinks=False)
+                    special = status.st_mode & (stat.S_ISUID | stat.S_ISGID)
+                    if special and stat.S_ISREG(status.st_mode):
+                        out.append(entry.path)
+        return tuple(sorted(out))
+
+    def trial_profile(self, tag: str) -> str:
+        """Read files and start programs, and nothing else. Denials are logged with `tag`."""
+        limits = self.limits
+        logged = f'(with message "{tag}")'
+
+        hidden = " ".join(
+            [
+                *(f"(literal {self._quoted(p)})" for p in limits.unreadable),
+                *(f"(subpath {self._quoted(p)})" for p in limits.logins),
+            ]
+        )
+        special = " ".join(f"(literal {self._quoted(p)})" for p in self._special_programs())
+        return "\n".join(
+            [
+                "(version 1)",
+                f"(deny default {logged})",
+                "(allow file-read* process-fork process-exec* process-info*)",
+                f"(deny process-exec* {special} {logged})",
+                "(allow sysctl-read system-info system-fcntl)",
+                "(allow ipc-posix-sem ipc-posix-shm-read*)",
+                # `du` turns off downloads from iCloud for itself.
+                '(allow sysctl-write (sysctl-name "vfs.nspace.prevent_materialization"))',
+                "(allow signal (target same-sandbox))",
+                f"(allow mach-lookup {_names(_SERVICES)})",
+                f"(deny mach-lookup {_names(_TRIAL_IGNORED)} (with no-log))",
+                f"(allow file-write* (subpath {self._quoted(limits.tmp)}))",
+                '(allow file-write* file-ioctl (regex #"^/dev/(null|zero|tty|dtracehelper)$"))',
+                '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
+                *_HERE_DOCUMENTS,
+                *([f"(deny file-read-data file-link {hidden} {logged})"] if hidden else []),
+            ]
+        )
+
+    def wrap_trial(self, command: str, tag: str) -> str:
+        return shlex.join(
+            [
+                *_environment(self.limits, self.limits.tmp),
+                # Both write only to be faster the next time.
+                "GIT_OPTIONAL_LOCKS=0",
+                "PYTHONDONTWRITEBYTECODE=1",
+                SEATBELT,
+                "-p",
+                self.trial_profile(tag),
+                "/bin/sh",
+                "-c",
+                command,
+            ]
+        )
+
+
+class Bubblewrap:
+    name = "bwrap"
+    # With processes and a loopback of its own, a command sees none of the machine's, and
+    # `ps` does not even fail.
+    unsandboxed = ("ps", "lsof", LOCAL_CURL)
+
+    def __init__(self, limits: Limits, denied_file: str = "") -> None:
+        self.limits = limits
+        # An empty file without any permission, put in place of what cannot be read.
+        self.denied_file = denied_file
+
+    def arguments(self, readable: frozenset[str] = frozenset()) -> list[str]:
+        limits = self.limits
+        out = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--cap-drop", "ALL"]
+        # Without the terminal of the harness, into which a command could type.
+        out.append("--new-session")
+        if not limits.network:
+            out.append("--unshare-net")
+        out += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+        if os.path.isdir("/run/user"):
+            # The session bus of the user could start programs outside.
+            out += ["--tmpfs", "/run/user"]
+        # `/tmp` inside is the directory of the run. The workspace may itself be below /tmp.
+        shared = "/tmp" if limits.shared_tmp else limits.tmp
+        out += ["--bind", shared, "/tmp", "--bind", limits.workspace, limits.workspace]
+        if limits.shared_tmp:
+            out += ["--bind", limits.tmp, limits.tmp]
+            if os.path.isdir("/tmp/.X11-unix"):
+                out += ["--tmpfs", "/tmp/.X11-unix"]  # the display accepts key strokes
+        for path in limits.pinned:
+            out += ["--bind", path, path]  # a mount point cannot be moved
+        for path in limits.read_only:
+            if os.path.exists(path):
+                out += ["--ro-bind", path, path]
+            elif path == f"{limits.workspace}/.git/hooks":
+                # Not there yet: an empty directory in its place, so that it cannot be made.
+                out += ["--tmpfs", path, "--remount-ro", path]
+        hidden = [p for p in limits.unreadable if p not in readable]
+        for path in (*hidden, *limits.sockets):
+            # A mount point has to exist; what is not there cannot be read either.
+            if os.path.exists(path):
+                out += ["--ro-bind", self.denied_file, path]
+        for path in limits.logins if limits.network else ():
+            if os.path.isdir(path):
+                out += ["--tmpfs", path]
+            elif os.path.exists(path):
+                out += ["--ro-bind", self.denied_file, path]
+        return [*out, "--chdir", limits.workspace]
+
+    def wrap(
+        self,
+        command: str,
+        readable: frozenset[str] = frozenset(),
+        *,
+        network: bool = False,
+        interactive: bool = False,
+        localhost: bool = False,
+    ) -> str:
+        limits = _lifted(self.limits, network, interactive, localhost)
+        return shlex.join(
+            [
+                *_environment(limits, limits.tmp if limits.shared_tmp else "/tmp"),
+                *Bubblewrap(limits, self.denied_file).arguments(readable),
+                "/bin/sh",
+                "-c",
+                command,
+            ]
+        )
+
+
+def _works(kind: type[Seatbelt | Bubblewrap]) -> bool:
+    """Try the sandbox on an empty command: being installed does not mean that it may run
+    (nested sandboxes on macOS, restricted user namespaces on Linux)."""
+    with tempfile.TemporaryDirectory(prefix="harness-probe-") as directory:
+        root = os.path.realpath(directory)
+        denied = _denied_file(root)
+        os.mkdir(f"{root}/ws")
+        os.mkdir(f"{root}/tmp")
+        sandbox = kind(Limits(workspace=f"{root}/ws", tmp=f"{root}/tmp"), denied)
+        try:
+            done = subprocess.run(
+                ["/bin/sh", "-c", sandbox.wrap("echo works")],
+                cwd=f"{root}/ws",
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return done.returncode == 0 and done.stdout == "works\n"
+
+
+def _denied_file(directory: str) -> str:
+    path = Path(directory) / "denied"
+    path.touch()
+    path.chmod(0)
+    return str(path)
+
+
+@cache
+def available_sandbox() -> type[Seatbelt | Bubblewrap] | None:
+    """The sandbox that works on this machine, tried once per process."""
+    if sys.platform == "darwin":
+        kind: type[Seatbelt | Bubblewrap] = Seatbelt
+        installed = os.path.exists(SEATBELT)
+    else:
+        kind = Bubblewrap
+        installed = shutil.which("bwrap") is not None
+    return kind if installed and _works(kind) else None
+
+
+@cache
+def can_try() -> bool:
+    """Whether commands can be tried read-only here: the sandbox is Seatbelt, and its denials
+    can be followed in the system's log, which only an administrator may read."""
+    if available_sandbox() is not Seatbelt:
+        return False
+    with tempfile.TemporaryDirectory(prefix="harness-probe-") as directory:
+        sandbox = make_sandbox(directory)
+        if sandbox is None:
+            return False
+        shell = SandboxedShellBackend(root_dir=directory, sandbox=sandbox, inherit_env=True)
+        outcomes = []
+        for command in ("echo works | cat", "touch made 2>/dev/null | cat"):
+            trial = Trial()
+            with shell_access(ShellAccess(trial=trial)):
+                output = shell.execute(command).output
+            outcomes.append((trial.clean, bool(trial.denied), output.strip() == "works"))
+        return outcomes == [(True, False, True), (False, True, False)]
+
+
+def _git_limits(workspace: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What stays read-only and what cannot be moved in a `.git` that is otherwise writable.
+
+    Hooks, and programs named in the configuration, run the next time the user calls git,
+    outside the sandbox. A workspace that is no repository yet has no limits, so that
+    `git init` works.
+    """
+    git = Path(workspace) / ".git"
+    if git.is_file():
+        return (str(git),), ()  # a worktree: the file says where the repository is
+    if not git.is_dir():
+        return (), ()
+    # `commondir` would have git take both from another directory.
+    names = ("hooks", "config", "config.worktree", "commondir")
+    paths = [git / name for name in names]
+    paths += [p for name in ("hooks", "config") for p in git.glob(f"modules/**/{name}")]
+    return tuple(str(p) for p in paths), (str(git),)
+
+
+def make_sandbox(
+    workspace: str | Path,
+    *,
+    unreadable: tuple[str, ...] = (),
+    read_only: tuple[str, ...] = (),
+    network: bool = False,
+    git_writable: bool = True,
+) -> Sandbox | None:
+    """A sandbox for commands in `workspace`, or None if this machine has none that works.
+
+    `git_writable` is for the orchestrator, and leaves out the hooks and the configuration;
+    a subagent's sandbox cannot write to `.git` at all.
+    """
+    kind = available_sandbox()
+    if kind is None:
+        return None
+    # Removed when the sandbox object is.
+    holder = tempfile.TemporaryDirectory(prefix="harness-", ignore_cleanup_errors=True)
+    root = os.path.realpath(holder.name)
+    tmp = f"{root}/tmp"
+    os.mkdir(tmp)
+    workspace = os.path.realpath(workspace)
+    if git_writable:
+        git_read_only, pinned = _git_limits(workspace)
+        read_only = (*read_only, *git_read_only)
+    else:
+        read_only, pinned = (*read_only, f"{workspace}/.git"), ()
+    sockets = [*_SOCKETS, *(str(Path.home() / s) for s in _USER_SOCKETS)]
+    limits = Limits(
+        workspace=workspace,
+        tmp=tmp,
+        unreadable=tuple(dict.fromkeys(os.path.realpath(p) for p in unreadable)),
+        read_only=tuple(dict.fromkeys(os.path.realpath(p) for p in read_only)),
+        pinned=pinned,
+        logins=tuple(os.path.realpath(Path.home() / p) for p in _LOGINS),
+        sockets=tuple(dict.fromkeys(os.path.realpath(s) for s in sockets)),
+        network=network,
+    )
+    sandbox = kind(limits, _denied_file(root))
+    sandbox.holder = holder  # type: ignore[union-attr]
+    return sandbox
+
+
+# --- the shell -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ShellAccess:
+    """What the permission decision for one command says about the sandbox."""
+
+    # Run outside: the user approved it, or an interactive mode allows it.
+    outside: bool = False
+    # Credential files the command reads without showing their values.
+    readable: frozenset[str] = frozenset()
+    # Inside, with the network, or with the credential files of the workspace.
+    network: bool = False
+    credentials: bool = False
+    # Inside, for code of an interactive session: /tmp can be written, servers on this machine
+    # can be reached, and the agent can ask for more. What the command seems to have lacked is added to `blocked`.
+    interactive: bool = False
+    # Inside, for a known read: servers on this machine.
+    localhost: bool = False
+    blocked: set[str] | None = None
+    # Read-only, and stopped at the first thing that is denied. The outcome is put here.
+    trial: Trial | None = None
+
+
+_INSIDE = ShellAccess()
+_ACCESS: ContextVar[ShellAccess] = ContextVar("shell_access", default=_INSIDE)
+
+
+@contextmanager
+def shell_access(access: ShellAccess) -> Iterator[None]:
+    """Set the access of the command that runs in this context."""
+    token = _ACCESS.set(access)
+    try:
+        yield
+    finally:
+        _ACCESS.reset(token)
+
+
+_DENIED = r"Operation not permitted|Permission denied|\bEPERM\b|\bEACCES\b|PermissionError"
+_BLOCKED = re.compile(rf"{_DENIED}|Read-only file system", re.IGNORECASE)
+# How programs report that they have no network. A guess: programs word it as they like.
+_NO_NETWORK = re.compile(
+    r"Could not resolve|Couldn't connect to server|Failed to connect to|name resolution|"
+    r"nodename nor servname|Network is unreachable|failed to lookup address|\bdns error|"
+    r"\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|\b(connect|listen|bind) (EPERM|EACCES)\b|"
+    r"Failed to establish a new connection|not permitted \(while attempting to bind|"
+    r"error while attempting to bind [^\n]*not permitted|"
+    # Python: the call that failed, then an error that names no file.
+    r"\.(connect|bind|sendto)\([^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*PermissionError: \[Errno 1\]",
+    re.IGNORECASE,
+)
+
+
+# With a loopback of its own, a command finds nobody at the port of a server that runs outside.
+_REFUSED = re.compile(r"Connection refused|ECONNREFUSED|ConnectionRefusedError", re.IGNORECASE)
+
+
+def lacking(output: str, *, network: bool, unreadable: tuple[str, ...]) -> set[str]:
+    """What a command that failed in the sandbox seems to have needed, by its output."""
+    out = set()
+    if not network and _NO_NETWORK.search(output):
+        out.add(NETWORK)
+    names = "|".join(re.escape(name) for name in {os.path.basename(p) for p in unreadable})
+    if names:
+        name = rf"(?<![\w.-])(?:{names})(?![\w.-])"
+        pattern = rf"(?:{_DENIED})[^\n]*{name}|{name}[^\n]*(?:{_DENIED})"
+        if re.search(pattern, output, re.IGNORECASE):
+            out.add(CREDENTIALS)
+    return out
+
+
+class SandboxedShellBackend(LocalShellBackend):
+    """The local shell backend with every command in a sandbox."""
+
+    def __init__(self, *args: Any, sandbox: Sandbox, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.sandbox = sandbox
+
+    @property
+    def sandboxed(self) -> bool:
+        return True
+
+    def _try(
+        self, command: str, trial: Trial, *, timeout: int | None = None, cancellation_event=None
+    ) -> ExecuteResponse:
+        """Run the command read-only. Its result counts only if `trial.clean` is set, which
+        takes proof that the log was followed to the end."""
+        no_result = ExecuteResponse(output="", exit_code=1, truncated=False)
+        if not isinstance(self.sandbox, Seatbelt):
+            trial.problem = "it cannot be tried on this machine"
+            return no_result
+        seconds = min(timeout or TRIAL_SECONDS, TRIAL_SECONDS)
+        try:
+            with DenialLog(os.path.dirname(self.sandbox.limits.tmp)) as log:
+                if not log.reaches(3):
+                    trial.problem = "the system's log could not be followed"
+                    return no_result
+                stop = StopSignal(cancellation_event, log)
+                try:
+                    response = super()._execute(
+                        self.sandbox.wrap_trial(command, log.tag),
+                        timeout=seconds,
+                        cancellation_event=stop,
+                    )
+                except _CommandCancelled:
+                    if stop.cancelled:
+                        raise
+                    response = no_result
+                followed = log.reaches(3)
+                trial.denied = list(dict.fromkeys(describe_denial(m) for m in log.denied))
+        except (OSError, subprocess.SubprocessError) as error:
+            trial.problem = f"it could not be tried ({type(error).__name__})"
+            return no_result
+        if trial.denied:
+            return no_result
+        if response.exit_code == 124:
+            trial.problem = f"it did not finish in {seconds} seconds"
+        elif _BLOCKED.search(response.output):
+            trial.problem = "something in it was not permitted"
+        elif not followed:
+            trial.problem = "the system's log could not be followed"
+        else:
+            trial.clean = True
+        return response
+
+    # Not `execute`: overriding that turns off the cancellation of a running command.
+    def _execute(self, command: str, **kwargs: Any) -> ExecuteResponse:
+        access = _ACCESS.get()
+        if not isinstance(command, str) or not command or access.outside:
+            return super()._execute(command, **kwargs)
+        if access.trial is not None:
+            return self._try(command, access.trial, **kwargs)
+        limits = self.sandbox.limits
+        # The files in the home directory stay closed.
+        own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
+        readable = access.readable | frozenset(own if access.credentials else ())
+        wrapped = self.sandbox.wrap(
+            command,
+            readable,
+            network=access.network,
+            interactive=access.interactive,
+            localhost=access.localhost,
+        )
+        # `bwrap` cannot keep a file from being made. Git does not make this one in a `.git`
+        # directory, so one that is new came from the command.
+        redirect = f"{limits.workspace}/.git/commondir"
+        absent = redirect in limits.read_only and not os.path.lexists(redirect)
+        try:
+            response = super()._execute(wrapped, **kwargs)
+        finally:
+            made = absent and os.path.lexists(redirect)
+            if made:
+                os.unlink(redirect)
+        if made:
+            note = "[.git/commondir was removed: commands in the sandbox cannot make it.]"
+            response = replace(
+                response,
+                output=f"{response.output}\n{note}",
+                exit_code=response.exit_code or 1,
+            )
+        # In `npm test | tail` the exit code is that of `tail`.
+        if not response.exit_code and not (access.interactive and "|" in command):
+            return response
+        network = limits.network or access.network
+        needs = lacking(
+            response.output,
+            network=network,
+            unreadable=tuple(p for p in own if p not in readable),
+        )
+        if access.blocked is not None:
+            access.blocked.update(needs)
+        waited = response.exit_code == 124 and not network  # maybe for an answer
+        blocked = response.exit_code and _BLOCKED.search(response.output)
+        own_loopback = self.sandbox.name == Bubblewrap.name and access.interactive and not network
+        refused = own_loopback and _REFUSED.search(response.output)
+        if not needs and not blocked and not waited and not refused:
+            return response
+        on_mac = self.sandbox.name == Seatbelt.name
+        where = "the workspace, /tmp" if access.interactive else "the workspace"
+        note = (
+            f"This command ran in a sandbox: it can write only to {where} and $TMPDIR, "
+            + ("macOS services such as the keychain are closed, " if on_mac else "")
+            + ("" if access.credentials else "credential files cannot be read, ")
+            + f"and the network is {'on' if network else 'off'}"
+            + (
+                "."
+                if network or not access.interactive
+                else " except for servers that the command itself starts."
+                if own_loopback
+                else " except for servers on this machine."
+            )
+        )
+        if access.interactive:
+            note += (
+                " If it needs more, call `execute` with the argument `access`; the user will be "
+                "asked. Do not repeat parts of the command that already took effect."
+            )
+        return replace(response, output=f"{response.output}\n[{note}]")

@@ -3,15 +3,34 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
+from dotenv import dotenv_values
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
 from agent_harness.bundle import Bundle, Price, Profile
 from agent_harness.contracts import Usage
+from agent_harness.permissions import default_tables
 
 API_KEY_ENV = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+
+
+def env_file() -> Path:
+    """The user's file of API keys for the harness."""
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "agent-harness" / "env"
+
+
+def shell_env() -> dict[str, str]:
+    """The environment for the agent's shell: this process's own, without the keys that the
+    harness needs for itself (the providers' keys, and any credential from `env_file`)."""
+    names = set(API_KEY_ENV.values())
+    if env_file().is_file():
+        rules = default_tables().credentials
+        names |= {name for name in dotenv_values(env_file()) if rules.is_variable(name)}
+    return {name: value for name, value in os.environ.items() if name not in names}
 
 
 def missing_api_keys(profile: Profile) -> list[str]:

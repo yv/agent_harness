@@ -11,6 +11,8 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
+from agent_harness.runtime.sandbox import Limits
+
 FIXTURE_REPO = Path(__file__).parent / "fixtures" / "repo_py"
 
 
@@ -41,6 +43,18 @@ class ScriptedModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=self.replies.pop(0))])
 
 
+class OpenSandbox:
+    """Stands in for a sandbox where one may not be available: it limits nothing."""
+
+    name = "open"
+
+    def __init__(self, workspace: Path) -> None:
+        self.limits = Limits(workspace=str(workspace.resolve()), tmp="/nonexistent")
+
+    def wrap(self, command: str, readable: frozenset[str] = frozenset(), **lifted: bool) -> str:
+        return command
+
+
 class FakeClient:
     """Records what the server sends. `answers` are the option ids it gives to permission
     requests, in order; a request without an answer left fails the test."""
@@ -49,9 +63,11 @@ class FakeClient:
         self.updates: list[tuple[str, Any]] = []
         self.answers = list(answers or [])
         self.requests: list[Any] = []
+        self.options: list[dict[str, str]] = []
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         self.requests.append(tool_call)
+        self.options.append({o.option_id: o.name for o in options})
         if not self.answers:
             raise AssertionError(f"unexpected permission request: {tool_call.title}")
         return RequestPermissionResponse(outcome=AllowedOutcome(optionId=self.answers.pop(0)))
