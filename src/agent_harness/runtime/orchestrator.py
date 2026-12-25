@@ -13,6 +13,7 @@ from langgraph.types import Checkpointer
 import agent_harness.subagents  # noqa: F401 - registers the subagent implementations
 from agent_harness.bundle import render
 from agent_harness.models import shell_env
+from agent_harness.permissions import Effect
 from agent_harness.runtime.context import HarnessContext
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
@@ -60,6 +61,7 @@ def build_orchestrator(
     bundle = ctx.bundle
     model_spec = ctx.models.spec(ORCHESTRATOR)
     tracker = RunTracker()
+    mcp = ctx.capabilities.mcp_effects(bundle.orchestrator_uses)
 
     def emit(kind: str, **payload: Any) -> None:
         ctx.emit(kind, agent=ORCHESTRATOR, **payload)
@@ -74,6 +76,7 @@ def build_orchestrator(
         hidden_tools=frozenset({"task"}),
         emit=emit,
         per_turn=True,
+        mutating_tools=frozenset(name for name, effect in mcp.items() if effect != Effect.READ),
     )
     if ctx.permissions is not None:
         if ctx.permissions == "liberal" and not ctx.sandboxed:
@@ -83,6 +86,7 @@ def build_orchestrator(
             ctx.cwd,
             credentials=ctx.credentials,
             writable=ctx.sandbox.limits.writable if ctx.sandbox else None,
+            mcp=mcp,
         )
         interrupt_on: dict[str, Any] = {}
     else:
@@ -96,6 +100,7 @@ def build_orchestrator(
             path=ctx.path,
             unsandboxed=ctx.sandbox.unsandboxed if ctx.sandbox else (),
             targets=ctx.processes.targets,
+            mcp=mcp,
         )
         interrupt_on = execute_interrupts(gate, ask_for_edits=MODES[mode]["ask_for_edits"])
     permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask, approver=ctx.approver)
@@ -108,7 +113,10 @@ def build_orchestrator(
     graph = create_deep_agent(
         model=ctx.models.resolve(ORCHESTRATOR, lenient=True),
         system_prompt=render(bundle.orchestrator_prompt, cwd=str(ctx.cwd)),
-        tools=[delegation_tool(ctx, spec, tracker) for spec in bundle.subagents.values()],
+        tools=[
+            *(delegation_tool(ctx, spec, tracker) for spec in bundle.subagents.values()),
+            *ctx.capability_tools(bundle.orchestrator_uses),
+        ],
         # The guard first: a refused command counts for the loop guard like any failed call.
         middleware=[guard, permissions],
         backend=backend,

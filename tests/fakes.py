@@ -16,7 +16,7 @@ from agent_harness.runtime.sandbox import Limits
 FIXTURE_REPO = Path(__file__).parent / "fixtures" / "repo_py"
 
 
-def call(name: str, call_id: str = "c1", **args: Any) -> AIMessage:
+def call(name: str, /, call_id: str = "c1", **args: Any) -> AIMessage:
     """An assistant message that makes one tool call."""
     return AIMessage(content="", tool_calls=[{"name": name, "id": call_id, "args": args}])
 

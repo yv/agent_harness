@@ -80,6 +80,14 @@ class Profile:
 
 
 @dataclass(frozen=True)
+class Uses:
+    """Whether an agent gets the skills and the MCP servers that the user has installed."""
+
+    skills: bool = True
+    mcp: bool = True
+
+
+@dataclass(frozen=True)
 class StrategyRule:
     use: tuple[str, ...]
     when: str | None = None
@@ -100,6 +108,7 @@ class SubagentSpec:
     strategy_rules: tuple[StrategyRule, ...]
     strategies: dict[str, str]
     prompt: str
+    uses: Uses = Uses()
 
 
 @dataclass(frozen=True)
@@ -114,6 +123,7 @@ class Bundle:
     tool_result_max_chars: int
     subagents: dict[str, SubagentSpec]
     tool_descriptions: dict[str, str]
+    orchestrator_uses: Uses = Uses()
 
     def profile(self, name: str | None) -> Profile:
         key = name or DEFAULT_PROFILE
@@ -205,6 +215,14 @@ def _repeat_limit(section: _Section) -> int:
     return limit
 
 
+def _uses(section: _Section, default: Uses) -> Uses:
+    """The opt-outs `skills: false` and `mcp: false`; what is not set is as in `default`."""
+    return Uses(
+        skills=section.take("skills", bool, default.skills),
+        mcp=section.take("mcp", bool, default.mcp),
+    )
+
+
 def _load_models(root: Path) -> tuple[dict[str, dict[str, str | None]], dict[str, Price]]:
     """The model sets by name, with None for a tag that is declared but not filled; prices."""
     models = _load_yaml(root / "models.yaml")
@@ -275,7 +293,9 @@ def _profile(
     return Profile(name=name, tags={t: m for t, m in models.items() if m}, roles=roles)
 
 
-def _load_subagent(root: Path, name: str, tool_descriptions: dict[str, str]) -> SubagentSpec:
+def _load_subagent(
+    root: Path, name: str, tool_descriptions: dict[str, str], defaults: Uses
+) -> SubagentSpec:
     directory = root / "subagents" / name
     spec = _load_yaml(directory / "subagent.yaml")
     where = f"subagents/{name}/subagent.yaml"
@@ -327,6 +347,7 @@ def _load_subagent(root: Path, name: str, tool_descriptions: dict[str, str]) -> 
         strategy_rules=tuple(rules),
         strategies=strategies,
         prompt=_read(directory / "prompt.md"),
+        uses=_uses(spec, defaults),
     )
     spec.done()
     return result
@@ -352,15 +373,25 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
     agents = {"orchestrator": _model_tags(orchestrator)}
     orchestrator_budget = _budget(orchestrator.section("budget"))
     orchestrator_repeat_limit = _repeat_limit(orchestrator.section("loop_guard"))
+    orchestrator_uses = _uses(orchestrator, Uses())
     orchestrator.done()
     tool_results = manifest.section("tool_results")
     tool_result_max_chars = tool_results.take("max_chars", int)
     tool_results.done()
+    defaults = _Section(
+        manifest.take("subagent_defaults", dict, {}), "harness.yaml: subagent_defaults"
+    )
+    subagent_uses = _uses(defaults, Uses())
+    defaults.done()
     subagents = {
-        name: _load_subagent(root, name, tool_descriptions)
+        name: _load_subagent(root, name, tool_descriptions, subagent_uses)
         for name in manifest.take("subagents", list)
     }
     manifest.done()
+
+    every_use = [orchestrator_uses, *(spec.uses for spec in subagents.values())]
+    if any(uses.skills for uses in every_use) and "read_skill" not in tool_descriptions:
+        raise BundleError(f"bundle file missing: {root / 'tools' / 'read_skill.md'}")
 
     agents |= {name: spec.model for name, spec in subagents.items()}
     for agent, tags in agents.items():
@@ -380,4 +411,5 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
         tool_result_max_chars=tool_result_max_chars,
         subagents=subagents,
         tool_descriptions=tool_descriptions,
+        orchestrator_uses=orchestrator_uses,
     )

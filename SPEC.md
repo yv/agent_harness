@@ -91,6 +91,7 @@ src/agent_harness/
   workflows/                 resolve_issue pipeline
   tools/                     code search, read, exec, patch
   backends/                  ACP client backend, scratch workspace
+  capabilities/              the user's skills and MCP servers (section 4.2)
   acp/                       server, translator, sessions, permissions
   trace/                     recorder, schema, exporters, replay
   eval/                      suites, runner, metrics, experiment store
@@ -169,6 +170,19 @@ comparable.
   must not assume a strong orchestrator: task validation (S1), budgets and the loop guard apply to
   it as they do to subagents.
 - The `proposer` role (section 9.3) has no default and must be set explicitly.
+
+### 4.2 Skills and MCP servers
+
+Design and reasons: `proposals/skills_mcp_concept.md`.
+
+- **K1** Skills come from `.agents/skills` in the workspace and its parents up to the repository root, then
+  `~/.agents/skills`. An agent loads one with the `read_skill` tool, whose description lists them.
+- **K2** MCP servers come from `$XDG_CONFIG_HOME/agent-harness/mcp.json` only, never from a repository. Their tools
+  are named `mcp__<server>__<tool>` and get a class from the server's annotations, which the permission policy decides
+  on. Subagents only get tools declared read-only.
+- **K3** Remote servers can use OAuth. `harness mcp login` signs in; a session only reports that it is needed.
+- **K4** `skills: false` and `mcp: false` opt out, under `orchestrator` or `subagent_defaults` in `harness.yaml`, or in a
+  `subagent.yaml`, which takes precedence. Eval runs have neither.
 
 ## 5. Subagents and workflows
 
@@ -411,6 +425,9 @@ harness run   TEXT|@FILE [--cwd DIR] [--mode auto|accept_edits|ask]
                                                             cost and trace path on stderr
 harness eval  SUITE [--split dev|holdout] [--limit N] [--tasks ID,ID] [--repeats N]
               [--parallel N] [--resume RUN_DIR] [--remote HOST]
+harness mcp   add NAME (--url URL | -- COMMAND ...) | remove NAME | list
+              | login NAME [--scope SCOPES] | logout NAME
+                                                            the user's MCP servers (section 4.2)
 harness trace list                                         recorded sessions, newest first
 harness trace show SESSION [--events]                      per-agent cost table, handoffs, guard events
 harness trace replay HANDOFF_ID [--cwd DIR]                run a subagent again on a recorded task

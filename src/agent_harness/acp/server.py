@@ -26,6 +26,12 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Checkpointer
 
 from agent_harness.bundle import DEFAULT_BUNDLE, Bundle
+from agent_harness.capabilities import (
+    NO_CAPABILITIES,
+    Capabilities,
+    McpConnections,
+    load_capabilities,
+)
 from agent_harness.models import ModelSet, env_file, shell_env
 from agent_harness.permissions import (
     OUTSIDE,
@@ -117,6 +123,10 @@ class HarnessServer(AgentServerACP):
         self._handoff_dir = handoff_dir
         self._client: dict[str, Any] = {}
         self._workspaces: dict[str, _Workspace] = {}
+        self._mcp = McpConnections()
+        self._capabilities: dict[str, Capabilities] = {}
+        # Per session: what the user is told at the first prompt.
+        self._notices: dict[str, tuple[str, ...]] = {}
         # Per session: what the user allowed for the rest of it, by command name and
         # subcommand (or tool name), with the strictest class it was allowed for.
         self._always_allowed: dict[str, dict[str, Effect]] = {}
@@ -176,6 +186,7 @@ class HarnessServer(AgentServerACP):
             approver=self,
             path=workspace.path,
             processes=workspace.processes,
+            capabilities=self._capabilities.get(context.cwd, NO_CAPABILITIES),
         )
         if self._handoff_dir is not None:
             ctx.handoff_dir = self._handoff_dir
@@ -202,6 +213,7 @@ class HarnessServer(AgentServerACP):
                 "client": self._client,
                 "policy_hash": self._policy.hash,
                 "sandbox": sandbox.name if sandbox else False,
+                "capabilities": self._capabilities.get(cwd, NO_CAPABILITIES).describe(),
             },
         )
 
@@ -217,17 +229,30 @@ class HarnessServer(AgentServerACP):
             protocol_version, client_capabilities, client_info, **kwargs
         )
 
+    async def _look_again(self, cwd: str) -> None:
+        """Find out about the directory anew: files and settings may have changed since."""
+        self._workspaces.pop(cwd, None)
+        self._capabilities[cwd] = await load_capabilities(
+            self._bundle, self._mcp, cwd, path=self._workspace(cwd).path
+        )
+
+    async def close(self) -> None:
+        """Stop the MCP servers."""
+        await self._mcp.close()
+
     async def new_session(self, cwd, *args, **kwargs):
-        self._workspaces.pop(cwd, None)  # look again: files may have come since
+        await self._look_again(cwd)
         response = await super().new_session(cwd, *args, **kwargs)
         self._open_trace(response.session_id, cwd)
+        self._notices[response.session_id] = self._capabilities[cwd].problems
         return response
 
     async def load_session(self, cwd, session_id, *args, **kwargs):
-        self._workspaces.pop(cwd, None)
+        await self._look_again(cwd)
         response = await super().load_session(cwd, session_id, *args, **kwargs)
         self._open_trace(session_id, cwd)
         self._emit(session_id, "session_loaded")
+        self._notices[session_id] = self._capabilities[cwd].problems
         return response
 
     def _emit(self, session_id: str, kind: str, **payload: Any) -> None:
@@ -249,6 +274,9 @@ class HarnessServer(AgentServerACP):
                 f"`{missing[0]}=...` in `{env_file()}`, then start a new session.",
             )
             return PromptResponse(stop_reason="end_turn")
+        notices = self._notices.pop(session_id, ())
+        if notices:
+            await self._log_text(session_id, "\n".join(f"- {n}" for n in notices) + "\n\n")
         try:
             response = await super().prompt(prompt, session_id, **kwargs)
         except Exception as exc:
@@ -277,6 +305,9 @@ class HarnessServer(AgentServerACP):
             path=workspace.path,
             unsandboxed=workspace.sandbox.unsandboxed if workspace.sandbox else (),
             targets=workspace.processes.targets,
+            mcp=self._capabilities.get(cwd, NO_CAPABILITIES).mcp_effects(
+                self._bundle.orchestrator_uses
+            ),
         )
 
     async def _handle_interrupts(self, *, current_state, session_id, pending_interrupts=None):
@@ -454,6 +485,8 @@ def _always_label(verdict: Verdict | None, keys: tuple[tuple[str, Effect], ...])
 def _request_title(tool: str, args: dict[str, Any]) -> str:
     if tool == "execute":
         return f"Execute: `{args.get('command', '')}`"
+    if tool.startswith("mcp__"):
+        return f"Call `{tool}`"
     path = args.get("file_path") or args.get("path") or "."
     verb = {"write_file": "Write", "edit_file": "Edit", "delete": "Delete", "read_file": "Read"}
     return f"{verb.get(tool, tool)} `{path}`"
@@ -498,15 +531,16 @@ async def serve(bundle: Bundle, profile: str | None = None) -> None:
     database.parent.mkdir(parents=True, exist_ok=True)
     try:
         async with AsyncSqliteSaver.from_conn_string(str(database)) as checkpointer:
-            await run_agent(
-                HarnessServer(
-                    bundle,
-                    profile=active.name,
-                    recorder=recorder,
-                    checkpointer=checkpointer,
-                    policy=policy,
-                ),
-                observers=[recorder.acp_observer],
+            server = HarnessServer(
+                bundle,
+                profile=active.name,
+                recorder=recorder,
+                checkpointer=checkpointer,
+                policy=policy,
             )
+            try:
+                await run_agent(server, observers=[recorder.acp_observer])
+            finally:
+                await server.close()
     finally:
         recorder.close()

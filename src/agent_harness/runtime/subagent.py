@@ -141,6 +141,8 @@ async def run_subagent(
         tools = impl.tools(ctx, spec, tracker)
         if gate.profile == "none":
             tools = [tool for tool in tools if tool.name != EXECUTE]
+        # Nobody is asked about a subagent's calls, so it only gets MCP tools that read.
+        tools += ctx.capability_tools(spec.uses, read_only=True)
         graph = create_agent(
             ctx.models.resolve(spec.name),
             tools=[*tools, _submit_tool(impl, tracker)],

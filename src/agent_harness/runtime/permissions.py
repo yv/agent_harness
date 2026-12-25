@@ -70,7 +70,7 @@ def execute_interrupts(gate: Gate, *, ask_for_edits: bool) -> dict[str, Any]:
         return f"{tool_call['name']} `{_path(tool_call)}`"
 
     entry = {"allowed_decisions": _APPROVE, "when": ask, "description": describe}
-    return {tool: dict(entry) for tool in _ASKED_TOOLS}
+    return {tool: dict(entry) for tool in (*_ASKED_TOOLS, *gate.mcp)}
 
 
 class Approver(Protocol):

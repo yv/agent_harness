@@ -83,6 +83,7 @@ class GuardMiddleware(AgentMiddleware):
         hidden_tools: Tools never offered to the model and refused if called.
         emit: Receives guard events (`budget`, `loop_guard`, `contract_repair`).
         per_turn: Reset the tracker when a run starts (for an agent that lives across turns).
+        mutating_tools: Tools that change something, besides `MUTATING_TOOLS`.
     """
 
     def __init__(
@@ -98,6 +99,7 @@ class GuardMiddleware(AgentMiddleware):
         emit: Callable[..., None] | None = None,
         per_turn: bool = False,
         max_repairs: int = 1,
+        mutating_tools: frozenset[str] = frozenset(),
     ) -> None:
         super().__init__()
         self.tracker = tracker
@@ -110,6 +112,7 @@ class GuardMiddleware(AgentMiddleware):
         self._emit = emit or (lambda *args, **kwargs: None)
         self.per_turn = per_turn
         self.max_repairs = max_repairs
+        self.mutating_tools = MUTATING_TOOLS | mutating_tools
 
     # Run start -------------------------------------------------------------------------
 
@@ -196,7 +199,7 @@ class GuardMiddleware(AgentMiddleware):
 
         key = name + " " + json.dumps(call.get("args"), sort_keys=True, default=str)
         recent = tracker.recent_calls
-        if name in MUTATING_TOOLS and recent and recent[-1] != key:
+        if name in self.mutating_tools and recent and recent[-1] != key:
             recent.clear()
         repeated = recent.count(key) >= self.repeat_limit - 1
         last = recent[-4:]

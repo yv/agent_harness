@@ -6,9 +6,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from langchain_core.tools import BaseTool
 from langgraph.config import get_config
 
-from agent_harness.bundle import Bundle
+from agent_harness.bundle import Bundle, Uses
+from agent_harness.capabilities import NO_CAPABILITIES, Capabilities
 from agent_harness.models import ModelSet
 from agent_harness.permissions import (
     NO_CREDENTIALS,
@@ -74,6 +76,17 @@ class HarnessContext:
     path: str = ""
     # Marks what the shell commands start, so that they may be stopped without a question.
     processes: OwnProcesses = field(default_factory=OwnProcesses)
+    # The user's skills and MCP tools. Eval has none, so that results stay comparable.
+    capabilities: Capabilities = NO_CAPABILITIES
+
+    def capability_tools(self, uses: Uses, *, read_only: bool = False) -> list[BaseTool]:
+        """The skill and MCP tools for an agent with these settings."""
+        return self.capabilities.tools(
+            uses,
+            self.bundle.tool_descriptions,
+            read_only=read_only,
+            hidden=self.policy.tables.credentials.is_file,
+        )
 
     @property
     def sandboxed(self) -> bool:

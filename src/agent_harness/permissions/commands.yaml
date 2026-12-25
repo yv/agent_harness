@@ -57,6 +57,7 @@ credentials:
     - .pypirc
     - "~/.aws/credentials"
     - "~/.config/agent-harness/env"
+    - "~/.config/agent-harness/oauth/oauth.sqlite3"
     - "/proc/*/environ"
   not_files: [.env.example, .env.sample, .env.template, "*.pub"]
   keyed: [.env, ".env.*", .npmrc, "~/.aws/credentials", "~/.config/agent-harness/env"]

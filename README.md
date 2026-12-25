@@ -127,6 +127,49 @@ only. A change to one of these files by the agent is always asked for.
 Sessions are stored, so a chat can be reopened after a restart from
 the folder it was started in.
 
+## Skills and MCP servers
+
+The agents use the skills in `~/.agents/skills` and in `.agents/skills` of the project, the directories that Codex and Pi read
+too. They see each skill's name and description and load the rest when a task matches.
+
+MCP servers have no place that these agents share, so add them here:
+
+```sh
+uv run harness mcp add files -- npx -y @modelcontextprotocol/server-filesystem ~/notes
+uv run harness mcp add docs --url https://example.com/mcp --bearer-token-env-var DOCS_TOKEN
+uv run harness mcp list        # connects, and shows each tool with its class
+uv run harness mcp remove docs
+```
+
+They are kept in `~/.config/agent-harness/mcp.json`, in the `mcpServers` format of Pi, Claude and Cursor. `${VARIABLE}` in a value is
+filled in from the environment or from `~/.config/agent-harness/env`. New servers and skills are there in the next session.
+
+A remote server that wants a sign-in (OAuth) is reported at the first prompt of a session. Sign in once, in the browser of this machine:
+
+```sh
+uv run harness mcp add tracker --url https://mcp.example.com/mcp
+uv run harness mcp login tracker
+uv run harness mcp logout tracker     # deletes the tokens, and has the server revoke them
+```
+
+Tokens are refreshed when needed. They are kept unencrypted in `~/.config/agent-harness/oauth/`, readable by you only, and count as a
+credential for the agents. If the authorization server does not register clients by itself, `login` says so; register one there and pass
+`--oauth-client-id`, `--oauth-issuer` and, if needed, `--oauth-client-secret '${VARIABLE}'` and `--oauth-callback-port` to `mcp add`.
+
+A tool that its server declares read-only runs without a question. The others follow the table above: `write`,
+`destructive`, or `unknown` if the server does not say. Subagents only get the read-only ones. Servers run outside the sandbox,
+so `harness run` refuses `unknown` and `destructive` tools under `liberal` too.
+
+To opt out, set `skills: false` or `mcp: false`:
+
+| For | In |
+|---|---|
+| the orchestrator | `orchestrator` in `harness/harness.yaml` |
+| all subagents | `subagent_defaults` in `harness/harness.yaml` |
+| one subagent | its `subagent.yaml`; takes precedence, so `true` there opts it in again |
+
+Benchmarks (`harness eval`) never use either, so that results do not depend on the machine.
+
 ## Use from the command line
 
 ```sh
@@ -173,6 +216,7 @@ grouped by cause, and each task's full trace.
 | `harness/` | The bundle: model sets and prices, prompts, subagent settings, explorer strategies, tool descriptions. Edit these to change behaviour; every run is stamped with the bundle's hash |
 | `src/agent_harness/contracts/` | Typed tasks and results |
 | `src/agent_harness/runtime/` | Orchestrator, subagent runner, budget and loop guard, sandbox for shell commands |
+| `src/agent_harness/capabilities/` | The user's skills and MCP servers |
 | `src/agent_harness/subagents/explorer/` | Explorer: strategy selection, pre-passes, evidence check |
 | `src/agent_harness/tools/code_search.py` | The eight search tools |
 | `src/agent_harness/acp/` | ACP server, on top of `deepagents-acp` |

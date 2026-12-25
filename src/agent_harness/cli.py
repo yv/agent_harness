@@ -1,4 +1,4 @@
-"""Command line entry point: `harness acp | run | eval | trace`."""
+"""Command line entry point: `harness acp | run | eval | mcp | trace`."""
 
 from __future__ import annotations
 
@@ -80,6 +80,40 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--resume", metavar="RUN_DIR", help="continue an interrupted run")
     evaluate.add_argument("--experiments", default="experiments", help="experiment store root")
 
+    mcp = commands.add_parser("mcp", help="manage the MCP servers whose tools the agents get")
+    mcp_commands = mcp.add_subparsers(dest="mcp_command", required=True)
+    add = mcp_commands.add_parser(
+        "add",
+        help="add or replace a server",
+        usage="harness mcp add NAME [--env KEY=VALUE] -- COMMAND [ARG ...]\n"
+        "       harness mcp add NAME --url URL [--header KEY=VALUE] [--bearer-token-env-var VAR]\n"
+        "                       [--oauth-scope SCOPES] [--oauth-callback-port PORT]\n"
+        "                       [--oauth-client-id ID --oauth-issuer URL "
+        "[--oauth-client-secret SECRET]]",
+        epilog="Values may contain ${VARIABLE}, which is filled in when the server is started.",
+    )
+    add.add_argument("name")
+    add.add_argument("--env", action="append", metavar="KEY=VALUE", help="for a command")
+    add.add_argument("--url", help="address of a streamable HTTP server")
+    add.add_argument("--header", action="append", metavar="KEY=VALUE", help="for a URL")
+    add.add_argument("--bearer-token-env-var", metavar="VAR", help="variable with the token")
+    add.add_argument("--oauth-scope", metavar="SCOPES", help="rights to ask for, by spaces")
+    add.add_argument("--oauth-callback-port", metavar="PORT", help="fixed port for the sign-in")
+    add.add_argument("--oauth-client-id", metavar="ID", help="a client you registered by hand")
+    add.add_argument(
+        "--oauth-issuer", metavar="URL", help="the authorization server of that client"
+    )
+    add.add_argument("--oauth-client-secret", metavar="SECRET", help="best as '${VARIABLE}'")
+    login = mcp_commands.add_parser("login", help="sign in to a remote server in the browser")
+    login.add_argument("name")
+    login.add_argument("--scope", metavar="SCOPES", help="rights to ask for in addition")
+    logout = mcp_commands.add_parser("logout", help="sign out of a remote server")
+    logout.add_argument("name")
+    remove = mcp_commands.add_parser("remove", help="remove a server")
+    remove.add_argument("name")
+    listing = mcp_commands.add_parser("list", help="connect to the servers and list their tools")
+    listing.add_argument("--cwd", default=".", help="directory the servers are started in")
+
     trace = commands.add_parser("trace", help="inspect recorded sessions")
     trace_commands = trace.add_subparsers(dest="trace_command", required=True)
     trace_commands.add_parser("list", help="list recorded sessions, newest first")
@@ -106,6 +140,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    program: list[str] = []
+    if argv[:2] == ["mcp", "add"] and "--" in argv:
+        # The rest is the server's command line, options included.
+        split = argv.index("--")
+        argv, program = argv[:split], argv[split + 1 :]
     args = build_parser().parse_args(argv)
 
     # stdout carries the protocol in `acp`, so diagnostics go to stderr only.
@@ -127,6 +167,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # Variables already in the environment win over the file.
     load_dotenv(env_file())
+
+    if args.command == "mcp":
+        from agent_harness.capabilities.command import mcp_command
+
+        try:
+            return asyncio.run(mcp_command(args, program))
+        except KeyboardInterrupt:
+            return 130
 
     try:
         bundle = load_bundle(args.bundle)
