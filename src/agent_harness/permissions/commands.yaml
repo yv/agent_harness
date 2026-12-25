@@ -48,7 +48,8 @@ null_targets: [/dev/null, /dev/stdout, /dev/stderr, /dev/tty]
 #   no_content    commands that do not print the content of a file given to them
 #   silent        commands that do not print the value of a variable given to them either
 #   load_options  options whose file is loaded into the environment of a program
-# A command that is in none of the lists shows what it is given.
+# A command that is in none of the lists shows what it is given. The logins of programs that have a
+# plugin are in the plugin, and are added to `files` and `logins`.
 credentials:
   files:
     - .env
@@ -64,7 +65,6 @@ credentials:
     - .pypirc
     - .git-credentials
     - "~/.config/git/credentials"
-    - "~/.config/gh/hosts.yml"
     - "~/.kube/config"
     - "~/.docker/config.json"
     - "~/.aws/credentials"
@@ -85,8 +85,6 @@ credentials:
     - "~/.cargo/credentials.toml"
     - "~/.cargo/credentials"
     - "~/.gem/credentials"
-    - "~/.cache/huggingface/token"
-    - "~/.cache/huggingface/stored_tokens"
     - "~/.terraform.d/credentials.tfrc.json"
     - "~/.config/containers/auth.json"
     - "~/.config/glab-cli/config.yml"
@@ -124,7 +122,6 @@ credentials:
     - "~/.docker/config.json"
     - "~/.git-credentials"
     - "~/.config/git/credentials"
-    - "~/.config/gh"
     - "~/.config/gcloud"
   not_files: [.env.example, .env.sample, .env.template, "*.pub"]
   keyed: [.env, ".env.*", .npmrc, "~/.aws/credentials", "~/.aws/config", "~/.config/agent-harness/env"]
@@ -445,7 +442,7 @@ runners:
 access:
   # Need the network, and often keys: the user is asked, and an approved one runs outside.
   network:
-    [curl, wget, ssh, scp, sftp, rsync, gh, glab, hf, huggingface-cli, nc, git push, git fetch, git pull, git clone,
+    [curl, wget, ssh, scp, sftp, rsync, glab, nc, git push, git fetch, git pull, git clone,
      git ls-remote, npm audit, npm view, npm info, npm show, npm outdated, npm search, npm publish, npm install, npm i, npm add, npm update, pnpm add, pnpm publish,
      yarn add, uv add, uv publish, uv pip, pip install, pip3 install, python -m pip,
      python3 -m pip, brew, cargo publish, cargo install, docker, podman, kubectl, aws, gcloud, az]
@@ -470,79 +467,6 @@ access:
      "make test", "make tests", "make check", "make lint", "make build", "make all",
      "cargo build", "cargo check", "cargo test", "cargo clippy", "cargo fmt",
      "go build", "go test", "go vet", mkdir, touch]
-  # Commands of tools that log in with a file or the keychain, and that are safe to give the login.
-  # They run outside the sandbox: a `read` without a question, a `write` where the mode allows writes.
-  # All of this has to hold for an entry:
-  #   - it only gets something from the one service that the login is for (no upload, no change there)
-  #   - no listed argument names another server, shows the login, or starts a program
-  #   - it writes only below a `path` option, which has to be in the workspace or temporary, and
-  #     in the tool's own cache
-  # Any other argument makes it an ordinary command. `options` maps a name to what follows it:
-  # `flag` (nothing), `text`, `repo` (OWNER/NAME), `path`, or `jq` (an expression that does not read
-  # the environment). `words` is a pattern for each argument that is no option.
-  own_login:
-    hf download: &hf_download
-      effect: write
-      words: '[\w.-]+(/[\w.-]+)*/?'
-      options: {--repo-type: text, --type: text, --revision: text, --include: text, --exclude: text,
-        --local-dir: path, --force-download: flag, --dry-run: flag, --max-workers: text,
-        --format: text, --json: flag, --quiet: flag, -q: flag}
-    huggingface-cli download: *hf_download
-    hf auth whoami: {effect: read, options: {--format: text, --json: flag}}
-    hf models info: &hf_info
-      effect: read
-      words: '[\w.-]+(/[\w.-]+)?'
-      options: {--revision: text, --expand: text, --format: text, --json: flag, --quiet: flag, -q: flag}
-    hf datasets info: *hf_info
-    hf models ls: &hf_list
-      effect: read
-      words: '[\w.-]+(/[\w.-]+)?'
-      options: {--search: text, --author: text, --filter: text, --sort: text, --limit: text,
-        --revision: text, --expand: text, --tree: flag, --recursive: flag, -R: flag, -h: flag,
-        --human-readable: flag, --format: text, --json: flag, --quiet: flag, -q: flag}
-    hf models list: *hf_list
-    hf datasets ls: *hf_list
-    hf datasets list: *hf_list
-    # A number, a branch or a tag. Not an address, which could name another server.
-    gh pr view: &gh_view
-      effect: read
-      words: '#?[\w.-]+(/[\w.-]+)*'
-      options: {-R: repo, --repo: repo, --json: text, --jq: jq, -q: jq, --comments: flag, -c: flag}
-    gh issue view: *gh_view
-    gh release view: *gh_view
-    gh pr diff:
-      effect: read
-      words: '#?[\w.-]+(/[\w.-]+)*'
-      options: {-R: repo, --repo: repo, --name-only: flag, --patch: flag, --color: text, --exclude: text, -e: text}
-    gh pr checks:
-      effect: read
-      words: '#?[\w.-]+(/[\w.-]+)*'
-      options: {-R: repo, --repo: repo, --json: text, --jq: jq, -q: jq, --required: flag}
-    gh pr list: &gh_list
-      effect: read
-      options: {-R: repo, --repo: repo, --json: text, --jq: jq, -q: jq, --limit: text, -L: text,
-        --state: text, -s: text, --author: text, -A: text, --assignee: text, -a: text,
-        --label: text, -l: text, --search: text, -S: text, --base: text, -B: text, --head: text,
-        -H: text, --draft: flag, -d: flag, --milestone: text, -m: text}
-    gh issue list: *gh_list
-    gh release list:
-      effect: read
-      options: {-R: repo, --repo: repo, --json: text, --jq: jq, -q: jq, --limit: text, -L: text}
-    gh run list:
-      effect: read
-      options: {-R: repo, --repo: repo, --json: text, --jq: jq, -q: jq, --limit: text, -L: text,
-        --branch: text, -b: text, --commit: text, -c: text, --event: text, -e: text,
-        --status: text, -s: text, --workflow: text, -w: text, --user: text, -u: text}
-    gh run view:
-      effect: read
-      words: '\d+'
-      options: {-R: repo, --repo: repo, --json: text, --jq: jq, -q: jq, --job: text, -j: text,
-        --log: flag, --log-failed: flag, --verbose: flag, -v: flag, --exit-status: flag,
-        --attempt: text, -a: text}
-    gh repo view:
-      effect: read
-      words: '[\w.-]+(/[\w.-]+)?'
-      options: {--json: text, --jq: jq, -q: jq, --branch: text, -b: text}
 
 # By which name "always allow" remembers a command. The name has to say what the command does, since
 # every later command with the same name runs without a question. For a program that is in none of
@@ -590,19 +514,6 @@ always_allow:
         --cli-binary-format]
       flags: [--debug, --no-cli-pager, --no-paginate, --no-verify-ssl, --no-sign-request, --no-cli-auto-prompt]
       variables: '\bAWS_\w+'
-    gh:
-      names: ['(pr|issue|run|workflow|release|repo|label|cache|search|project|gist|ruleset) [a-z][\w-]*', status]
-      never: ['\S+ (delete|remove|unlink)\b.*', 'repo (archive|rename|sync|set-default)']
-      never_options: [--admin, --delete-branch, -d, --delete-last, --force]
-      target_options: [-R, --repo, --hostname]
-      variables: '\b(GH|GITHUB)_\w+'
-    hf: &hf
-      names: [download|upload|sync, '(models|datasets|spaces|collections|cache|repos?) [a-z][\w-]*']
-      never: ['\S+ (delete|rm|prune|remove)\b.*']
-      never_options: [--delete]
-      target_options: [--token, --endpoint]
-      variables: '\b(HF|HUGGING_?FACE)_\w+'
-    huggingface-cli: *hf
 
 # What `$(...)` can expand to, for commands where an argument could turn out to be an option.
 # Each entry is a pattern for one whole command with literal arguments. Levels, best first:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,8 @@ def session_sandbox(
     The policy files cannot be written in any session. In a run without a user they cannot be
     read either; an interactive session may show them, as `cat` on them is allowed there.
     """
-    hidden = credentials.paths if interactive else (*credentials.paths, *policy.protected)
+    policy_files = [p for p in policy.protected if not os.path.isdir(p)]
+    hidden = credentials.paths if interactive else (*credentials.paths, *policy_files)
     return make_sandbox(
         cwd,
         unreadable=hidden,

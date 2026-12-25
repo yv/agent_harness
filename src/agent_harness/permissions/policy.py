@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shlex
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -27,6 +26,7 @@ from agent_harness.permissions.access import (
     NETWORK,
     OUTSIDE,
     AccessRules,
+    calls_directly,
     consequences,
     describe_access,
     is_assignment,
@@ -55,7 +55,15 @@ from agent_harness.permissions.credentials import (
     ExposureRules,
     ripgrep_reaches,
 )
+from agent_harness.permissions.examples import example_problems
 from agent_harness.permissions.lookups import DiskLook
+from agent_harness.permissions.plugins import (
+    Plugin,
+    merge,
+    packaged_plugins,
+    plugin_directories,
+    read_plugin,
+)
 from agent_harness.permissions.scripts import SCRIPTS_PATH, ScriptRules, default_script_rules
 
 POLICY_PATH = Path(__file__).with_name("policy.yaml")
@@ -63,7 +71,14 @@ POLICY_PATH = Path(__file__).with_name("policy.yaml")
 INTERACTIVE = ("ask", "accept_edits", "auto")
 HEADLESS = ("strict", "liberal")
 PROFILES = ("none", "read", "scratch")
-ROWS = ("read", "write", "unknown", "destructive", "secret", PROTECTED, GIT_CONFIG)
+# Effects on this machine, those at a service elsewhere, and the flags.
+ROWS = (
+    *(e.value for e in Effect),
+    *(f"remote_{e.value}" for e in Effect),
+    SECRET,
+    PROTECTED,
+    GIT_CONFIG,
+)
 EXECUTE = "execute"
 FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete"})
 # Tools that show the content of the file in this argument. The first two are deepagents',
@@ -118,6 +133,11 @@ def mcp_servers_file() -> Path:
     return user_policy_file().with_name("mcp.json")
 
 
+def user_plugins_directory() -> Path:
+    """The user's plugins. What one calls a read runs without a question."""
+    return user_policy_file().with_name("plugins")
+
+
 @dataclass(frozen=True)
 class Policy:
     tables: Tables
@@ -129,6 +149,9 @@ class Policy:
     protected: tuple[str, ...] = ()
     access: AccessRules = field(default_factory=AccessRules)
     scripts: ScriptRules = field(default_factory=default_script_rules)
+    # The plugins that are in the tables, and the names of those that are switched off.
+    plugins: tuple[Plugin, ...] = ()
+    disabled: frozenset[str] = frozenset()
 
     def profile(self, subagent: str, *, scratch_workspace: bool = False) -> str:
         profile = self.subagents.get(subagent, "none")
@@ -322,6 +345,7 @@ class Verdict:
                     "rule": p.rule,
                     "flags": sorted(p.flags),
                     "confined": p.confined,
+                    **({"remote": p.remote.effect.value} if p.remote else {}),
                     **({"exposes": p.exposure.what} if p.exposure else {}),
                 }
                 for p in result.parts
@@ -361,6 +385,8 @@ def _hint(part: Part) -> str | None:
         return "Git hooks and configuration cannot be changed in this run."
     if part.exposure is not None:
         return part.exposure.hint
+    if part.remote is not None:
+        return part.remote.hint or None
     return next((hint for needle, hint in _HINTS if needle in part.rule), None)
 
 
@@ -395,6 +421,15 @@ def _describe(part: Part) -> str:
         shown = "" if part.exposure.what in text else f" ({part.exposure.what})"
         return f"`{text}` exposes credentials{shown}"
     detail = "" if part.rule in (part.effect.value, text.split(" ")[0]) else f" ({part.rule})"
+    if part.remote is not None:
+        program = part.remote.program
+        there = Effect(part.rows[0].removeprefix("remote_"))
+        if there == Effect.DESTRUCTIVE:
+            return f"`{text}` may delete or replace something with the login of `{program}`{detail}"
+        if there == Effect.WRITE:
+            return f"`{text}` changes something with the login of `{program}`"
+        if part.effect == Effect.READ:
+            return f"`{text}` reads with the login of `{program}`"
     if part.effect == Effect.UNKNOWN:
         return f"`{text}` cannot be classified{detail}"
     if part.effect == Effect.WRITE:
@@ -578,7 +613,7 @@ class Gate:
         from an earlier command can only be stopped from outside the sandbox, so what would be
         stopped is looked up. None if that cannot be told."""
         others = [p for p in result.parts if p not in stops]
-        plain = all(p.effect == Effect.READ and not p.flags for p in others)
+        plain = all(p.effect == Effect.READ and not p.flags and not p.remote for p in others)
         if not plain or self.targets is None or re.search(r"[$`]|[<>]\(", result.command):
             return None
         found = [(part, self.targets(part.text)) for part in stops]
@@ -613,70 +648,75 @@ class Gate:
         )
 
     def _own_login(self, result: Classification) -> Verdict | None:
-        """A line whose only commands beyond plain reads and writes are ones that may use the
-        login of their tool (`own_login` in `commands.yaml`). In the sandbox they would have
-        neither the login nor the network. None if the line is anything else."""
+        """A line whose only commands beyond plain reads and writes are ones of a service's
+        program, which may use its login. In the sandbox they would have neither the login nor the
+        network. None if the line is anything else, or if the policy asks about what it does at
+        the service."""
         if (
             not self.contained
-            or sets_variables(result)
+            or result.assigns
             or _BACKGROUND.search(result.command)
             or re.search(r"[$`]|[<>]\(", result.command)
         ):
             return None
-        rules = self.policy.access
-        effects: dict[Part, Effect] = {}
+        row = self.policy.orchestrator[self.setting]
         found: Part | None = None
+        asked: list[Part] = []
         for part in result.parts:
-            if part.flags:
+            if part.flags or part.effect not in (Effect.READ, Effect.WRITE):
                 return None
-            use = None
-            # A user's table may call the command something worse, and then that holds.
-            if part.effect in (Effect.READ, Effect.UNKNOWN):
-                use = rules.login_use(part)
-            if use is not None:
-                effect, paths = use
-                if paths and any(p.rule == "cd" for p in result.parts):
-                    return None  # the paths are relative to a directory that is not followed here
-                program = shlex.split(part.text)[0]
-                if not self._is_installed(program) or not all(map(self._may_fill, paths)):
+            if part.remote is not None:
+                there, *here = part.rows
+                if row[there] != Decision.ALLOW or not calls_directly(part):
                     return None
-                effects[part] = effect
+                if part.remote.paths and any(p.rule == "cd" for p in result.parts):
+                    return None  # the paths are relative to a directory that is not followed here
+                if not self._is_installed(part.remote.program):
+                    return None
+                if not all(map(self._may_fill, part.remote.paths)):
+                    return None
                 found = found or part
-            elif part.effect not in (Effect.READ, Effect.WRITE) or (
-                runs_code(part) or rules.uses_network(part)
-            ):
+            elif runs_code(part) or self.policy.access.uses_network(part):
                 return None
             else:
-                effects[part] = part.effect
+                here = part.rows
+            if any(row[key] == Decision.REFUSE for key in here):
+                return None
+            if any(row[key] == Decision.ASK for key in here):
+                asked.append(part)
         if found is None:
             return None
-        row = self.policy.orchestrator[self.setting]
-        asked = tuple(
-            replace(p, effect=e) for p, e in effects.items() if row[e.value] != Decision.ALLOW
-        )
-        reason = f"`{_shorten(found.text)}` uses the login of `{found.text.split()[0]}`"
+        program = found.remote.program
+        reason = f"`{_shorten(found.text)}` uses the login of `{program}`"
         if not asked:
             return Verdict(
                 Decision.ALLOW, part=found, reason=reason, classification=result, outside=True
             )
-        if any(row[p.effect.value] == Decision.REFUSE for p in asked):
-            return None
         # Approved, it runs outside like every command that the user approved.
-        if found.text in [p.text for p in asked]:
-            reason += " and writes files"
-            part = next(p for p in asked if p.text == found.text)
+        if found in asked:
+            part, reason = found, reason + " and writes files"
         else:
             part = asked[0]
             reason = _describe(part)
-        return Verdict(Decision.ASK, part=part, reason=reason, classification=result, asked=asked)
+        return Verdict(
+            Decision.ASK, part=part, reason=reason, classification=result, asked=tuple(asked)
+        )
 
     def _is_installed(self, program: str) -> bool:
         """Whether the shell finds the program where the agent does not write: one from the
         workspace could be anything, and would run outside the sandbox."""
         path = shutil.which(program, path=self.path)
-        if path is None:
+        return path is not None and not self._is_reachable(path)
+
+    def _is_reachable(self, path: str) -> bool:
+        return any(self._in_reach(p) for p in (os.path.abspath(path), os.path.realpath(path)))
+
+    def _is_replaced(self, part: Part) -> bool:
+        """Whether the program that would get its login is one from where the agent writes."""
+        if part.remote is None:
             return False
-        return not any(self._in_reach(p) for p in (os.path.abspath(path), os.path.realpath(path)))
+        path = shutil.which(part.remote.program, path=self.path)
+        return path is not None and self._is_reachable(path)
 
     def _in_reach(self, path: str) -> bool:
         roots = (self.workspace, *self.policy.tables.temp_dirs)
@@ -883,10 +923,11 @@ class Gate:
                 effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
             if candidate in held:
                 effect = Effect.WRITE
-            for key in (effect.value, *sorted(candidate.flags)):
+            rows = candidate.rows if candidate.remote else (effect.value,)
+            for key in (*rows, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
                 uses_network = self.contained and rules.uses_network(candidate)
-                if uses_network and found == Decision.ALLOW:
+                if found == Decision.ALLOW and (uses_network or self._is_replaced(candidate)):
                     found = Decision.ASK
                 # Among parts with the same decision, name the one with the worst class:
                 # the `rm`, not the `export PATH` in front of it.
@@ -905,7 +946,8 @@ class Gate:
                     # What is only unclear because of an earlier part (`PATH=...`) is settled
                     # by the answer about that part.
                     own = candidate.untainted
-                    if own is None or candidate.flags or row[own.value] != Decision.ALLOW:
+                    settled = own is not None and row[own.value] == Decision.ALLOW
+                    if not settled or candidate.flags or candidate.remote:
                         asked.append(candidate)
                 if found.rank > decision.rank or worse:
                     decision, part = found, candidate
@@ -922,7 +964,12 @@ class Gate:
                 marker=marker,
             )
         reason = _describe(part)
-        if self.contained and rules.uses_network(part) and row[part.effect.value] != Decision.ASK:
+        if (
+            self.contained
+            and part.remote is None
+            and rules.uses_network(part)
+            and (row[part.effect.value] != Decision.ASK)
+        ):
             reason = f"`{_shorten(part.text)}` uses the network"
         if decision == Decision.REFUSE:
             reason += f", which is refused in a `{self.setting}` run."
@@ -948,7 +995,7 @@ class Gate:
         return Verdict(Decision.REFUSE, part=refused, reason=reason, classification=result)
 
     def _profile_allows(self, part: Part) -> bool:
-        if part.flags or self.profile == "none":
+        if part.flags or part.remote or self.profile == "none":
             return False
         if part.effect == Effect.READ:
             return True
@@ -1010,13 +1057,17 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
-def load_policy(user_file: Path | None = None) -> Policy:
+def load_policy(user_file: Path | None = None, plugins: tuple[Plugin, ...] | None = None) -> Policy:
     """Load the packaged policy, and on top of it a user's file for interactive sessions.
 
     The user's file may add or replace table entries (`commands`, `runners`) and decisions
-    of the interactive columns (`orchestrator.ask|accept_edits|auto`), and add database columns
-    that hold credentials (`sensitive_columns`). It cannot change the headless columns or the
-    subagent profiles.
+    of the interactive columns (`orchestrator.ask|accept_edits|auto`), add database columns
+    that hold credentials (`sensitive_columns`), and switch plugins off or name packaged ones
+    that a plugin of the user replaces (`plugins`). It cannot change the headless columns or the
+    subagent profiles. With it come the user's plugins, from the directory next to it.
+
+    `plugins` are used instead of all of those, and their examples are not checked: for `harness
+    plugin build` and the tests.
     """
     digest = hashlib.sha256()
     tables_data = _read_yaml(TABLES_PATH)
@@ -1042,14 +1093,25 @@ def load_policy(user_file: Path | None = None) -> Policy:
             raise PolicyError(f"{POLICY_PATH}: subagents.{name}: '{profile}' is not in {PROFILES}")
 
     protected = [TABLES_PATH, POLICY_PATH, SCRIPTS_PATH, user_policy_file(), mcp_servers_file()]
+    protected.append(user_plugins_directory())
+    user: dict[str, Any] = {}
     if user_file is not None and user_file.is_file():
         user = _read_yaml(user_file)
-        extra = set(user) - {"commands", "runners", "orchestrator", "sensitive_columns"}
+        extra = set(user) - {"commands", "runners", "orchestrator", "sensitive_columns", "plugins"}
         if extra:
             raise PolicyError(
-                f"{user_file}: only commands, runners, orchestrator and sensitive_columns can be "
-                f"set here, not {sorted(extra)}"
+                f"{user_file}: only commands, runners, orchestrator, plugins and "
+                f"sensitive_columns can be set here, not {sorted(extra)}"
             )
+    disabled: frozenset[str] = frozenset()
+    given = plugins is not None
+    if plugins is None:
+        plugins, disabled = _plugins(user_file, user.get("plugins"))
+    for plugin in plugins:
+        digest.update(f"{plugin.name}\0{len(plugin.raw)}\0".encode() + plugin.raw)
+        protected += [p for p in plugin.directory.iterdir() if p.is_file()]
+    tables_data = _with_plugins(tables_data, plugins, disabled, check=not given)
+    if user_file is not None and user_file.is_file():
         columns = user.get("sensitive_columns") or []
         if not isinstance(columns, list) or not all(
             isinstance(c, str) and "." in c for c in columns
@@ -1067,6 +1129,7 @@ def load_policy(user_file: Path | None = None) -> Policy:
             other = "runners" if key == "commands" else "commands"
             for name in entries:
                 tables_data.get(other, {}).pop(name, None)
+                tables_data["remote"].pop(name, None)
             tables_data[key] = {**(tables_data.get(key) or {}), **entries}
         digest.update(user_file.read_bytes())
         protected.append(user_file)
@@ -1088,7 +1151,61 @@ def load_policy(user_file: Path | None = None) -> Policy:
         subagents=dict(subagents),
         hash=digest.hexdigest()[:16],
         protected=tuple(dict.fromkeys(os.path.realpath(p) for p in protected)),
+        plugins=plugins,
+        disabled=disabled,
     )
+
+
+def _plugins(user_file: Path | None, settings: Any) -> tuple[tuple[Plugin, ...], frozenset[str]]:
+    """The packaged plugins and, in an interactive session, the user's; and which are off."""
+    try:
+        packaged = {p.name: p for p in packaged_plugins()}
+    except ValueError as exc:
+        raise PolicyError(f"packaged plugins: {exc}") from exc
+    settings = settings or {}
+    if not isinstance(settings, dict) or set(settings) - {"disabled", "replace"}:
+        raise PolicyError(f"{user_file}: 'plugins' may have only disabled and replace")
+    for key, names in settings.items():
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise PolicyError(f"{user_file}: plugins.{key} must be a list of names")
+    replaced = set(settings.get("replace") or ())
+    found = dict(packaged)
+    for directory in plugin_directories(user_file.with_name("plugins")) if user_file else ():
+        name = directory.name
+        if name in packaged and name not in replaced:
+            raise PolicyError(
+                f"{directory}: there is a packaged plugin '{name}'. To use yours, add it to "
+                f"plugins.replace in {user_file}"
+            )
+        try:
+            found[name] = read_plugin(directory)
+        except (OSError, ValueError) as exc:
+            raise PolicyError(f"{directory}: {exc}") from exc
+    if missing := {n for n in replaced if n not in found or found[n].packaged}:
+        raise PolicyError(f"{user_file}: plugins.replace: you have no plugin {sorted(missing)}")
+    disabled = frozenset(settings.get("disabled") or ())
+    if missing := disabled - set(found):
+        raise PolicyError(f"{user_file}: plugins.disabled: there is no plugin {sorted(missing)}")
+    return tuple(found[name] for name in sorted(found)), disabled
+
+
+def _with_plugins(
+    tables_data: dict[str, Any],
+    plugins: tuple[Plugin, ...],
+    disabled: frozenset[str],
+    *,
+    check: bool,
+) -> dict[str, Any]:
+    """The tables with the plugins, each checked against its examples."""
+    try:
+        merged = merge(tables_data, plugins, disabled)
+        tables = Tables.from_dict(merged)
+    except ValueError as exc:
+        raise PolicyError(str(exc)) from exc
+    for plugin in plugins if check else ():
+        if plugin.name not in disabled and (problems := example_problems(plugin, tables)):
+            raise PolicyError(f"{plugin.directory}: {problems[0]}")
+    return merged
 
 
 @cache

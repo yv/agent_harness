@@ -213,7 +213,7 @@ def test_user_file_adds_entries_and_changes_interactive_columns(tmp_path):
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        ("subagents:\n  explorer: scratch\n", "only commands, runners, orchestrator and"),
+        ("subagents:\n  explorer: scratch\n", "only commands, runners, orchestrator, plugins and"),
         ("orchestrator:\n  strict: {unknown: allow}\n", "column 'strict'"),
         ("orchestrator:\n  auto: {unknown: maybe}\n", "not allow, ask or refuse"),
         ("orchestrator:\n  auto: {unknwon: ask}\n", "unknown class"),
@@ -663,6 +663,9 @@ def _with_tools(tools, mode="accept_edits", workspace="/ws", **options):
         "cd sub && gh pr diff 12 --name-only",
         "hf models info org/model",
         "hf auth whoami",
+        "gh -R a/b pr view 12",
+        "gh api repos/a/b",
+        "gh api 'repos/a/b/pulls?state=open' --jq '.[].title'",
     ],
 )
 def test_reads_with_the_tools_own_login(tools, command):
@@ -710,7 +713,11 @@ def test_downloads_with_the_tools_own_login_are_writes(tools, command):
         "hf download org/model && python run.py",
         "hf download org/model && git push",
         "gh auth token",
-        "gh api repos/a/b",
+        "gh api repos/a/b -f name=x",
+        "gh api -X DELETE repos/a/b",
+        "gh api https://x.y/a",
+        "bash -c 'gh pr merge 12'",
+        "timeout 5 gh pr merge 12",
         "gh pr merge 12",
         "gh pr view https://x.y/a/b/pull/1",
         "gh pr view 12 --web",

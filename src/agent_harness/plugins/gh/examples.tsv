@@ -1,0 +1,75 @@
+# CLASS<tab>COMMAND. The class is what the command does at GitHub: read, write, unknown or
+# destructive; `secret` if it shows a login, `here` if it also writes on this machine.
+read	gh pr view 12 --comments
+read	gh pr view feature/x --json title,body --jq '.title'
+read	gh -R cli/cli pr view 12
+unknown	gh pr view 12 --web
+unknown	gh pr view https://x.example/a/b/pull/1
+unknown	gh pr view 12 -R x.example/a/b
+unknown	gh pr view 12 --json title --jq env.GH_TOKEN
+read	gh issue view 7 -R cli/cli
+read	gh release view v2.89.0
+read	gh pr diff 12 --name-only
+read	gh pr checks 12 --required
+unknown	gh pr checks 12 --watch
+read	gh pr list -R cli/cli --state=open --limit 5
+read	gh issue list --label bug
+read	gh release list -L 3
+read	gh run list --branch main
+read	gh run view 123 --log-failed
+read	gh repo view cli/cli
+unknown	gh repo view x.example/a/b
+read	gh api repos/cli/cli
+read	gh api 'repos/cli/cli/issues?state=open' --paginate --jq '.[].title'
+read	gh api -X GET search/issues -f q='repo:cli/cli is:open'
+read	gh api graphql -f query='query { viewer { login } }'
+write	gh api graphql -f query='mutation { addStar(input: {starrableId: "x"}) { clientMutationId } }'
+unknown	gh api graphql -F query=@query.graphql
+write	gh api repos/cli/cli/issues -f title=x
+write	gh api -X PATCH repos/cli/cli -f description=x
+write	gh api repos/cli/cli/issues --input issue.json
+unknown	gh api -X GET search/issues -F q=@query.txt
+destructive	gh api -X DELETE repos/cli/cli/issues/1/lock
+unknown	gh api https://x.example/repos
+unknown	gh api user --hostname x.example
+unknown	gh api user -H 'Authorization: token x'
+read secret	gh auth token
+unknown	gh auth login
+unknown	gh label list
+write	gh pr create --title x --body y
+unknown	gh pr create --title x --editor
+write	gh pr comment 12 --body x
+destructive	gh pr comment 12 --delete-last
+write	gh issue comment 12 --body-file note.md
+destructive	gh issue comment 12 --delete-last
+write	gh pr merge 12 --squash
+destructive	gh pr merge 12 --admin
+destructive	gh pr merge 12 -d
+write	gh pr close 12
+destructive	gh pr close 12 --delete-branch
+write	gh pr review 12 --approve
+write	gh issue close 12 --reason completed
+write	gh run rerun 123 --failed
+write	gh run cancel 123
+destructive	gh run cancel 123 --force
+write	gh workflow enable ci.yml
+write	gh workflow disable ci.yml
+write	gh workflow run ci.yml -f level=debug
+unknown	gh workflow run ci.yml -F level=@notes.txt
+write	gh label create bug
+destructive	gh label create bug --force
+write	gh label edit bug --color ff0000
+write	gh label clone cli/cli
+destructive	gh label clone cli/cli --force
+write	gh release create v1 dist/x.tgz --title x
+write	gh release edit v1 --draft
+write	gh release upload v1 dist/x.tgz
+destructive	gh release upload v1 dist/x.tgz --clobber
+write	gh repo edit cli/cli --description x
+destructive	gh repo edit cli/cli --visibility public
+write	gh gist create notes.md
+write	gh gist edit abc --add notes.md
+destructive	gh gist edit abc --remove notes.md
+destructive	gh repo delete cli/cli --yes
+unknown	gh repo set-default cli/cli
+unknown	gh extension install x/gh-y

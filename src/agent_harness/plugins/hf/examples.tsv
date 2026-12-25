@@ -1,0 +1,29 @@
+# CLASS<tab>COMMAND. The class is what the command does at Hugging Face: read, write, unknown or
+# destructive; `secret` if it shows a login, `here` if it also writes on this machine.
+read here	hf download org/model
+read here	hf download org/model config.json data/a.json --quiet
+read here	hf download org/data --repo-type dataset --include '*.json'
+read here	hf download org/model --local-dir models/x
+unknown here	hf download org/model --token abc
+unknown here	hf download ../../x
+read here	huggingface-cli download org/model
+read	hf auth whoami
+read	hf models info org/model
+read	hf datasets info org/data --json
+read	hf models ls --search bert --limit 5
+read	hf models list --author org
+read	hf datasets ls org/data --tree
+read	hf datasets list
+read secret	hf auth token
+unknown	hf auth login
+unknown	hf spaces ls
+unknown	hf sync data hf://buckets/org/data
+destructive	hf sync data hf://buckets/org/data --delete
+write	hf upload org/model .
+write	hf upload org/model out/model.bin model.bin --commit-message x
+destructive	hf upload org/model . --delete '*.bin'
+write	huggingface-cli upload org/model .
+destructive	huggingface-cli upload org/model . --delete '*.bin'
+write	hf repos create org/new --private
+destructive	hf repos delete org/model
+unknown	hf jobs run python:3.12 python x.py

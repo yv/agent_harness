@@ -1,0 +1,2512 @@
+{
+ "format": 1,
+ "source": "9d856b5a3d20ff4afa3a46f1b2e4cf62f7087230025d249077981a06e74965df",
+ "programs": [
+  {
+   "program": "hf",
+   "tested_with": [
+    "2.8"
+   ],
+   "variables": [
+    "HF_*",
+    "HUGGINGFACE_*",
+    "HUGGING_FACE_*"
+   ],
+   "options": {
+    "token": {
+     "names": [
+      "--token"
+     ],
+     "kind": "login"
+    },
+    "help": {
+     "names": [
+      "--help"
+     ],
+     "kind": "flag"
+    }
+   },
+   "commands": {
+    "download": {
+     "effect": "read",
+     "options": {
+      "repo_type": {
+       "names": [
+        "--repo-type",
+        "--type"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "include": {
+       "names": [
+        "--include"
+       ],
+       "kind": "text"
+      },
+      "exclude": {
+       "names": [
+        "--exclude"
+       ],
+       "kind": "text"
+      },
+      "local_dir": {
+       "names": [
+        "--local-dir"
+       ],
+       "kind": "path"
+      },
+      "force_download": {
+       "names": [
+        "--force-download"
+       ],
+       "kind": "flag"
+      },
+      "dry_run": {
+       "names": [
+        "--dry-run"
+       ],
+       "kind": "flag"
+      },
+      "max_workers": {
+       "names": [
+        "--max-workers"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)*/?"
+      }
+     ],
+     "rest": {
+      "name": "filenames",
+      "kind": "text",
+      "pattern": "[\\w.-]+(/[\\w.-]+)*/?"
+     },
+     "writes_here": true,
+     "hint": "--local-dir has to be in the workspace or below /tmp. Put patterns in quotes."
+    },
+    "auth whoami": {
+     "effect": "read",
+     "options": {
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      }
+     }
+    },
+    "models info": {
+     "effect": "read",
+     "options": {
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "expand": {
+       "names": [
+        "--expand"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)?"
+      }
+     ]
+    },
+    "datasets info": {
+     "effect": "read",
+     "options": {
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "expand": {
+       "names": [
+        "--expand"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)?"
+      }
+     ]
+    },
+    "models ls": {
+     "effect": "read",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "filter": {
+       "names": [
+        "--filter"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "expand": {
+       "names": [
+        "--expand"
+       ],
+       "kind": "text"
+      },
+      "tree": {
+       "names": [
+        "--tree"
+       ],
+       "kind": "flag"
+      },
+      "recursive": {
+       "names": [
+        "--recursive",
+        "-R"
+       ],
+       "kind": "flag"
+      },
+      "human_readable": {
+       "names": [
+        "--human-readable",
+        "-h"
+       ],
+       "kind": "flag"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)?"
+      }
+     ]
+    },
+    "models list": {
+     "effect": "read",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "filter": {
+       "names": [
+        "--filter"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "expand": {
+       "names": [
+        "--expand"
+       ],
+       "kind": "text"
+      },
+      "tree": {
+       "names": [
+        "--tree"
+       ],
+       "kind": "flag"
+      },
+      "recursive": {
+       "names": [
+        "--recursive",
+        "-R"
+       ],
+       "kind": "flag"
+      },
+      "human_readable": {
+       "names": [
+        "--human-readable",
+        "-h"
+       ],
+       "kind": "flag"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)?"
+      }
+     ]
+    },
+    "datasets ls": {
+     "effect": "read",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "filter": {
+       "names": [
+        "--filter"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "expand": {
+       "names": [
+        "--expand"
+       ],
+       "kind": "text"
+      },
+      "tree": {
+       "names": [
+        "--tree"
+       ],
+       "kind": "flag"
+      },
+      "recursive": {
+       "names": [
+        "--recursive",
+        "-R"
+       ],
+       "kind": "flag"
+      },
+      "human_readable": {
+       "names": [
+        "--human-readable",
+        "-h"
+       ],
+       "kind": "flag"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)?"
+      }
+     ]
+    },
+    "datasets list": {
+     "effect": "read",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "filter": {
+       "names": [
+        "--filter"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "expand": {
+       "names": [
+        "--expand"
+       ],
+       "kind": "text"
+      },
+      "tree": {
+       "names": [
+        "--tree"
+       ],
+       "kind": "flag"
+      },
+      "recursive": {
+       "names": [
+        "--recursive",
+        "-R"
+       ],
+       "kind": "flag"
+      },
+      "human_readable": {
+       "names": [
+        "--human-readable",
+        "-h"
+       ],
+       "kind": "flag"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)?"
+      }
+     ]
+    },
+    "auth token": {
+     "effect": "read",
+     "options": {
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "secret": true,
+     "hint": "The token is never needed: hf commands use the login by themselves."
+    },
+    "models card": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "datasets card": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "datasets parquet": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "spaces info": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "spaces ls": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "spaces list": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "spaces logs": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "spaces search": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections info": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections ls": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections list": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "cache ls": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "cache list": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "cache verify": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repos ls": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repos list": {
+     "effect": "unknown",
+     "options": {
+      "search": {
+       "names": [
+        "--search"
+       ],
+       "kind": "text"
+      },
+      "author": {
+       "names": [
+        "--author"
+       ],
+       "kind": "text"
+      },
+      "limit": {
+       "names": [
+        "--limit"
+       ],
+       "kind": "text"
+      },
+      "sort": {
+       "names": [
+        "--sort"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "sync": {
+     "effect": "unknown",
+     "options": {
+      "include": {
+       "names": [
+        "--include"
+       ],
+       "kind": "text"
+      },
+      "exclude": {
+       "names": [
+        "--exclude"
+       ],
+       "kind": "text"
+      },
+      "dry_run": {
+       "names": [
+        "--dry-run"
+       ],
+       "kind": "flag"
+      },
+      "delete": {
+       "names": [
+        "--delete"
+       ],
+       "kind": "flag",
+       "raises": "destructive"
+      },
+      "verbose": {
+       "names": [
+        "--verbose",
+        "-v"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "source",
+       "kind": "text"
+      },
+      {
+       "name": "destination",
+       "kind": "text"
+      }
+     ]
+    },
+    "upload": {
+     "effect": "write",
+     "options": {
+      "repo_type": {
+       "names": [
+        "--repo-type",
+        "--type"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "include": {
+       "names": [
+        "--include"
+       ],
+       "kind": "text"
+      },
+      "exclude": {
+       "names": [
+        "--exclude"
+       ],
+       "kind": "text"
+      },
+      "commit_message": {
+       "names": [
+        "--commit-message"
+       ],
+       "kind": "text"
+      },
+      "commit_description": {
+       "names": [
+        "--commit-description"
+       ],
+       "kind": "text"
+      },
+      "create_pr": {
+       "names": [
+        "--create-pr"
+       ],
+       "kind": "flag"
+      },
+      "every": {
+       "names": [
+        "--every"
+       ],
+       "kind": "text"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      },
+      "delete": {
+       "names": [
+        "--delete"
+       ],
+       "kind": "text",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text"
+      },
+      {
+       "name": "local_path",
+       "kind": "sends"
+      },
+      {
+       "name": "path_in_repo",
+       "kind": "text"
+      }
+     ]
+    },
+    "repos create": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repos duplicate": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repos move": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repos settings": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections create": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections update": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections add-item": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections update-item": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "spaces restart": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "spaces pause": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "spaces settings": {
+     "effect": "write",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "exist_ok": {
+       "names": [
+        "--exist-ok"
+       ],
+       "kind": "flag"
+      },
+      "title": {
+       "names": [
+        "--title"
+       ],
+       "kind": "text"
+      },
+      "description": {
+       "names": [
+        "--description"
+       ],
+       "kind": "text"
+      },
+      "note": {
+       "names": [
+        "--note"
+       ],
+       "kind": "text"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repos delete": {
+     "effect": "destructive",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "missing_ok": {
+       "names": [
+        "--missing-ok"
+       ],
+       "kind": "flag"
+      },
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "repos delete-files": {
+     "effect": "destructive",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "missing_ok": {
+       "names": [
+        "--missing-ok"
+       ],
+       "kind": "flag"
+      },
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections delete": {
+     "effect": "destructive",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "missing_ok": {
+       "names": [
+        "--missing-ok"
+       ],
+       "kind": "flag"
+      },
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    },
+    "collections delete-item": {
+     "effect": "destructive",
+     "options": {
+      "type": {
+       "names": [
+        "--type",
+        "--repo-type"
+       ],
+       "kind": "text"
+      },
+      "missing_ok": {
+       "names": [
+        "--missing-ok"
+       ],
+       "kind": "flag"
+      },
+      "yes": {
+       "names": [
+        "--yes",
+        "-y"
+       ],
+       "kind": "flag"
+      }
+     },
+     "rest": {
+      "name": "words",
+      "kind": "text"
+     }
+    }
+   }
+  },
+  {
+   "program": "huggingface-cli",
+   "variables": [
+    "HF_*",
+    "HUGGINGFACE_*",
+    "HUGGING_FACE_*"
+   ],
+   "options": {
+    "token": {
+     "names": [
+      "--token"
+     ],
+     "kind": "login"
+    },
+    "help": {
+     "names": [
+      "--help"
+     ],
+     "kind": "flag"
+    }
+   },
+   "commands": {
+    "download": {
+     "effect": "read",
+     "options": {
+      "repo_type": {
+       "names": [
+        "--repo-type",
+        "--type"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "include": {
+       "names": [
+        "--include"
+       ],
+       "kind": "text"
+      },
+      "exclude": {
+       "names": [
+        "--exclude"
+       ],
+       "kind": "text"
+      },
+      "local_dir": {
+       "names": [
+        "--local-dir"
+       ],
+       "kind": "path"
+      },
+      "force_download": {
+       "names": [
+        "--force-download"
+       ],
+       "kind": "flag"
+      },
+      "dry_run": {
+       "names": [
+        "--dry-run"
+       ],
+       "kind": "flag"
+      },
+      "max_workers": {
+       "names": [
+        "--max-workers"
+       ],
+       "kind": "text"
+      },
+      "format": {
+       "names": [
+        "--format"
+       ],
+       "kind": "text"
+      },
+      "json": {
+       "names": [
+        "--json"
+       ],
+       "kind": "flag"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text",
+       "pattern": "[\\w.-]+(/[\\w.-]+)*/?"
+      }
+     ],
+     "rest": {
+      "name": "filenames",
+      "kind": "text",
+      "pattern": "[\\w.-]+(/[\\w.-]+)*/?"
+     },
+     "writes_here": true,
+     "hint": "--local-dir has to be in the workspace or below /tmp. Put patterns in quotes."
+    },
+    "upload": {
+     "effect": "write",
+     "options": {
+      "repo_type": {
+       "names": [
+        "--repo-type",
+        "--type"
+       ],
+       "kind": "text"
+      },
+      "revision": {
+       "names": [
+        "--revision"
+       ],
+       "kind": "text"
+      },
+      "private": {
+       "names": [
+        "--private"
+       ],
+       "kind": "flag"
+      },
+      "include": {
+       "names": [
+        "--include"
+       ],
+       "kind": "text"
+      },
+      "exclude": {
+       "names": [
+        "--exclude"
+       ],
+       "kind": "text"
+      },
+      "commit_message": {
+       "names": [
+        "--commit-message"
+       ],
+       "kind": "text"
+      },
+      "commit_description": {
+       "names": [
+        "--commit-description"
+       ],
+       "kind": "text"
+      },
+      "create_pr": {
+       "names": [
+        "--create-pr"
+       ],
+       "kind": "flag"
+      },
+      "every": {
+       "names": [
+        "--every"
+       ],
+       "kind": "text"
+      },
+      "quiet": {
+       "names": [
+        "--quiet",
+        "-q"
+       ],
+       "kind": "flag"
+      },
+      "delete": {
+       "names": [
+        "--delete"
+       ],
+       "kind": "text",
+       "raises": "destructive"
+      }
+     },
+     "words": [
+      {
+       "name": "repo_id",
+       "kind": "text"
+      },
+      {
+       "name": "local_path",
+       "kind": "sends"
+      },
+      {
+       "name": "path_in_repo",
+       "kind": "text"
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "logins": {
+  "files": [
+   "~/.cache/huggingface/stored_tokens",
+   "~/.cache/huggingface/token"
+  ],
+  "places": []
+ }
+}
