@@ -15,7 +15,7 @@ from agent_harness.acp.server import base_meta
 from agent_harness.bundle import Bundle
 from agent_harness.capabilities import McpConnections, load_capabilities
 from agent_harness.contracts import CONTRACTS, ExplorerTask, SubagentResult
-from agent_harness.models import ModelSet
+from agent_harness.models import ModelSet, exa_key
 from agent_harness.permissions import default_policy
 from agent_harness.runtime import (
     HarnessContext,
@@ -44,6 +44,7 @@ def new_session(
             "profile": ctx.models.profile.name,
             "models": ctx.models.describe(),
             "policy_hash": ctx.policy.hash,
+            "web": ctx.exa_key is not None,
             "capabilities": ctx.capabilities.describe(),
             **meta,
         },
@@ -144,7 +145,9 @@ async def replay_command(bundle: Bundle, args: Any, role_models: dict[str, str])
         return 2
     task = CONTRACTS[bundle.subagents[name].input].model_validate(recorded["task"])
     recorder = TraceRecorder(prices=bundle.prices, base_meta=base_meta(bundle))
-    ctx = HarnessContext(bundle=bundle, models=models, cwd=cwd, recorder=recorder)
+    ctx = HarnessContext(
+        bundle=bundle, models=models, cwd=cwd, recorder=recorder, exa_key=exa_key()
+    )
     connections = McpConnections()
     try:
         await _add_capabilities(ctx, connections)
@@ -204,6 +207,7 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         permissions=permissions,
         credentials=credentials,
         sandbox=sandbox,
+        exa_key=exa_key(),
     )
     connections = McpConnections()
     try:

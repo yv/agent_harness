@@ -9,23 +9,28 @@ usage, storage, trace events) is the same for every subagent and lives here.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
 from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool
+from langgraph.constants import TAG_NOSTREAM
 from pydantic import BaseModel
 
 from agent_harness.bundle import SubagentSpec, render
 from agent_harness.contracts import CONTRACTS, SubagentResult
+from agent_harness.models import context_size
 from agent_harness.permissions import EXECUTE
 from agent_harness.runtime.context import HarnessContext, current_thread_id
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
+from agent_harness.runtime.observer import AgentRun, ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware
+from agent_harness.runtime.web import web_tools
 from agent_harness.trace import AGENT_KEY, HANDOFF_KEY, MODEL_KEY
 
 SUBMIT_TOOL = "submit_report"
@@ -98,11 +103,13 @@ async def run_subagent(
     task: BaseModel,
     *,
     config: dict[str, Any] | None = None,
+    tool_call_id: str | None = None,
 ) -> SubagentResult:
     """Run subagent `name` on `task`. Never raises for model or tool failures.
 
     Inside a running graph the trace and callbacks are inherited. For a direct call, pass
-    `config` with `configurable.thread_id` and the recorder in `callbacks`.
+    `config` with `configurable.thread_id` and the recorder in `callbacks`. `tool_call_id` is
+    the call of the orchestrator that this run answers.
     """
     spec = ctx.bundle.subagents[name]
     impl = IMPLS[name]
@@ -121,9 +128,24 @@ async def run_subagent(
 
     emit("handoff_in", subagent=name, task=task, model=model_spec, cwd=str(ctx.cwd))
     prepared = Prepared(message="")
+    observer = ctx.observer
+    run = AgentRun(
+        agent=name,
+        session_id=thread_id or "",
+        handoff_id=handoff_id,
+        tool_call_id=tool_call_id,
+        description=spec.description,
+        task=str(getattr(task, "question", "")),
+    )
+    if observer is not None:
+        await observer.subagent_started(run)
     try:
         prepared = await asyncio.to_thread(impl.prepare, ctx, spec, task, tracker)
         emit("prepared", notes=prepared.notes, message=prepared.message)
+        model = ctx.models.resolve(spec.name)
+        run = dataclasses.replace(run, context_size=context_size(model))
+        if observer is not None:
+            await observer.subagent_prompted(run, prepared.message)
         guard = GuardMiddleware(
             tracker,
             budget=spec.budget,
@@ -143,11 +165,14 @@ async def run_subagent(
             tools = [tool for tool in tools if tool.name != EXECUTE]
         # Nobody is asked about a subagent's calls, so it only gets MCP tools that read.
         tools += ctx.capability_tools(spec.uses, read_only=True)
+        middleware = [guard, PermissionMiddleware(gate, emit=emit)]
+        if observer is not None:
+            middleware.insert(0, ObserverMiddleware(observer, run))
         graph = create_agent(
-            ctx.models.resolve(spec.name),
-            tools=[*tools, _submit_tool(impl, tracker)],
+            model,
+            tools=[*tools, *web_tools(ctx, tracker, emit), _submit_tool(impl, tracker)],
             system_prompt=render(spec.prompt, cwd=str(ctx.cwd)),
-            middleware=[guard, PermissionMiddleware(gate, emit=emit)],
+            middleware=middleware,
             # A subagent run is one unit; its state is not checkpointed with the session.
             checkpointer=False,
             name=name,
@@ -160,6 +185,9 @@ async def run_subagent(
                 HANDOFF_KEY: handoff_id,
                 MODEL_KEY: model_spec,
             },
+            # What a subagent writes is not part of the reply that the parent graph streams.
+            # A front end gets it from the observer, which knows whose it is.
+            "tags": [*(config or {}).get("tags", []), TAG_NOSTREAM],
             "recursion_limit": spec.budget.max_steps * 2 + 20,
             "run_name": name,
         }
@@ -168,6 +196,8 @@ async def run_subagent(
         await graph.ainvoke({"messages": [HumanMessage(content=prepared.message)]}, run_config)
         result = await asyncio.to_thread(impl.finish, ctx, spec, task, tracker, prepared)
     except asyncio.CancelledError:
+        if observer is not None:
+            await observer.subagent_ended(run, None)
         raise
     except Exception as exc:  # noqa: BLE001 - a failing subagent must not take the parent down
         emit("error", error=repr(exc))
@@ -203,6 +233,8 @@ async def run_subagent(
         encoding="utf-8",
     )
     emit("handoff_out", subagent=name, result=result)
+    if observer is not None:
+        await observer.subagent_ended(run, result)
     return result
 
 
@@ -229,9 +261,9 @@ def delegation_tool(
     """The orchestrator's tool for one subagent. Its arguments are the subagent's task."""
     contract = CONTRACTS[spec.input]
 
-    async def delegate(**kwargs: Any) -> str:
+    async def delegate(tool_call_id: Annotated[str, InjectedToolCallId], **kwargs: Any) -> str:
         task = contract.model_validate(kwargs)
-        result = await run_subagent(ctx, spec.name, task)
+        result = await run_subagent(ctx, spec.name, task, tool_call_id=tool_call_id)
         if parent is not None:
             # A turn's budget covers what it delegated.
             tool_calls = parent.usage.tool_calls

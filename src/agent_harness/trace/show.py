@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_harness.contracts import Usage
-from agent_harness.trace.recorder import state_dir
+from agent_harness.trace.recorder import BILLED, state_dir
 
 
 def sessions_root() -> Path:
@@ -55,10 +55,10 @@ def usage_by_run(events: list[dict[str, Any]]) -> dict[tuple[str, str | None], d
         run["last"] = event["ts"]
         if event["type"] == "llm_call":
             run["model"] = event.get("model") or run["model"]
-            if event.get("usage"):
-                run["usage"].add(Usage.model_validate(event["usage"]))
         elif event["type"] == "tool_call":
             run["usage"].tool_calls += 1
+        if event["type"] in BILLED and event.get("usage"):
+            run["usage"].add(Usage.model_validate(event["usage"]))
     return runs
 
 

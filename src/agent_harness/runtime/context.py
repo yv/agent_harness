@@ -19,6 +19,7 @@ from agent_harness.permissions import (
     default_policy,
     find_credentials,
 )
+from agent_harness.runtime.observer import Observer
 from agent_harness.runtime.permissions import Approver
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.sandbox import Sandbox, make_sandbox
@@ -72,6 +73,11 @@ class HarnessContext:
     sandbox: Sandbox | None = None
     # The user of an interactive session, for questions while a command runs.
     approver: Approver | None = None
+    # The front end of an interactive session, told what the agents do as they do it.
+    observer: Observer | None = None
+    # For web search and page reading. Without a key no agent is offered these tools. A
+    # benchmark leaves it out: the fix for a public issue can be found on the web.
+    exa_key: str | None = None
     # `PATH` for shell commands; empty for that of this process.
     path: str = ""
     # Marks what the shell commands start, so that they may be stopped without a question.

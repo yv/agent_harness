@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from agent_harness.contracts import CONTRACTS
+from agent_harness.tools.web import WEB_TOOLS
 
 DEFAULT_BUNDLE = Path(__file__).resolve().parents[3] / "harness"
 
@@ -118,6 +119,8 @@ class Bundle:
     profiles: dict[str, Profile]
     prices: dict[str, Price]
     orchestrator_prompt: str
+    # Around the project's `AGENTS.md`, where there is one.
+    project_instructions: str
     orchestrator_budget: Budget
     orchestrator_repeat_limit: int
     tool_result_max_chars: int
@@ -368,6 +371,9 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
         file.stem: file.read_text(encoding="utf-8").strip()
         for file in sorted((root / "tools").glob("*.md"))
     }
+    for name in WEB_TOOLS:
+        if name not in tool_descriptions:
+            raise BundleError(f"bundle file missing: {root / 'tools' / name}.md")
 
     orchestrator = manifest.section("orchestrator")
     agents = {"orchestrator": _model_tags(orchestrator)}
@@ -406,6 +412,7 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
         profiles=profiles,
         prices=prices,
         orchestrator_prompt=_read(root / "orchestrator" / "prompt.md"),
+        project_instructions=_read(root / "orchestrator" / "project_instructions.md"),
         orchestrator_budget=orchestrator_budget,
         orchestrator_repeat_limit=orchestrator_repeat_limit,
         tool_result_max_chars=tool_result_max_chars,

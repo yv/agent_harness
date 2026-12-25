@@ -19,6 +19,12 @@ echo 'OPENROUTER_API_KEY=...' > ~/.config/agent-harness/env
 
 A key already set in the environment takes precedence over that file.
 
+Web search and page reading are optional. With an [Exa](https://exa.ai) key in the same file, as `EXA_API_KEY=...`, the
+orchestrator and every subagent get the tools `web_search` and `web_fetch`; without one, no model hears of them. Their cost
+counts for the budgets and is in the trace. They are not asked for in any mode, and `--network` does not affect them: it is
+Exa that opens the pages, not this machine. `harness eval` never offers them, because the fix for a benchmark's issue
+can be found on the web.
+
 ## Choose the models
 
 Which models are used is in [harness/models.yaml](harness/models.yaml), by tag:
@@ -75,6 +81,13 @@ are often not found. Optional arguments: `--profile anthropic`, `--bundle DIR`.
 
 In the client you get a **mode** selector (`Ask`, `Accept edits`, `Auto`) and a **model**
 selector with the sets from `models.yaml`; it changes the orchestrator and subagent models together.
+
+While a turn runs, the client shows the todo list as its plan, how full the orchestrator's context is, and what the session
+has cost, subagents and web requests included. A subagent appears as a linked child session where the client supports that
+(`clientCapabilities.subagents`). Elsewhere its tool call shows its latest steps, then its result, effort and cost.
+
+Rules for agents in an `AGENTS.md` are given to the orchestrator: the files from the repository's root down to the
+session's directory, up to 32,000 characters. In a directory without one, `CLAUDE.md` is read instead. They are read when the session is opened or its mode or model changes.
 
 Shell commands are classified before they run (`read`, `write`, `destructive`, or `unknown`
 when the tables cannot tell), and the mode decides what is asked:
@@ -219,6 +232,7 @@ grouped by cause, and each task's full trace.
 | `src/agent_harness/capabilities/` | The user's skills and MCP servers |
 | `src/agent_harness/subagents/explorer/` | Explorer: strategy selection, pre-passes, evidence check |
 | `src/agent_harness/tools/code_search.py` | The eight search tools |
+| `src/agent_harness/tools/web.py` | Web search and page reading through Exa |
 | `src/agent_harness/acp/` | ACP server, on top of `deepagents-acp` |
 | `src/agent_harness/trace/` | Trace recorder and `trace` commands |
 | `src/agent_harness/permissions/` | Permission policy for shell commands: classifier, credential rules, command tables (`commands.yaml`), decisions per mode and subagent profiles (`policy.yaml`) |

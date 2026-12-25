@@ -7,7 +7,8 @@ updated: 2026-12-25
 ---
 # Implementation stages for SPEC.md
 
-Status: active. Stages 1 to 4 are built and committed, and wait for review. Stages 5 to 9 are
+Status: active. Stages 1 to 4 are built and committed, and wait for review. Stage 5 is partly
+built, and the blockers for daily use outside the stages are built and wait for review. Stages 6 to 9 are
 not started and their order is not fixed beyond what "Needs" says. `SPEC.md` section 13 lists, area by area,
 what differs from the design.
 
@@ -74,11 +75,34 @@ As built (2026-12-25):
   are tested.
 - Not yet measured: whether any strategy or the evidence check helps. That needs the dev split.
 
-## Stage 5: subagents visible in the client [todo]
+## Stage 5: subagents visible in the client [doing]
 
 Restructure the ACP server so that each subagent appears as a linked child session, with a fallback for
 clients without the capability. Live cost display, prompt cancellation, correct failed-tool status.
 Needs stage 1.
+
+As built (2026-12-25):
+
+- A subagent is a child session if the client advertises `subagents`. Otherwise the call that started it shows its
+  latest steps. Its own calls are no longer mixed with the orchestrator's.
+- `usage_update` carries the orchestrator's context and the cumulative cost, everything delegated included. The
+  cost goes on after a session is reopened.
+- Cancelling a prompt stops the running model call or subagent at once.
+- The stock server is still subclassed, not restructured: subagents report through an `Observer` in the runtime.
+- Tested with scripted models and the protocol's schema, not yet in a real client.
+- Still to do: cancelling one child session alone, and the `failed` status for the orchestrator's own tool calls.
+
+## Outside the stages: blockers for daily use [review]
+
+What someone who comes from another agent misses first.
+
+As built (2026-12-25):
+
+- The orchestrator gets the repository's `AGENTS.md` files, and `CLAUDE.md` where a directory has no `AGENTS.md`. Subagents do not, so the prompt tells it to pass on
+  what matters for a question.
+- The todo list is back. deepagents had stopped adding it while the prompt still asked for it.
+- `web_search` and `web_fetch` use the Exa API and are offered to every agent, only if `EXA_API_KEY` is configured.
+  The benchmark never offers them. Tested against a scripted service, not yet with a real key.
 
 ## Stage 6: issue-resolution workflow [todo]
 
