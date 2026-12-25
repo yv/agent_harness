@@ -55,6 +55,8 @@ from agent_harness.permissions.credentials import (
     ExposureRules,
     ripgrep_reaches,
 )
+from agent_harness.permissions.lookups import DiskLook
+from agent_harness.permissions.scripts import SCRIPTS_PATH, ScriptRules, default_script_rules
 
 POLICY_PATH = Path(__file__).with_name("policy.yaml")
 
@@ -126,6 +128,7 @@ class Policy:
     # The policy files themselves, as paths no agent may write without a question.
     protected: tuple[str, ...] = ()
     access: AccessRules = field(default_factory=AccessRules)
+    scripts: ScriptRules = field(default_factory=default_script_rules)
 
     def profile(self, subagent: str, *, scratch_workspace: bool = False) -> str:
         profile = self.subagents.get(subagent, "none")
@@ -146,6 +149,7 @@ class Policy:
         unsandboxed: tuple[str, ...] = (),
         targets: Callable[[str], Targets | None] | None = None,
         mcp: Mapping[str, Effect] = NO_MCP,
+        sandboxed: bool = False,
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -161,6 +165,7 @@ class Policy:
             unsandboxed=unsandboxed,
             targets=targets,
             mcp=mcp,
+            sandboxed=sandboxed,
         )
 
     def subagent_gate(
@@ -171,9 +176,17 @@ class Policy:
         liberal: bool = False,
         scratch_workspace: bool = False,
         credentials: CredentialSources = NO_CREDENTIALS,
+        sandboxed: bool = False,
     ) -> Gate:
         profile = self.profile(subagent, scratch_workspace=scratch_workspace)
-        return Gate(self, str(workspace), profile=profile, liberal=liberal, credentials=credentials)
+        return Gate(
+            self,
+            str(workspace),
+            profile=profile,
+            liberal=liberal,
+            credentials=credentials,
+            sandboxed=sandboxed,
+        )
 
 
 # The rule of a command that ends other programs, as long as the tables have no entry for it.
@@ -233,7 +246,7 @@ class Verdict:
             return self
 
         def settled(part: Part) -> bool:
-            if part.flags or part.effect == Effect.DESTRUCTIVE or not part.key:
+            if part.flags or part.effect == Effect.DESTRUCTIVE or part.once or not part.key:
                 return False
             return allowed((part.key, part.untainted or part.effect))
 
@@ -264,12 +277,13 @@ class Verdict:
     def keys(self) -> tuple[tuple[str, Effect], ...]:
         """What the user would allow with "always": command names with the class each was asked
         for. Empty if the command must be asked for every time: when it is destructive, shows
-        a credential or changes the policy, and when a part has no name to remember it by."""
+        a credential or changes the policy, and when a part has no name that says what it
+        does."""
         # A question about access is not one about the class; see `access_keys`.
         if self.outside:
             return ()  # the answer is about this line, and not about the next one with `ps`
         asked = [p for p in self.asked if p not in self.code]
-        if any(p.flags or p.effect == Effect.DESTRUCTIVE or not p.key for p in asked):
+        if any(p.flags or p.effect == Effect.DESTRUCTIVE or p.once or not p.key for p in asked):
             return ()
         return tuple(dict.fromkeys((p.key, p.untainted or p.effect) for p in asked if p.key))
 
@@ -420,12 +434,16 @@ class Gate:
     targets: Callable[[str], Targets | None] | None = None
     # The tools of MCP servers, with the class that follows from what the server declares.
     mcp: Mapping[str, Effect] = NO_MCP
+    # Whether commands run in a sandbox, unless the user approved them.
+    sandboxed: bool = False
 
     @property
     def can_ask(self) -> bool:
         return self.setting in INTERACTIVE
 
-    def classify(self, command: str, cwd: str | None = None) -> Classification:
+    def classify(
+        self, command: str, cwd: str | None = None, *, hides_credentials: bool = False
+    ) -> Classification:
         config = ClassifierConfig(
             workspace=self.workspace,
             home=self.home,
@@ -435,13 +453,22 @@ class Gate:
             path_dirs=frozenset(
                 os.path.normpath(p) for p in self.path.split(os.pathsep) if p.startswith("/")
             ),
+            scripts=self.policy.scripts,
+            look=DiskLook(self.workspace),
+            hides_credentials=hides_credentials,
         )
         return classify(command, cwd or self.workspace, config)
 
     def check(self, command: str, requested: frozenset[str] = frozenset()) -> Verdict:
         """The decision for a shell command. `requested` is the access the agent asks for."""
-        result = self.classify(command)
+        result = self.classify(command, hides_credentials=self.sandboxed)
         verdict = self._decide(result, requested)
+        if any(p.unnamed_file for p in result.parts) and (
+            verdict.decision != Decision.ALLOW or verdict.outside or result.flags
+        ):
+            # Once approved the line runs outside, where no file is closed.
+            result = self.classify(command)
+            verdict = self._decide(result, requested)
         if verdict.decision == Decision.ASK and not requested and self._may_only_read(result):
             return replace(verdict, trial=True)
         return verdict
@@ -672,7 +699,7 @@ class Gate:
         if not self.contained:
             return None
         found = [p for p in result.parts if p.key in self.unsandboxed]
-        if any(runs_code(p) for p in result.parts):
+        if any(runs_code(p) and not p.script for p in result.parts):
             # What the line starts itself, `curl` and `pgrep` find from inside.
             found = [p for p in found if p.key not in (LOCAL_CURL, "pgrep")]
         return found[0] if found else None
@@ -681,6 +708,7 @@ class Gate:
         """Without a question only if the whole line is known to read, and what it reads can be
         seen: a file behind a variable is one that only the sandbox keeps closed."""
         plain = result.effect == Effect.READ and not result.flags
+        plain = plain and not any(p.script for p in result.parts)
         if plain and not re.search(r"[$`]|[<>]\(", result.command):
             return replace(verdict, outside=True)
         reason = f"`{_shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"
@@ -702,8 +730,8 @@ class Gate:
         only if nothing else in the line runs code or sets a variable.
         """
         code = tuple(p for p in result.parts if runs_code(p))
-        if not code:
-            return verdict
+        if not code or (result.effect == Effect.READ and not requested):
+            return verdict  # a known read stays inside anyway, and with less
         # A `pkill` next to other code needs nothing from the sandbox.
         stops = self._stops(result)
         code = tuple(p for p in code if p not in stops) or code
@@ -986,13 +1014,16 @@ def load_policy(user_file: Path | None = None) -> Policy:
     """Load the packaged policy, and on top of it a user's file for interactive sessions.
 
     The user's file may add or replace table entries (`commands`, `runners`) and decisions
-    of the interactive columns (`orchestrator.ask|accept_edits|auto`). It cannot change the
-    headless columns or the subagent profiles.
+    of the interactive columns (`orchestrator.ask|accept_edits|auto`), and add database columns
+    that hold credentials (`sensitive_columns`). It cannot change the headless columns or the
+    subagent profiles.
     """
     digest = hashlib.sha256()
     tables_data = _read_yaml(TABLES_PATH)
     policy_data = _read_yaml(POLICY_PATH)
-    for path in (TABLES_PATH, POLICY_PATH):
+    scripts_data = _read_yaml(SCRIPTS_PATH)
+    sensitive: tuple[str, ...] = ()
+    for path in (TABLES_PATH, POLICY_PATH, SCRIPTS_PATH):
         digest.update(path.read_bytes())
 
     extra = set(policy_data) - {"orchestrator", "subagents"}
@@ -1010,15 +1041,21 @@ def load_policy(user_file: Path | None = None) -> Policy:
         if profile not in PROFILES:
             raise PolicyError(f"{POLICY_PATH}: subagents.{name}: '{profile}' is not in {PROFILES}")
 
-    protected = [TABLES_PATH, POLICY_PATH, user_policy_file(), mcp_servers_file()]
+    protected = [TABLES_PATH, POLICY_PATH, SCRIPTS_PATH, user_policy_file(), mcp_servers_file()]
     if user_file is not None and user_file.is_file():
         user = _read_yaml(user_file)
-        extra = set(user) - {"commands", "runners", "orchestrator"}
+        extra = set(user) - {"commands", "runners", "orchestrator", "sensitive_columns"}
         if extra:
             raise PolicyError(
-                f"{user_file}: only commands, runners and orchestrator can be set here, "
-                f"not {sorted(extra)}"
+                f"{user_file}: only commands, runners, orchestrator and sensitive_columns can be "
+                f"set here, not {sorted(extra)}"
             )
+        columns = user.get("sensitive_columns") or []
+        if not isinstance(columns, list) or not all(
+            isinstance(c, str) and "." in c for c in columns
+        ):
+            raise PolicyError(f"{user_file}: sensitive_columns must be a list of 'table.column'")
+        sensitive = tuple(columns)
         for column, rows in _decisions(
             str(user_file), user.get("orchestrator") or {}, INTERACTIVE
         ).items():
@@ -1039,9 +1076,14 @@ def load_policy(user_file: Path | None = None) -> Policy:
         tables = Tables.from_dict(tables_data)
     except ValueError as exc:
         raise PolicyError(f"{user_file or TABLES_PATH}: {exc}") from exc
+    try:
+        scripts = ScriptRules.from_dict(scripts_data, sensitive)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PolicyError(f"{SCRIPTS_PATH}: {exc}") from exc
     return Policy(
         tables=tables,
         access=access,
+        scripts=scripts,
         orchestrator=orchestrator,
         subagents=dict(subagents),
         hash=digest.hexdigest()[:16],

@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import os
 
 import pytest
 from acp.schema import TextContentBlock
@@ -254,6 +255,45 @@ async def test_always_allow_holds_for_the_command_name_and_class(tmp_path):
     assert requests[1]["allowed_before"] == ["touch"]
 
 
+@pytest.mark.parametrize(
+    ("first", "name", "covered", "others"),
+    [
+        (
+            "kubectl -n shop get pods",
+            "kubectl get",
+            "kubectl -n shop get services",
+            ["kubectl -n shop delete deployment web", "kubectl --context prod get pods"],
+        ),
+        (
+            "aws s3 ls",
+            "aws s3 ls",
+            "aws s3 ls s3://b",
+            ["aws s3 rm s3://b --recursive", "aws --profile prod s3 ls"],
+        ),
+        ("gh pr diff 5 --web", "gh pr diff", "gh pr diff 6", ["gh pr merge 5"]),
+    ],
+)
+async def test_always_allow_does_not_cover_another_subcommand_or_target(
+    tmp_path, monkeypatch, first, name, covered, others
+):
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    for program in ("kubectl", "aws", "gh"):
+        (programs / program).write_text('#!/bin/sh\necho ran "$@"\n')
+        (programs / program).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+    lines = [first, covered, *others]
+    replies = [call("execute", call_id=f"c{i}", command=c) for i, c in enumerate(lines)]
+    model, client, _, _ = await session(
+        tmp_path,
+        [*replies, AIMessage("done")],
+        answers=["approve_always", *["reject"] * len(others)],
+    )
+    assert client.options[0]["approve_always"] == f"Always allow `{name}` in this session"
+    assert [r.title for r in client.requests] == [f"Execute: `{c}`" for c in [first, *others]]
+    assert ["ran" in r.text for r in tool_results(model)] == [True, True, *[False] * len(others)]
+
+
 async def test_always_allow_an_edit_does_not_cover_policy_files_or_delete(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()
@@ -353,7 +393,7 @@ async def test_strict_refusal_goes_back_to_the_model_which_takes_another_step(tm
     model, final, workspace, trace = await headless(
         tmp_path,
         [
-            call("execute", command='python3 -c \'open("made.txt", "w")\''),
+            call("execute", command='python3 -c \'import io; io.open("made.txt", "w")\''),
             call("execute", call_id="c2", command="rm keep.txt"),
             call("execute", call_id="c3", command="touch made.txt && ls"),
             AIMessage("Created made.txt."),

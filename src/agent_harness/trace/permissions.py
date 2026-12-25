@@ -8,6 +8,7 @@ entries, which a person adds.
 
 from __future__ import annotations
 
+import re
 import sys
 from collections import Counter
 from collections.abc import Callable
@@ -99,7 +100,11 @@ def replay(directories: list[Path], policy: Policy) -> Replay:
             # The modes as in a session with a sandbox. Questions that come up only when a
             # command fails there cannot be seen in a trace.
             setting: policy.orchestrator_gate(
-                setting, cwd, credentials=known[cwd], contained=setting in INTERACTIVE
+                setting,
+                cwd,
+                credentials=known[cwd],
+                contained=setting in INTERACTIVE,
+                sandboxed=True,
             )
             for setting in (*INTERACTIVE, "strict")
         }
@@ -123,6 +128,19 @@ def _share(part: int, whole: int) -> str:
     return f"{part:>5} ({100 * part / whole:.0f} %)" if whole else f"{part:>5}"
 
 
+# `python3 -c: inline code, line 3: it imports `socket``.
+_SCRIPT_REASON = re.compile(r"(.*(?:inline code|standard input)), (?:line \d+: )?(.*)", re.DOTALL)
+
+
+def _script_reasons(commands: list[Command], limit: int) -> list[tuple[str, int]]:
+    """Why scripts in the command line were not accepted: the first reason of each."""
+    counts: Counter[str] = Counter()
+    for command in commands:
+        found = [_SCRIPT_REASON.fullmatch(p.rule) for p in command.result.parts]
+        counts.update({m[2] for m in found if m})
+    return counts.most_common(limit)
+
+
 def _frequent(
     commands: list[Command], wanted: Callable[[Any], bool], limit: int
 ) -> list[tuple[str, int]]:
@@ -130,7 +148,9 @@ def _frequent(
     counts: Counter[str] = Counter()
     for command in commands:
         names = {
-            f"{part.key or '-':32} {part.rule}" for part in command.result.parts if wanted(part)
+            f"{part.key or '-':32} {_SCRIPT_REASON.sub(r'\1', part.rule)}"
+            for part in command.result.parts
+            if wanted(part)
         }
         counts.update(names)
     return counts.most_common(limit)
@@ -183,6 +203,14 @@ def report(result: Replay, *, limit: int = 25, reads: bool = False) -> str:
         rows = _frequent(commands, wanted, limit)
         if rows:
             lines += ["", title, *(f"  {count:>4}  {name}" for name, count in rows)]
+
+    scripts = [c for c in commands if any(p.script for p in c.result.parts)]
+    reasons = _script_reasons(commands, limit)
+    if scripts or reasons:
+        lines += ["", f"Commands with a script that was accepted by its text: {len(scripts)}"]
+    if reasons:
+        lines += ["", "Scripts that were not accepted, by the first reason"]
+        lines += [f"  {count:>4}  {reason}" for reason, count in reasons]
 
     if reads:
         lines += ["", "Every command that is `read` as a whole, for review"]

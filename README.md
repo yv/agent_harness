@@ -104,7 +104,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | file edits | ask | run | run |
 | `read` commands (`grep`, `ls`, `git status`) | run | run | run |
 | `write` commands (`mkdir`, `git commit`, `pytest`) | ask | run | run |
-| `unknown` commands (`python -c`, `./script.sh`) | try, then ask | try, then ask | run |
+| `unknown` commands (`python -c` with `subprocess`, `./script.sh`) | try, then ask | try, then ask | run |
 | `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
 | other commands known to use the network (`curl`, `git push`, `gh pr merge`), where there is a sandbox | ask | ask | ask |
@@ -112,9 +112,21 @@ when the tables cannot tell), and the mode decides what is asked:
 
 A request says which part of the command it is about. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and
-credentials. Commands that mask the values (`cut -d= -f1 .env`) are ordinary reads. `read` commands
+credentials. For `kubectl`, `aws`, `gh` and `hf` the name includes the context, profile or repository if the
+command gives one (`kubectl --context dev get`), and what deletes or can do anything (`kubectl exec`, `gh api`) is asked for every
+time. For a program that the tables do not know the name is every word up to the first option; if a word follows an option, the command can
+only be allowed once. Commands that mask the values (`cut -d= -f1 .env`) are ordinary reads. `read` commands
 run in a sandbox where the machine has one, so that a wrong table entry cannot write. The API keys of
 the harness itself are not in the shell's environment.
+
+Scripts in the command line (`python3 -c`, `python3 - <<'EOF'`, `node -e`) and `sqlite3 FILE "select ..."` are classified by
+their text. One that only computes, reads files and prints is a `read`, and one that writes files whose
+paths are all known is a `write`. Anything that is not on the lists in `scripts.yaml` makes it `unknown`, and the request
+names the line. Queries that only read a database of the project are reads; those that read a column which may hold a
+credential (`users.password_hash`, `sessions.session_id`) are asked for like `cat .env`. These scripts run in the
+sandbox without network, and one that only reads normally cannot write to the workspace. If a script reads a file that its
+text does not name (`open(sys.argv[1])` with a variable), the credential files and directories such as `~/.ssh` are closed to it.
+Without a sandbox accepted scripts run too, but one that reads such a file is asked for, since nothing can be closed.
 
 Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`) also run in the sandbox: no network
 except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
@@ -144,8 +156,8 @@ always asked about, by name. On Linux nothing that a sandboxed command leaves in
 
 In the sandbox on macOS the services of the system are closed as well: the keychain, the clipboard, preferences.
 
-The tables are `src/agent_harness/permissions/commands.yaml` and `policy.yaml`. Your own
-additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, and the
+The tables are `commands.yaml`, `scripts.yaml` and `policy.yaml` in `src/agent_harness/permissions/`. Your own
+additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, `sensitive_columns` as a list of `table.column`, and the
 `orchestrator` columns `ask`, `accept_edits`, `auto`); they apply to interactive sessions
 only. A change to one of these files by the agent is always asked for.
 
@@ -247,7 +259,7 @@ grouped by cause, and each task's full trace.
 | `src/agent_harness/tools/web.py` | Web search and page reading through Exa |
 | `src/agent_harness/acp/` | ACP server, on top of `deepagents-acp` |
 | `src/agent_harness/trace/` | Trace recorder and `trace` commands |
-| `src/agent_harness/permissions/` | Permission policy for shell commands: classifier, credential rules, command tables (`commands.yaml`), decisions per mode and subagent profiles (`policy.yaml`) |
+| `src/agent_harness/permissions/` | Permission policy for shell commands: classifier, credential rules, analysis of scripts (`scripts.yaml`), command tables (`commands.yaml`), decisions per mode and subagent profiles (`policy.yaml`) |
 | `src/agent_harness/eval/` | Benchmark runner, localization suite, experiment store |
 | `proposals/` | One file per proposal, holding the reasoning and the state of the work; convention in [proposals/README.md](proposals/README.md) |
 | `scripts/proposals_board.py` | Board over the proposals: `--check` lints them, `--serve` shows them on 127.0.0.1:8765, `--html PATH` writes one read-only page |

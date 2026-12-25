@@ -111,8 +111,9 @@ class Limits:
     pinned: tuple[str, ...] = ()
     sockets: tuple[str, ...] = ()
     # Files and directories in the home directory that hold logins of other tools. They cannot
-    # be read while the network is on.
+    # be read while the network is on, or with `hide_logins`.
     logins: tuple[str, ...] = ()
+    hide_logins: bool = False
     network: bool = False
     # Whether /tmp itself can be written too: in an interactive session the policy treats it
     # as temporary state, and its commands use it (`npm test > /tmp/out.txt`).
@@ -120,10 +121,12 @@ class Limits:
     # Servers on this machine, with the network off: to listen, and to connect to them. With
     # `bwrap` a command has a loopback of its own and reaches only what it started itself.
     localhost: bool = False
+    # Whether the workspace cannot be written either.
+    read_only_workspace: bool = False
 
     @property
     def writable(self) -> tuple[str, ...]:
-        return (self.workspace, self.tmp)
+        return (self.tmp,) if self.read_only_workspace else (self.workspace, self.tmp)
 
 
 class Sandbox(Protocol):
@@ -140,10 +143,13 @@ class Sandbox(Protocol):
         network: bool = False,
         interactive: bool = False,
         localhost: bool = False,
+        read_only: bool = False,
+        hide_logins: bool = False,
     ) -> str:
         """The command line that runs `command` inside. The options lift limits for this one
         command: `readable` for these files, the network, servers on this machine, and with
-        `interactive` those and writing to /tmp."""
+        `interactive` those and writing to /tmp. `read_only` closes the workspace for writing,
+        `hide_logins` the logins of other tools for reading."""
 
 
 def _environment(limits: Limits, tmp: str) -> list[str]:
@@ -234,8 +240,9 @@ class Seatbelt:
         if limits.network:
             lines.append(f"(allow mach-lookup {_names(_NETWORKING)})")
             lines += rule("deny network-outbound", "literal", limits.sockets)
+        if limits.network or limits.hide_logins:
             lines += rule("deny file-read-data", "subpath", limits.logins)
-        else:
+        if not limits.network:
             # This includes the system's resolver: a name to look up can carry data out.
             lines.append("(deny network*)")
             if limits.localhost:
@@ -255,8 +262,11 @@ class Seatbelt:
         network: bool = False,
         interactive: bool = False,
         localhost: bool = False,
+        read_only: bool = False,
+        hide_logins: bool = False,
     ) -> str:
         limits = _lifted(self.limits, network, interactive, localhost)
+        limits = replace(limits, read_only_workspace=read_only, hide_logins=hide_logins)
         return shlex.join(
             [
                 *_environment(limits, limits.tmp),
@@ -356,12 +366,13 @@ class Bubblewrap:
             out += ["--tmpfs", "/run/user"]
         # `/tmp` inside is the directory of the run. The workspace may itself be below /tmp.
         shared = "/tmp" if limits.shared_tmp else limits.tmp
-        out += ["--bind", shared, "/tmp", "--bind", limits.workspace, limits.workspace]
+        workspace = "--ro-bind" if limits.read_only_workspace else "--bind"
+        out += ["--bind", shared, "/tmp", workspace, limits.workspace, limits.workspace]
         if limits.shared_tmp:
             out += ["--bind", limits.tmp, limits.tmp]
             if os.path.isdir("/tmp/.X11-unix"):
                 out += ["--tmpfs", "/tmp/.X11-unix"]  # the display accepts key strokes
-        for path in limits.pinned:
+        for path in () if limits.read_only_workspace else limits.pinned:
             out += ["--bind", path, path]  # a mount point cannot be moved
         for path in limits.read_only:
             if os.path.exists(path):
@@ -374,7 +385,7 @@ class Bubblewrap:
             # A mount point has to exist; what is not there cannot be read either.
             if os.path.exists(path):
                 out += ["--ro-bind", self.denied_file, path]
-        for path in limits.logins if limits.network else ():
+        for path in limits.logins if limits.network or limits.hide_logins else ():
             if os.path.isdir(path):
                 out += ["--tmpfs", path]
             elif os.path.exists(path):
@@ -389,8 +400,11 @@ class Bubblewrap:
         network: bool = False,
         interactive: bool = False,
         localhost: bool = False,
+        read_only: bool = False,
+        hide_logins: bool = False,
     ) -> str:
         limits = _lifted(self.limits, network, interactive, localhost)
+        limits = replace(limits, read_only_workspace=read_only, hide_logins=hide_logins)
         return shlex.join(
             [
                 *_environment(limits, limits.tmp if limits.shared_tmp else "/tmp"),
@@ -551,9 +565,22 @@ class ShellAccess:
     # Inside, for a known read: servers on this machine.
     localhost: bool = False
     blocked: set[str] | None = None
+    # Inside, for scripts whose text was accepted: without what they cannot need (`_HARDENED`),
+    # and if they only read, without writing to the workspace.
+    hardened: bool = False
+    read_only: bool = False
+    # Inside, for a script that reads files its text does not name: without `Limits.logins`.
+    hide_logins: bool = False
     # Read-only, and stopped at the first thing that is denied. The outcome is put here.
     trial: Trial | None = None
 
+
+# Python does not look for modules in the current directory (from 3.11 on), and Node makes no code
+# from strings: `x[key][key]` can give `Function`, which the analysis of a script does not see.
+_HARDENED = (
+    "export PYTHONSAFEPATH=1 "
+    'NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--disallow-code-generation-from-strings"\n'
+)
 
 _INSIDE = ShellAccess()
 _ACCESS: ContextVar[ShellAccess] = ContextVar("shell_access", default=_INSIDE)
@@ -567,6 +594,11 @@ def shell_access(access: ShellAccess) -> Iterator[None]:
         yield
     finally:
         _ACCESS.reset(token)
+
+
+def _hardened(command: str) -> str:
+    text = isinstance(command, str) and bool(command)
+    return _HARDENED + command if text and _ACCESS.get().hardened else command
 
 
 _DENIED = r"Operation not permitted|Permission denied|\bEPERM\b|\bEACCES\b|PermissionError"
@@ -604,6 +636,13 @@ def lacking(output: str, *, network: bool, unreadable: tuple[str, ...]) -> set[s
 
 _STOP_COMMAND = re.compile(r"\b(?:pkill|killall|kill)\b")
 _NOT_STOPPED = re.compile(r"\b(?:pkill|killall|kill)\b[^\n]*(?:not permitted|No such process)")
+
+
+class PlainShellBackend(LocalShellBackend):
+    """The local shell without a sandbox. What scripts are run without still applies."""
+
+    def _execute(self, command: str, **kwargs: Any) -> ExecuteResponse:
+        return super()._execute(_hardened(command), **kwargs)
 
 
 class SandboxedShellBackend(LocalShellBackend):
@@ -681,7 +720,7 @@ class SandboxedShellBackend(LocalShellBackend):
     def _execute(self, command: str, **kwargs: Any) -> ExecuteResponse:
         access = _ACCESS.get()
         if not isinstance(command, str) or not command or access.outside:
-            return super()._execute(command, **kwargs)
+            return super()._execute(_hardened(command), **kwargs)
         if access.trial is not None:
             return self._try(command, access.trial, **kwargs)
         limits = self.sandbox.limits
@@ -689,11 +728,13 @@ class SandboxedShellBackend(LocalShellBackend):
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
         readable = access.readable | frozenset(own if access.credentials else ())
         wrapped = self.sandbox.wrap(
-            command,
+            _hardened(command),
             readable,
             network=access.network,
             interactive=access.interactive,
             localhost=access.localhost,
+            read_only=access.read_only,
+            hide_logins=access.hide_logins,
         )
         # `bwrap` cannot keep a file from being made. Git does not make this one in a `.git`
         # directory, so one that is new came from the command.
@@ -729,12 +770,15 @@ class SandboxedShellBackend(LocalShellBackend):
         blocked = response.exit_code and _BLOCKED.search(response.output)
         own_loopback = self.sandbox.name == Bubblewrap.name and access.interactive and not network
         refused = own_loopback and _REFUSED.search(response.output)
-        if not needs and not blocked and not waited and not refused:
+        # `bwrap` puts an empty directory there, so the file seems to be missing.
+        closed = access.hide_logins and any(p in response.output for p in limits.logins)
+        if not needs and not blocked and not waited and not refused and not closed:
             return response
         on_mac = self.sandbox.name == Seatbelt.name
-        where = "the workspace, /tmp" if access.interactive else "the workspace"
+        where = "the workspace, /tmp and " if access.interactive else "the workspace and "
         note = (
-            f"This command ran in a sandbox: it can write only to {where} and $TMPDIR, "
+            f"This command ran in a sandbox: it can write only to "
+            f"{'' if access.read_only else where}$TMPDIR, "
             + ("macOS services such as the keychain are closed, " if on_mac else "")
             + ("" if access.credentials else "credential files cannot be read, ")
             + f"and the network is {'on' if network else 'off'}"
@@ -746,6 +790,11 @@ class SandboxedShellBackend(LocalShellBackend):
                 else " except for servers on this machine."
             )
         )
+        if access.hide_logins and not access.credentials:
+            note += (
+                " If the script has to read a credential file, write its path in the script; "
+                "the user will be asked."
+            )
         if access.interactive:
             note += (
                 " If it needs more, call `execute` with the argument `access`; the user will be "

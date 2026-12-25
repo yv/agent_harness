@@ -210,11 +210,12 @@ wrappers:
 # Shells: `-c 'literal'` is parsed recursively, anything else is unknown.
 shells: [bash, sh, zsh, dash]
 
-# Interpreters: a file inside the workspace is project code (write); inline code is unknown.
+# Interpreters: a file inside the workspace is project code (write). Inline code is unknown, unless
+# its text passes the lists in scripts.yaml.
 interpreters:
   python: {inline: [-c], skip_options: [-u, -B, -O, -q, -I, -s, -E], modules: [pytest, unittest, mypy, ruff, compileall]}
   python3: python
-  node: {inline: [-e, --eval, -p, --print], skip_options: []}
+  node: {inline: [-e, --eval, -p, --print], skip_options: [--no-warnings, --input-type=module, --input-type=commonjs, --experimental-strip-types, --experimental-sqlite]}
 
 commands:
   # --- output and shell state -------------------------------------------------------------
@@ -502,6 +503,66 @@ access:
       effect: read
       words: '[\w.-]+(/[\w.-]+)?'
       options: {--json: text, --jq: jq, -q: jq, --branch: text, -b: text}
+
+# By which name "always allow" remembers a command. The name has to say what the command does, since
+# every later command with the same name runs without a question. For a program that is in none of
+# the tables it is all words up to the first option (`fly machine list`). If a word follows an option,
+# it could be the subcommand, and there is no name: the command can only be allowed once.
+#   no_subcommands  programs whose words are addresses or files: the program alone may be the name
+#   tools           programs that change something elsewhere, where more is known:
+#     names           patterns for the words that make a subcommand; any other command is asked for
+#                     every time
+#     never           patterns for subcommands that delete, that can do anything, or that change
+#                     what later commands reach
+#     never_options   options that do as much, or whose effect the name would hide
+#     target_options  options that choose the target or the login. They become part of the name
+#     value_options   other options with a value, and `flags` those without, that may stand before
+#                     the subcommand
+#     variables       a line that mentions such a variable may reach another target
+always_allow:
+  no_subcommands: [curl, wget, kill, pkill, killall, tar, zip, unzip, chown, less]
+  tools:
+    kubectl:
+      names:
+        - 'get|describe|logs|events|explain|diff|wait|version|api-resources|api-versions'
+        - 'apply|patch|scale|autoscale|expose|label|annotate|cordon|uncordon|taint'
+        - '(rollout|set|top|auth|create) [a-z][\w-]*'
+      never: ['create token', 'auth reconcile']
+      never_options: [--raw, --prune, --force, --overwrite]
+      target_options: [--context, --cluster, --kubeconfig, --server, -s, --user, --token, --as,
+        --as-group, --as-uid, --as-user-extra, --kuberc, --client-certificate, --client-key,
+        --username, --password, --tls-server-name, --certificate-authority]
+      value_options: [-n, --namespace, --request-timeout, -v, --v, --cache-dir, -o, --output, -l,
+        --selector, -f, --filename, -c, --container]
+      flags: [-A, --all-namespaces]
+      variables: '\bKUBE\w*'
+    aws:
+      names: ['[a-z][\w-]* [a-z][\w-]*']
+      never:
+        - '\S+ (delete|terminate|remove|purge|deregister|revoke|disable|reset|cancel|batch-delete)\b.*'
+        # A copy goes either way, and these can run anything or change the login.
+        - 's3 (rm|rb|mv|cp|sync|presign)'
+        - '(configure|sso|login|logout) .*'
+        - 'ssm (start-session|send-command|start-automation-execution)|ecs execute-command|lambda invoke.*'
+      never_options: [--cli-input-json, --cli-input-yaml]
+      target_options: [--profile, --endpoint-url, --region]
+      value_options: [--output, --query, --color, --ca-bundle, --cli-read-timeout, --cli-connect-timeout,
+        --cli-binary-format]
+      flags: [--debug, --no-cli-pager, --no-paginate, --no-verify-ssl, --no-sign-request, --no-cli-auto-prompt]
+      variables: '\bAWS_\w+'
+    gh:
+      names: ['(pr|issue|run|workflow|release|repo|label|cache|search|project|gist|ruleset) [a-z][\w-]*', status]
+      never: ['\S+ (delete|remove|unlink)\b.*', 'repo (archive|rename|sync|set-default)']
+      never_options: [--admin, --delete-branch, -d, --delete-last, --force]
+      target_options: [-R, --repo, --hostname]
+      variables: '\b(GH|GITHUB)_\w+'
+    hf: &hf
+      names: [download|upload|sync, '(models|datasets|spaces|collections|cache|repos?) [a-z][\w-]*']
+      never: ['\S+ (delete|rm|prune|remove)\b.*']
+      never_options: [--delete]
+      target_options: [--token, --endpoint]
+      variables: '\b(HF|HUGGING_?FACE)_\w+'
+    huggingface-cli: *hf
 
 # What `$(...)` can expand to, for commands where an argument could turn out to be an option.
 # Each entry is a pattern for one whole command with literal arguments. Levels, best first:

@@ -164,12 +164,22 @@ def is_assignment(part: Part) -> bool:
 
 def runs_code(part: Part) -> bool:
     """Whether what the part does depends on more than its text: a runner, or a command that
-    is not classified. `git commit` and `mkdir` do what they say."""
+    is not classified. `git commit` and `mkdir` do what they say. A script counts even if its
+    text was accepted, so that the sandbox holds it."""
     if is_assignment(part):
         return False  # it makes the parts after it unclear, and they count themselves
+    if part.script:
+        return True
     if part.effect == Effect.WRITE:
         return "runner" in part.rule or part.rule.startswith("uv run")
     return part.effect.rank >= Effect.UNKNOWN.rank
+
+
+def only_scripts(result: Classification) -> bool:
+    """Whether the code in the line is all scripts whose text was accepted. They can do without
+    what other programs may need, such as making code from strings."""
+    code = [p for p in result.parts if runs_code(p)]
+    return bool(code) and all(p.script for p in code)
 
 
 def sets_variables(result: Classification) -> bool:
@@ -179,7 +189,7 @@ def sets_variables(result: Classification) -> bool:
 
 def keys_of(parts: Iterable[Part]) -> tuple[str, ...]:
     """The names by which access is remembered; empty if a part has none."""
-    keys = [p.key or "" for p in parts]
+    keys = ["" if p.once else p.key or "" for p in parts]
     return tuple(dict.fromkeys(keys)) if all(keys) else ()
 
 

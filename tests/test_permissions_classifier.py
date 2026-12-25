@@ -10,6 +10,7 @@ from agent_harness.permissions import (
     Effect,
     Tables,
     classify,
+    default_policy,
     default_tables,
     find_credentials,
 )
@@ -333,6 +334,66 @@ def test_every_login_has_files_that_are_asked_for():
 )
 def test_key_of_a_command(command, key):
     assert classify(command, "/ws", CONFIG).deciding.key == key
+
+
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [
+        ("kubectl get pods", "kubectl get"),
+        ("kubectl -n shop get pods -o wide", "kubectl get"),
+        ("kubectl -nshop get pods", "kubectl get"),
+        ("kubectl --context dev get pods", "kubectl --context dev get"),
+        ("kubectl get pods --context=dev", "kubectl --context dev get"),
+        ("kubectl -n shop rollout restart deploy/web", "kubectl rollout restart"),
+        ("kubectl -v 3 --unlisted x get pods", None),
+        ("kubectl get pods -Ashttp://other", None),
+        ("kubectl get --raw /api", None),
+        ("kubectl get pods $X", None),
+        ("kubectl -n shop delete deployment web", None),
+        ("kubectl exec web-1 -- ls", None),
+        ("kubectl foo", None),
+        ("KUBECONFIG=other kubectl get pods", None),
+        ("export KUBECONFIG=other; kubectl get pods", None),
+        ("source env.sh; kubectl get pods", None),
+        ("echo pods | xargs kubectl get", None),
+        ("aws s3 ls", "aws s3 ls"),
+        ("aws --output json ec2 describe-instances --max-items 3", "aws ec2 describe-instances"),
+        ("aws --profile prod s3 ls", "aws --profile prod s3 ls"),
+        ("aws s3 ls --prof prod", None),
+        ("aws s3 rm s3://b --recursive", None),
+        ("aws ec2 terminate-instances --instance-ids i-1", None),
+        ("env AWS_PROFILE=prod aws s3 ls", None),
+        ("gh pr diff 5 --web", "gh pr diff"),
+        ("gh pr merge 5", "gh pr merge"),
+        ("gh pr merge 5 --admin", None),
+        ("gh pr view 5 -R a/b", "gh -R a/b pr view"),
+        ("gh api repos/a/b", None),
+        ("gh repo delete a/b", None),
+        ("fly machine list", "fly machine list"),
+        ("fly machine list --json", "fly machine list"),
+        ("fly -a shop machine destroy x", None),
+        ("/opt/bin/fly -a shop machine destroy x", None),
+        ("./manage.sh -v clean", "./manage.sh"),
+        ("echo x | xargs fly machine", None),
+        ("git push origin main", "git push"),
+        ("git -C /other push", None),
+        ("uv run kubectl -n shop delete pod x", None),
+        ("curl -s https://x.y", "curl"),
+        ("fly " + "x" * 90, None),
+    ],
+)
+def test_name_for_always_allow(command, name):
+    """The name has to say what the command does, and to whom."""
+    part = classify(command, "/ws", CONFIG).parts[-1]
+    assert (None if part.once else part.key) == name
+
+
+@pytest.mark.parametrize(
+    "command", ["kubectl -n shop delete pod x", "aws --profile prod s3 rm s3://b", "gh api x"]
+)
+def test_a_command_without_a_name_to_remember_still_uses_the_network(command):
+    part = classify(command, "/ws", CONFIG).deciding
+    assert part.once and default_policy().access.uses_network(part)
 
 
 @pytest.mark.parametrize(

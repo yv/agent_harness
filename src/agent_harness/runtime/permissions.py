@@ -29,6 +29,7 @@ from agent_harness.permissions import (
     Effect,
     Gate,
     Verdict,
+    only_scripts,
 )
 from agent_harness.runtime.sandbox import ShellAccess, shell_access
 from agent_harness.runtime.trial import Trial
@@ -197,9 +198,13 @@ class PermissionMiddleware(AgentMiddleware):
         result = verdict.classification
         if result is None:
             return ShellAccess()
+        scripts = only_scripts(result)
+        unnamed = any(p.unnamed_file for p in result.parts)
         if verdict.code:
             access = self._granted(verdict)
             return ShellAccess(
+                hardened=scripts,
+                hide_logins=unnamed,
                 outside=OUTSIDE in access,
                 network=NETWORK in access,
                 credentials=CREDENTIALS in access,
@@ -211,7 +216,11 @@ class PermissionMiddleware(AgentMiddleware):
             outside=self.asked and (verdict.outside or not plain_read),
             localhost=self.asked and any(p.key == LOCAL_CURL for p in result.parts),
             # The whole line is known, and none of it shows the values.
-            readable=frozenset(result.masked) if plain_read else frozenset(),
+            readable=frozenset(result.masked) if plain_read and not unnamed else frozenset(),
+            hardened=scripts,
+            hide_logins=unnamed,
+            # What the analysis of a script missed cannot change the project.
+            read_only=scripts and plain_read and not any(p.needs_writing for p in result.parts),
         )
 
     @staticmethod

@@ -1,0 +1,205 @@
+# What an ad-hoc script (`python3 - <<EOF`, `python3 -c`, `node -e`) may contain to be classified
+# by its text. Everything that is not listed makes the script `unknown`. Part of the permission
+# policy, like commands.yaml. Design: proposals/script_analysis_concept.md.
+#
+# Before adding an entry: a method name is allowed on every object that a script can have, so it
+# must be harmless on all of them. That is why `unlink` and `rename` are missing. A module
+# is listed with its members, because modules lead to other modules (`json.codecs.builtins.exec`).
+
+python:
+  # `open` and `type` have rules of their own in script_python.py.
+  builtins:
+    [print, len, range, sorted, list, dict, set, frozenset, tuple, str, int, float, bool, complex, bytes,
+     bytearray, sum, min, max, abs, round, pow, divmod, enumerate, zip, map, filter, any, all, isinstance,
+     issubclass, callable, hasattr, type, repr, ascii, reversed, iter, next, slice, open, format, ord, chr, hex, oct,
+     bin, hash, id, exit, quit, NotImplemented, Ellipsis, BaseException, Exception, ArithmeticError, AssertionError,
+     AttributeError, EOFError, FileNotFoundError, IndexError, IsADirectoryError, KeyError, KeyboardInterrupt,
+     LookupError, NameError, OSError, IOError, OverflowError, PermissionError, RuntimeError, StopIteration,
+     SyntaxError, SystemExit, TypeError, UnicodeDecodeError, UnicodeEncodeError, UnicodeError, ValueError,
+     ZeroDivisionError]
+  modules:
+    ast: [parse, walk, literal_eval, unparse, dump, get_source_segment, get_docstring, iter_child_nodes, Module, FunctionDef,
+          AsyncFunctionDef, ClassDef, Import, ImportFrom, Assign, AnnAssign, Call, Name, Attribute, Constant, Expr,
+          Return, If, For, While, With, Try, arg, keyword, alias, Dict, List, Tuple, Set, Subscript, JoinedStr]
+    base64: [b64encode, b64decode, urlsafe_b64encode, urlsafe_b64decode]
+    bisect: [bisect, bisect_left, bisect_right, insort]
+    collections: [Counter, defaultdict, OrderedDict, deque]
+    copy: [copy, deepcopy]
+    csv: [reader, writer, DictReader, DictWriter, QUOTE_ALL, QUOTE_MINIMAL, QUOTE_NONE]
+    datetime: [datetime, date, time, timedelta, timezone, UTC]
+    decimal: [Decimal]
+    difflib: [unified_diff, ndiff, context_diff, get_close_matches, SequenceMatcher]
+    fractions: [Fraction]
+    functools: [reduce, partial]
+    glob: [glob, iglob]
+    hashlib: [md5, sha1, sha256, sha512]
+    heapq: [heappush, heappop, heapify, nlargest, nsmallest, merge]
+    html: [escape, unescape]
+    itertools: [accumulate, batched, chain, combinations, combinations_with_replacement, compress, count, cycle, dropwhile,
+                filterfalse, groupby, islice, pairwise, permutations, product, repeat, starmap, takewhile, zip_longest]
+    json: [load, loads, dump, dumps, JSONDecodeError]
+    math: [ceil, floor, sqrt, log, log2, log10, exp, pow, inf, nan, isnan, isinf, isfinite, pi, e, prod, fsum, hypot,
+           gcd, lcm, comb, factorial, dist, trunc, isclose, fabs, sin, cos, tan, atan2]
+    operator: [itemgetter, add, mul]
+    os: [getcwd, listdir, makedirs, sep, linesep]
+    os.path: [join, exists, basename, dirname, getsize, getmtime, isfile, isdir, splitext, relpath, normpath, abspath]
+    pathlib: [Path, PurePath, PurePosixPath]
+    pprint: [pprint, pformat]
+    random: [random, seed, sample, choice, choices, shuffle, randint, uniform]
+    re: [search, match, fullmatch, findall, finditer, sub, subn, split, compile, escape, error, Match, Pattern,
+         A, ASCII, I, IGNORECASE, M, MULTILINE, S, DOTALL, X, VERBOSE, U, UNICODE]
+    shlex: [split, join, quote]
+    sqlite3: [connect, Row, Error, OperationalError, DatabaseError]
+    statistics: [mean, fmean, median, mode, stdev, pstdev, variance, quantiles, correlation]
+    string: [ascii_letters, ascii_lowercase, ascii_uppercase, digits, hexdigits, punctuation, whitespace]
+    sys: [argv, stdin, stdout, stderr, exit, version, version_info, maxsize, executable, platform, getsizeof]
+    textwrap: [dedent, indent, fill, wrap, shorten]
+    time: [time, sleep, perf_counter, monotonic, strftime, strptime, gmtime, localtime, ctime]
+    tomllib: [load, loads, TOMLDecodeError]
+    typing: [Any]
+    unicodedata: [name, category, normalize, combining]
+    urllib.parse: [quote, unquote, quote_plus, unquote_plus, urlparse, urlsplit, urlunparse, urljoin, parse_qs,
+                   parse_qsl, urlencode]
+    yaml: [safe_load, safe_load_all, safe_dump, YAMLError]
+    zoneinfo: [ZoneInfo]
+  # Methods and attributes of values. Reading and writing files (`read_text`, `write_text`, `open`,
+  # `mkdir`), `replace`, `format` and `execute` have rules of their own.
+  members:
+    # dict, list, set, Counter, deque
+    [get, keys, values, items, append, extend, insert, add, update, pop, popitem, popleft, appendleft, remove, discard,
+     clear, copy, sort, reverse, index, count, setdefault, most_common, elements, total, subtract, union,
+     intersection, difference, symmetric_difference, difference_update, intersection_update, issubset, issuperset, isdisjoint,
+     # str, bytes
+     lower, upper, title, capitalize, casefold, swapcase, strip, lstrip, rstrip, split, rsplit, splitlines, join,
+     startswith, endswith, find, rfind, rindex, isdigit, isalpha, isalnum, isspace, isupper, islower, isnumeric, isdecimal,
+     isidentifier, zfill, ljust, rjust, center, encode, decode, hex, partition, rpartition, removeprefix, removesuffix,
+     translate, maketrans, expandtabs, replace, format,
+     # numbers
+     is_integer, bit_length, real, imag, quantize,
+     # files that `open` has opened, and the standard streams
+     read, readline, readlines, write, writelines, close, flush, seek, tell, buffer, reconfigure,
+     # re
+     search, match, fullmatch, findall, finditer, sub, subn, group, groups, groupdict, start, end, span, pattern, lastgroup,
+     string, pos,
+     # datetime, time
+     now, utcnow, today, fromtimestamp, utcfromtimestamp, fromisoformat, strptime, strftime, isoformat, timestamp, date,
+     time, year, month, day, hour, minute, second, microsecond, weekday, isoweekday, isocalendar, days, seconds, total_seconds,
+     astimezone, combine, utc, tzinfo, tm_year, tm_mon, tm_mday, tm_hour, tm_min, tm_sec,
+     # pathlib: names, and what the file system says about a file
+     name, stem, suffix, suffixes, parent, parents, parts, with_suffix, with_name, with_stem, relative_to, is_relative_to,
+     is_absolute, as_posix, resolve, absolute, joinpath, exists, is_file, is_dir, is_symlink, stat, st_size, st_mtime,
+     glob, rglob, iterdir, cwd,
+     # csv, hashlib, difflib, itertools
+     writerow, writerows, writeheader, fieldnames, line_num, digest, hexdigest, ratio, quick_ratio, get_matching_blocks,
+     get_opcodes, get_grouped_opcodes, from_iterable,
+     # sqlite3
+     cursor, fetchone, fetchall, fetchmany, description, row_factory, rowcount,
+     # ast
+     body, lineno, end_lineno, col_offset, end_col_offset, value, values, targets, target, func, args, attr, id, names,
+     asname, module, level, decorator_list, bases, returns, annotation, arg, kwonlyargs, defaults, elts, slice, test,
+     orelse, keywords, kw, posonlyargs, vararg, kwarg, ctx, op, ops, left, right, comparators, handlers, type,
+     # urllib.parse, errors
+     scheme, netloc, path, query, fragment, hostname, port, username, geturl, msg, code, errno, strerror, filename, doc,
+     colno, __name__, __doc__]
+
+javascript:
+  # Global objects. `true`: any use as a value or a function. A list: only these members, and not as
+  # a value. `process` has rules of its own in script_javascript.py.
+  globals:
+    Array: [isArray, from, of]
+    BigInt: true
+    Boolean: true
+    Buffer: [from, alloc, concat, byteLength, isBuffer, compare]
+    Date: [now, parse, UTC]
+    Error: true
+    Infinity: true
+    Intl: [DateTimeFormat, NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter]
+    JSON: [parse, stringify]
+    Map: [groupBy]
+    Math: [abs, ceil, floor, round, trunc, min, max, pow, sqrt, cbrt, log, log2, log10, exp, hypot, sign, random, PI, E,
+           sin, cos, tan, atan2]
+    NaN: true
+    Number: true
+    Object: [keys, values, entries, fromEntries, assign, freeze, groupBy, hasOwn, is]
+    Promise: [all, allSettled, race, any, resolve, reject]
+    RangeError: true
+    RegExp: true
+    Set: true
+    String: true
+    SyntaxError: true
+    TextDecoder: true
+    TextEncoder: true
+    TypeError: true
+    URL: [canParse]
+    URLSearchParams: true
+    WeakMap: true
+    atob: true
+    btoa: true
+    clearInterval: true
+    clearTimeout: true
+    console: [log, error, warn, info, debug, table, group, groupEnd, dir, time, timeEnd, assert, count]
+    decodeURI: true
+    decodeURIComponent: true
+    encodeURI: true
+    encodeURIComponent: true
+    isFinite: true
+    isNaN: true
+    parseFloat: true
+    parseInt: true
+    performance: [now]
+    setInterval: true
+    setTimeout: true
+    structuredClone: true
+    undefined: true
+  constructors:
+    [Array, Date, Error, Map, Promise, RangeError, RegExp, Set, SyntaxError, TextDecoder, TextEncoder, TypeError, URL,
+     URLSearchParams, WeakMap, Intl.DateTimeFormat, Intl.NumberFormat, Intl.Collator, Intl.RelativeTimeFormat, Intl.ListFormat,
+     Intl.PluralRules, Intl.Segmenter]
+  # Functions of modules, with or without `node:`. They can only be called.
+  modules:
+    crypto: [createHash, createHmac, randomUUID, randomBytes]
+    fs: [readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, readdirSync, statSync]
+    path: [join, resolve, basename, dirname, extname, relative, normalize]
+    sqlite: [DatabaseSync]
+    util: [inspect]
+  process: [argv, stdin, stdout, exit, exitCode, version, versions, platform, arch, cwd, uptime, memoryUsage]
+  # Methods that may be called on a value. Reading a property of any other name is allowed, except
+  # those in `hidden`.
+  methods:
+    # Array
+    [map, filter, forEach, reduce, reduceRight, sort, toSorted, slice, splice, find, findIndex, findLast, findLastIndex, some, every,
+     includes, indexOf, lastIndexOf, join, concat, flat, flatMap, push, pop, shift, unshift, reverse, toReversed, fill, at,
+     keys, values, entries, with, toSpliced,
+     # String
+     split, replace, replaceAll, trim, trimStart, trimEnd, toLowerCase, toUpperCase, startsWith, endsWith, padStart, padEnd,
+     match, matchAll, search, substring, substr, repeat, charAt, charCodeAt, codePointAt, normalize, localeCompare,
+     # Number, Date
+     toFixed, toPrecision, toString, toLocaleString, valueOf, toISOString, toJSON, toLocaleDateString, toLocaleTimeString, toUTCString,
+     toDateString, getTime, getDate, getDay, getMonth, getFullYear, getHours, getMinutes, getSeconds, getUTCDate, getUTCDay,
+     getUTCMonth, getUTCFullYear, getUTCHours, getUTCMinutes, getUTCSeconds, getTimezoneOffset, setDate, setMonth, setFullYear,
+     setHours, setUTCHours, setUTCDate,
+     # RegExp, Map, Set, URLSearchParams
+     test, exec, has, get, set, add, delete, clear, getAll,
+     # Promise, streams that are read
+     then, catch, finally, "on", once, setEncoding, resume, read,
+     # crypto, text, Intl
+     update, digest, encode, decode, format, formatToParts, segment, readUInt8, readUInt32LE, readUInt32BE, equals, subarray,
+     # fs.Stats, fs.Dirent
+     isFile, isDirectory, isSymbolicLink,
+     # node:sqlite, with a text that has been checked
+     all, iterate, run, columns, hasOwnProperty]
+  hidden:
+    [constructor, __proto__, prototype, __defineGetter__, __defineSetter__, __lookupGetter__, __lookupSetter__, caller,
+     callee, arguments, mainModule, binding]
+
+# Queries: what may be read from a database without a question.
+databases:
+  # Statements that describe the schema; everything else besides `select` is a change.
+  pragmas: [table_info, table_xinfo, table_list, index_list, index_info, index_xinfo, foreign_key_list, database_list]
+  denied_functions: [load_extension, fts3_tokenizer]
+  # Columns that hold credentials, as table.column, upper and lower case alike. A user's own file
+  # can add to this list (`sensitive_columns` in ~/.config/agent-harness/permissions.yaml).
+  sensitive_columns: ["*.*password*", "*.*passwd*", "*.*secret*", "*.*token*", "*.*api_key*", "*.*apikey*",
+                      "*.*private_key*", "*.*cookie*", sessions.session_id, session.session_id]
+  # Counts of the tokens of a language model.
+  not_sensitive: ["*.*tokens", "*.*token_count*", "*.*tokens_*"]
