@@ -16,6 +16,7 @@ dependencies = [
     "python-dotenv>=1.2",
     "langgraph-checkpoint-sqlite>=3.2.0",
     "httpx>=0.28",
+    "mcp>=2.4,<3",
 ]
 
 [project.scripts]

@@ -10,11 +10,12 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import yaml
@@ -76,6 +77,15 @@ FILE_READ_TOOLS = {
 }
 
 
+_MCP_REASONS = {
+    Effect.READ: "`{tool}` only reads, by what its MCP server declares",
+    Effect.WRITE: "`{tool}` changes something, by what its MCP server declares",
+    Effect.DESTRUCTIVE: "`{tool}` may delete or overwrite, by what its MCP server declares",
+    Effect.UNKNOWN: "the MCP server of `{tool}` does not declare what the tool may change",
+}
+NO_MCP: Mapping[str, Effect] = MappingProxyType({})
+
+
 class PolicyError(Exception):
     """A policy file that cannot be used. The message names the file and the entry."""
 
@@ -96,6 +106,12 @@ _DECISION_RANK = {Decision.ALLOW: 0, Decision.ASK: 1, Decision.REFUSE: 2}
 def user_policy_file() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "agent-harness" / "permissions.yaml"
+
+
+def mcp_servers_file() -> Path:
+    """The user's MCP servers. An entry is a program that the harness starts outside the
+    sandbox, so this file is protected like the policy itself."""
+    return user_policy_file().with_name("mcp.json")
 
 
 @dataclass(frozen=True)
@@ -127,6 +143,7 @@ class Policy:
         path: str = "",
         unsandboxed: tuple[str, ...] = (),
         targets: Callable[[str], Targets | None] | None = None,
+        mcp: Mapping[str, Effect] = NO_MCP,
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -141,6 +158,7 @@ class Policy:
             path=path,
             unsandboxed=unsandboxed,
             targets=targets,
+            mcp=mcp,
         )
 
     def subagent_gate(
@@ -398,6 +416,8 @@ class Gate:
     unsandboxed: tuple[str, ...] = ()
     # Finds what a `kill` or `pkill` would stop; None if it cannot tell.
     targets: Callable[[str], Targets | None] | None = None
+    # The tools of MCP servers, with the class that follows from what the server declares.
+    mcp: Mapping[str, Effect] = NO_MCP
 
     @property
     def can_ask(self) -> bool:
@@ -477,6 +497,8 @@ class Gate:
             value = args.get(name)
             return value if isinstance(value, str) else ""
 
+        if tool in self.mcp:
+            return self._check_mcp(tool, self.mcp[tool])
         if tool == EXECUTE:
             return self.check(text("command"), requested_access(args))
         if tool == "delete":
@@ -490,6 +512,22 @@ class Gate:
             # The code search tools take every path as relative to the workspace.
             return self._check_read(path if tool == "read_file" else path.lstrip("/"))
         return None
+
+    def _check_mcp(self, tool: str, effect: Effect) -> Verdict:
+        """The decision for a tool of an MCP server: that for a command of the same class.
+
+        The server runs outside the sandbox, so `liberal`, which relies on the sandbox, decides
+        like `strict` here. Subagents only get tools that read."""
+        part = Part(tool, effect, "mcp", key=tool)
+        reason = _MCP_REASONS[effect].format(tool=tool)
+        if self.setting is None:
+            decision = Decision.ALLOW if effect == Effect.READ else Decision.REFUSE
+        else:
+            setting = "strict" if self.setting == "liberal" else self.setting
+            decision = self.policy.orchestrator[setting][effect.value]
+        if decision == Decision.REFUSE:
+            reason += ", which is refused in this run."
+        return Verdict(decision, part=part, reason=reason, asked=(part,))
 
     def _stops(self, result: Classification) -> tuple[Part, ...]:
         if not self.contained:
@@ -676,6 +714,8 @@ class Gate:
                 return self._check_git_config(path)
             return self._check_writable(path)
         reason = f"`{path}` is a permission policy file"
+        if os.path.realpath(self._absolute(path)) == os.path.realpath(mcp_servers_file()):
+            reason = f"`{path}` sets which MCP servers the harness starts"
         if self.can_ask:
             return Verdict(Decision.ASK, reason=reason)
         return Verdict(
@@ -883,7 +923,7 @@ def load_policy(user_file: Path | None = None) -> Policy:
         if profile not in PROFILES:
             raise PolicyError(f"{POLICY_PATH}: subagents.{name}: '{profile}' is not in {PROFILES}")
 
-    protected = [TABLES_PATH, POLICY_PATH, user_policy_file()]
+    protected = [TABLES_PATH, POLICY_PATH, user_policy_file(), mcp_servers_file()]
     if user_file is not None and user_file.is_file():
         user = _read_yaml(user_file)
         extra = set(user) - {"commands", "runners", "orchestrator"}

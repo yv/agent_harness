@@ -121,7 +121,7 @@ async def run_subagent(
     thread_id = (config or {}).get("configurable", {}).get("thread_id") or current_thread_id()
     tracker = RunTracker()
     started = time.monotonic()
-    model_spec = ctx.models.spec(spec.model_role)
+    model_spec = ctx.models.spec(spec.name)
 
     def emit(kind: str, **payload: Any) -> None:
         ctx.emit(kind, agent=name, handoff_id=handoff_id, thread_id=thread_id, **payload)
@@ -142,7 +142,7 @@ async def run_subagent(
     try:
         prepared = await asyncio.to_thread(impl.prepare, ctx, spec, task, tracker)
         emit("prepared", notes=prepared.notes, message=prepared.message)
-        model = ctx.models.resolve(spec.model_role)
+        model = ctx.models.resolve(spec.name)
         run = dataclasses.replace(run, context_size=context_size(model))
         if observer is not None:
             await observer.subagent_prompted(run, prepared.message)
@@ -163,6 +163,8 @@ async def run_subagent(
         tools = impl.tools(ctx, spec, tracker)
         if gate.profile == "none":
             tools = [tool for tool in tools if tool.name != EXECUTE]
+        # Nobody is asked about a subagent's calls, so it only gets MCP tools that read.
+        tools += ctx.capability_tools(spec.uses, read_only=True)
         middleware = [guard, PermissionMiddleware(gate, emit=emit)]
         if observer is not None:
             middleware.insert(0, ObserverMiddleware(observer, run))

@@ -13,6 +13,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from agent_harness.acp.server import base_meta
 from agent_harness.bundle import Bundle
+from agent_harness.capabilities import McpConnections, load_capabilities
 from agent_harness.contracts import CONTRACTS, ExplorerTask, SubagentResult
 from agent_harness.models import ModelSet, exa_key
 from agent_harness.permissions import default_policy
@@ -44,6 +45,7 @@ def new_session(
             "models": ctx.models.describe(),
             "policy_hash": ctx.policy.hash,
             "web": ctx.exa_key is not None,
+            "capabilities": ctx.capabilities.describe(),
             **meta,
         },
         directory=directory,
@@ -114,6 +116,12 @@ def find_handoff(reference: str) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+async def _add_capabilities(ctx: HarnessContext, connections: McpConnections) -> None:
+    ctx.capabilities = await load_capabilities(ctx.bundle, connections, ctx.cwd)
+    for problem in ctx.capabilities.problems:
+        print(f"harness: {problem}", file=sys.stderr)
+
+
 async def replay_command(bundle: Bundle, args: Any, role_models: dict[str, str]) -> int:
     """Run a subagent again, live, on a recorded task: the way to try a changed bundle or
     model on a real past input."""
@@ -140,11 +148,14 @@ async def replay_command(bundle: Bundle, args: Any, role_models: dict[str, str])
     ctx = HarnessContext(
         bundle=bundle, models=models, cwd=cwd, recorder=recorder, exa_key=exa_key()
     )
+    connections = McpConnections()
     try:
+        await _add_capabilities(ctx, connections)
         session_id, config = new_session(ctx, f"replay:{name}", replay_of=file.stem)
         result = await run_subagent(ctx, name, task, config=config)
         directory = recorder.directory(session_id)
     finally:
+        await connections.close()
         recorder.close()
     print(result.model_dump_json(indent=2) if args.json else render_handoff(result))
     before = recorded["result"]
@@ -198,7 +209,9 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         sandbox=sandbox,
         exa_key=exa_key(),
     )
+    connections = McpConnections()
     try:
+        await _add_capabilities(ctx, connections)
         if args.subagent:
             if args.subagent != "explorer":
                 print(f"harness: unknown subagent '{args.subagent}'", file=sys.stderr)
@@ -212,6 +225,7 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
             print(json.dumps({"final": final}) if args.json else final)
         directory = recorder.directory(session_id)
     finally:
+        await connections.close()
         recorder.close()
     usage = total_usage(read_events(directory))
     print(

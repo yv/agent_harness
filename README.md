@@ -14,7 +14,7 @@ Requires [uv](https://docs.astral.sh/uv/) and [ripgrep](https://github.com/Burnt
 ```sh
 uv sync
 mkdir -p ~/.config/agent-harness
-echo 'OPENROUTER_API_KEY=...' > ~/.config/agent-harness/env   # ANTHROPIC_API_KEY for the claude profile
+echo 'OPENROUTER_API_KEY=...' > ~/.config/agent-harness/env
 ```
 
 A key already set in the environment takes precedence over that file.
@@ -25,6 +25,50 @@ counts for the budgets and is in the trace. They are not asked for in any mode, 
 Exa that opens the pages, not this machine. `harness eval` never offers them, because the fix for a benchmark's issue
 can be found on the web.
 
+## Choose the models
+
+Which models are used is in [harness/models.yaml](harness/models.yaml), by tag:
+
+```yaml
+models:                 # the default set
+  strong: openrouter:deepseek/deepseek-v4.1-flash-1214
+  weak: openrouter:deepseek/deepseek-v4.1-flash-1214
+  explore: openrouter:deepseek/deepseek-v4.1-flash-1214
+  advisor: openrouter:deepseek/deepseek-v4.1-flash-1214
+
+models_openai:          # an alternative, called `openai`
+  strong: openrouter:openai/gpt-6.2-sol
+  weak: openrouter:openai/gpt-6-luna
+```
+
+An agent asks for tags in order of preference. The explorer has `model: [explore, weak]`: it gets the `explore` model, or
+`weak` in a set that does not fill `explore`, like `openai` here. The orchestrator has `model: [strong]`. No agent asks for
+`advisor` yet. The tags of an agent are in `harness/harness.yaml` (orchestrator) and `harness/subagents/<name>/subagent.yaml`.
+
+Each `models_NAME` you add becomes a choice in the client's model selector and for `--profile NAME`. A set stands alone: what
+it leaves out is not taken from `models`. A new tag has to be listed under `models` too, if only with an empty value. The sets
+that come with the harness use OpenRouter only; for `anthropic:claude-...` models, called directly, add `ANTHROPIC_API_KEY` to the
+file with the keys. Restart the agent after a change (in a client, start it again).
+
+## Quickstart: run in Verre
+
+[Verre](https://github.com/EveningStudy/verre) is a desktop client for coding agents on macOS, Windows and Linux. With the
+setup above done:
+
+1. Install Verre from its [releases](https://github.com/EveningStudy/verre/releases). If macOS blocks it as unverified, run
+   `xattr -cr /Applications/Verre.app`.
+2. In **Settings → Agents**, under **Custom ACP agents**, choose **Add agent** and fill in:
+   - **Name**: `Agent Harness`
+   - **Command**: the absolute path of the launcher, which `echo "$PWD/bin/harness-acp"` prints in this repository
+   - **Extra arguments**: delete the `acp` that is filled in; the launcher adds it itself, and a second one stops the agent
+     from starting
+3. **Save**, then use **Add project** in the sidebar to add the folder of the repository you want to work on.
+4. Start a **New thread** in that project, select `Agent Harness` as the agent, and ask something, for example "Where are the
+   command line arguments parsed?".
+
+If the agent does not start, the thread's **Raw log** shows its error output. A missing `.venv` means that `uv sync` has not
+been run in this repository.
+
 ## Use from an ACP client
 
 The agent is a stdio ACP server. In the client, add a custom agent with:
@@ -33,10 +77,10 @@ The agent is a stdio ACP server. In the client, add a custom agent with:
 - arguments: none
 
 The launcher exists because GUI apps start agents with a minimal `PATH`, where `uv` and `rg`
-are often not found. Optional arguments: `--profile claude`, `--bundle DIR`.
+are often not found. Optional arguments: `--profile anthropic`, `--bundle DIR`.
 
 In the client you get a **mode** selector (`Ask`, `Accept edits`, `Auto`) and a **model**
-selector that switches profile, changing the orchestrator and subagent models together.
+selector with the sets from `models.yaml`; it changes the orchestrator and subagent models together.
 
 While a turn runs, the client shows the todo list as its plan, how full the orchestrator's context is, and what the session
 has cost, subagents and web requests included. A subagent appears as a linked child session where the client supports that
@@ -96,6 +140,49 @@ only. A change to one of these files by the agent is always asked for.
 Sessions are stored, so a chat can be reopened after a restart from
 the folder it was started in.
 
+## Skills and MCP servers
+
+The agents use the skills in `~/.agents/skills` and in `.agents/skills` of the project, the directories that Codex and Pi read
+too. They see each skill's name and description and load the rest when a task matches.
+
+MCP servers have no place that these agents share, so add them here:
+
+```sh
+uv run harness mcp add files -- npx -y @modelcontextprotocol/server-filesystem ~/notes
+uv run harness mcp add docs --url https://example.com/mcp --bearer-token-env-var DOCS_TOKEN
+uv run harness mcp list        # connects, and shows each tool with its class
+uv run harness mcp remove docs
+```
+
+They are kept in `~/.config/agent-harness/mcp.json`, in the `mcpServers` format of Pi, Claude and Cursor. `${VARIABLE}` in a value is
+filled in from the environment or from `~/.config/agent-harness/env`. New servers and skills are there in the next session.
+
+A remote server that wants a sign-in (OAuth) is reported at the first prompt of a session. Sign in once, in the browser of this machine:
+
+```sh
+uv run harness mcp add tracker --url https://mcp.example.com/mcp
+uv run harness mcp login tracker
+uv run harness mcp logout tracker     # deletes the tokens, and has the server revoke them
+```
+
+Tokens are refreshed when needed. They are kept unencrypted in `~/.config/agent-harness/oauth/`, readable by you only, and count as a
+credential for the agents. If the authorization server does not register clients by itself, `login` says so; register one there and pass
+`--oauth-client-id`, `--oauth-issuer` and, if needed, `--oauth-client-secret '${VARIABLE}'` and `--oauth-callback-port` to `mcp add`.
+
+A tool that its server declares read-only runs without a question. The others follow the table above: `write`,
+`destructive`, or `unknown` if the server does not say. Subagents only get the read-only ones. Servers run outside the sandbox,
+so `harness run` refuses `unknown` and `destructive` tools under `liberal` too.
+
+To opt out, set `skills: false` or `mcp: false`:
+
+| For | In |
+|---|---|
+| the orchestrator | `orchestrator` in `harness/harness.yaml` |
+| all subagents | `subagent_defaults` in `harness/harness.yaml` |
+| one subagent | its `subagent.yaml`; takes precedence, so `true` there opts it in again |
+
+The explorer comes with `mcp: false`. Benchmarks (`harness eval`) never use either, so that results do not depend on the machine.
+
 ## Use from the command line
 
 ```sh
@@ -123,7 +210,7 @@ your files under `strict`. File edits are not asked for.
 ```sh
 uv run harness eval loc --limit 10            # first 10 tasks of the dev split
 uv run harness eval loc --split holdout --repeats 3 --parallel 8
-uv run harness eval loc --profile claude --limit 10
+uv run harness eval loc --profile anthropic --limit 10
 uv run harness eval loc --resume experiments/<hash>/<run>
 ```
 
@@ -139,9 +226,10 @@ grouped by cause, and each task's full trace.
 
 | Path | Content |
 |---|---|
-| `harness/` | The bundle: model profiles and prices, prompts, subagent settings, explorer strategies, tool descriptions. Edit these to change behaviour; every run is stamped with the bundle's hash |
+| `harness/` | The bundle: model sets and prices, prompts, subagent settings, explorer strategies, tool descriptions. Edit these to change behaviour; every run is stamped with the bundle's hash |
 | `src/agent_harness/contracts/` | Typed tasks and results |
 | `src/agent_harness/runtime/` | Orchestrator, subagent runner, budget and loop guard, sandbox for shell commands |
+| `src/agent_harness/capabilities/` | The user's skills and MCP servers |
 | `src/agent_harness/subagents/explorer/` | Explorer: strategy selection, pre-passes, evidence check |
 | `src/agent_harness/tools/code_search.py` | The eight search tools |
 | `src/agent_harness/tools/web.py` | Web search and page reading through Exa |
