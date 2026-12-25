@@ -8,7 +8,7 @@ related: [shell_permissions_concept.md]
 ---
 # Static analysis of ad-hoc Python and Node scripts
 
-Status: agreed on 2026-12-25 and built the same day on the branch `script-analysis`; phases 1 to 4 wait for review. The user
+Status: agreed on 2026-12-25 and built and merged the same day (PR #6). Phases 1 to 3 are done; of phase 4 the measurement on new traces is left. The user
 decided that the analysis also applies where the sandbox trial would settle a line (Q1), that queries which only read a project database
 count as `read` apart from listed columns (Q3), and that a script which edits files is a `write` when that is certain (Q6). Q2 and Q4
 were decided after the first review and are built too. Tested with Seatbelt and `bwrap`. Not done: the acceptance rate by model. What differs from the
@@ -370,7 +370,7 @@ ask. It should run in the sandbox of phase 7 of the shell concept, without netwo
 
 ## Phases
 
-### Phase 1: Python [review]
+### Phase 1: Python [done]
 
 - [x] `analyse()` for Python, the lists, and reasons with line numbers
 - [x] connection to the classifier for `-c` and here-documents, with paths checked against credentials
@@ -381,20 +381,20 @@ ask. It should run in the sandbox of phase 7 of the shell concept, without netwo
 
 Python first: half of the scripts, a parser that resolves more, and no miss among the hostile lines.
 
-### Phase 2: JavaScript [review]
+### Phase 2: JavaScript [done]
 
 - [x] declared names, rule 3 for values and destructuring, constant tracking
 - [x] `NODE_OPTIONS` for accepted lines
 - [x] corpus as in phase 1; the five lines that got past the prototype must be refused or stopped at run time
 
-### Phase 3: databases [review]
+### Phase 3: databases [done]
 
 - [x] check of a statement with the authorizer, as a function of its own; SQL with a gap
 - [x] list of sensitive columns, with additions from the user's file
 - [x] used for `node:sqlite`, Python's `sqlite3` and the `sqlite3` command with one literal statement and no dot commands
 - [x] corpus: statements on an empty database of the tests, and writes in disguise; those of the traces were replayed
 
-### Phase 4: better questions and measurement [review]
+### Phase 4: better questions and measurement [doing]
 
 - [x] the question and the refusal name the reason: "line 3: it imports `socket`"; for a query it says that it is not a
   plain read, without the line
