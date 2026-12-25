@@ -1,12 +1,23 @@
 # Model profiles. Each maps a role to a "provider:model" string.
 # Ids are pinned snapshots, not "latest" aliases, so runs stay comparable.
 default_profile: default
+
 profiles:
   default:
     label: DeepSeek V4.1 Flash + GLM 5.3 Flash
-    orchestrator: openrouter:deepseek/deepseek-v4.1-flash-1214
-    explorer: openrouter:z-ai/glm-5.3-flash
+    roles:
+      orchestrator: openrouter:deepseek/deepseek-v4.1-flash-1214
+      explorer: openrouter:z-ai/glm-5.3-flash
   claude:
     label: Claude Sonnet 5.6 + Haiku 5.5 (comparison)
-    orchestrator: anthropic:claude-sonnet-5-6
-    explorer: anthropic:claude-haiku-5-5
+    roles:
+      orchestrator: anthropic:claude-sonnet-5-6
+      explorer: anthropic:claude-haiku-5-5
+
+# USD per million tokens, from OpenRouter's model list on 2026-12-25. Used only when the
+# provider's response does not report a cost itself (OpenRouter does report one).
+prices:
+  openrouter:deepseek/deepseek-v4.1-flash-1214: {input: 0.02, output: 0.10, cache_read: 0.018}
+  openrouter:z-ai/glm-5.3-flash: {input: 0.075, output: 0.25, cache_read: 0.015}
+  anthropic:claude-sonnet-5-6: {input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50}
+  anthropic:claude-haiku-5-5: {input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125}

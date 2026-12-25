@@ -1,0 +1,236 @@
+"""Run a subagent on a typed task and return a validated, stored result.
+
+A subagent is described by a `SubagentSpec` from the bundle plus a `SubagentImpl` in code.
+The impl supplies the tools, turns the task into the first message, and turns what the
+model submitted into the result. Everything else (the model loop, budget, loop guard, repair,
+usage, storage, trace events) is the same for every subagent and lives here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage
+from langchain_core.tools import BaseTool, StructuredTool
+from pydantic import BaseModel
+
+from agent_harness.bundle import SubagentSpec, render
+from agent_harness.contracts import CONTRACTS, SubagentResult
+from agent_harness.runtime.context import HarnessContext, current_thread_id
+from agent_harness.runtime.guard import GuardMiddleware, RunTracker
+from agent_harness.trace import AGENT_KEY, HANDOFF_KEY, MODEL_KEY
+
+SUBMIT_TOOL = "submit_report"
+
+
+@dataclass
+class Prepared:
+    """The first message for the model, and what was decided while preparing it."""
+
+    message: str
+    notes: dict[str, Any] = field(default_factory=dict)
+
+
+class SubagentImpl(Protocol):
+    """The code-side half of a subagent."""
+
+    submission: type[BaseModel]
+    submit_description: str
+
+    def tools(self, ctx: HarnessContext, spec: SubagentSpec, tracker: RunTracker) -> list[BaseTool]:
+        """Tools for one run. They report what they showed through the tracker."""
+
+    def prepare(
+        self, ctx: HarnessContext, spec: SubagentSpec, task: BaseModel, tracker: RunTracker
+    ) -> Prepared:
+        """Build the task message. May run deterministic searches first. Runs in a thread."""
+
+    def check(self, submission: BaseModel) -> str | None:
+        """A reason to send a well-formed submission back to the model, or None to accept."""
+
+    def finish(
+        self,
+        ctx: HarnessContext,
+        spec: SubagentSpec,
+        task: BaseModel,
+        tracker: RunTracker,
+        prepared: Prepared,
+    ) -> SubagentResult:
+        """Build the result from `tracker.submission`, or a fallback when there is none."""
+
+
+IMPLS: dict[str, SubagentImpl] = {}
+
+
+def register(name: str, impl: SubagentImpl) -> None:
+    IMPLS[name] = impl
+
+
+def _submit_tool(impl: SubagentImpl, tracker: RunTracker) -> BaseTool:
+    def submit(**kwargs: Any) -> str:
+        submission = impl.submission.model_validate(kwargs)
+        problem = impl.check(submission)
+        if problem:
+            # Not stored, so the guard counts this as a failed attempt and allows one repair.
+            return f"Not accepted: {problem}"
+        tracker.submission = submission
+        return "Report submitted."
+
+    return StructuredTool.from_function(
+        submit,
+        name=SUBMIT_TOOL,
+        description=impl.submit_description,
+        args_schema=impl.submission,
+    )
+
+
+async def run_subagent(
+    ctx: HarnessContext,
+    name: str,
+    task: BaseModel,
+    *,
+    config: dict[str, Any] | None = None,
+) -> SubagentResult:
+    """Run subagent `name` on `task`. Never raises for model or tool failures.
+
+    Inside a running graph the trace and callbacks are inherited. For a direct call, pass
+    `config` with `configurable.thread_id` and the recorder in `callbacks`.
+    """
+    spec = ctx.bundle.subagents[name]
+    impl = IMPLS[name]
+    expected = CONTRACTS[spec.input]
+    if not isinstance(task, expected):
+        raise TypeError(f"subagent '{name}' takes {expected.__name__}, got {type(task).__name__}")
+
+    handoff_id = "h_" + uuid.uuid4().hex[:10]
+    thread_id = (config or {}).get("configurable", {}).get("thread_id") or current_thread_id()
+    tracker = RunTracker()
+    started = time.monotonic()
+    model_spec = ctx.models.spec(spec.model_role)
+
+    def emit(kind: str, **payload: Any) -> None:
+        ctx.emit(kind, agent=name, handoff_id=handoff_id, thread_id=thread_id, **payload)
+
+    emit("handoff_in", subagent=name, task=task, model=model_spec, cwd=str(ctx.cwd))
+    prepared = Prepared(message="")
+    try:
+        prepared = await asyncio.to_thread(impl.prepare, ctx, spec, task, tracker)
+        emit("prepared", notes=prepared.notes, message=prepared.message)
+        guard = GuardMiddleware(
+            tracker,
+            budget=spec.budget,
+            repeat_limit=spec.repeat_limit,
+            max_result_chars=ctx.bundle.tool_result_max_chars,
+            price=ctx.bundle.prices.get(model_spec),
+            final_tool=SUBMIT_TOOL,
+            emit=emit,
+        )
+        graph = create_agent(
+            ctx.models.resolve(spec.model_role),
+            tools=[*impl.tools(ctx, spec, tracker), _submit_tool(impl, tracker)],
+            system_prompt=render(spec.prompt, cwd=str(ctx.cwd)),
+            middleware=[guard],
+            # A subagent run is one unit; its state is not checkpointed with the session.
+            checkpointer=False,
+            name=name,
+        )
+        run_config: dict[str, Any] = {
+            **(config or {}),
+            "metadata": {
+                **(config or {}).get("metadata", {}),
+                AGENT_KEY: name,
+                HANDOFF_KEY: handoff_id,
+                MODEL_KEY: model_spec,
+            },
+            "recursion_limit": spec.budget.max_steps * 2 + 20,
+            "run_name": name,
+        }
+        if thread_id:
+            run_config["metadata"]["thread_id"] = thread_id
+        await graph.ainvoke({"messages": [HumanMessage(content=prepared.message)]}, run_config)
+        result = await asyncio.to_thread(impl.finish, ctx, spec, task, tracker, prepared)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a failing subagent must not take the parent down
+        emit("error", error=repr(exc))
+        result = SubagentResult(
+            subagent=name,
+            status="failed",
+            summary=f"The {name} subagent failed: {type(exc).__name__}: {str(exc)[:300]}",
+            stop_reason="error",
+        )
+
+    result.subagent = name
+    result.handoff_id = handoff_id
+    result.usage = tracker.usage.model_copy()
+    result.usage.wall_ms = int((time.monotonic() - started) * 1000)
+    if result.stop_reason is None and result.status != "ok":
+        result.stop_reason = tracker.stop_reason
+    if len(result.summary) > spec.summary_max_chars:
+        result.summary = result.summary[: spec.summary_max_chars - 1].rstrip() + "…"
+
+    ctx.handoff_dir.mkdir(parents=True, exist_ok=True)
+    (ctx.handoff_dir / f"{handoff_id}.json").write_text(
+        json.dumps(
+            {
+                "subagent": name,
+                "cwd": str(ctx.cwd),
+                "bundle_hash": ctx.bundle.hash,
+                "model": model_spec,
+                "task": task.model_dump(mode="json"),
+                "result": result.model_dump(mode="json"),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    emit("handoff_out", subagent=name, result=result)
+    return result
+
+
+def render_handoff(result: SubagentResult) -> str:
+    """The compact form of a result that the orchestrator reads."""
+    lines = [f"[{result.subagent}] status: {result.status}"]
+    if result.stop_reason and result.status != "ok":
+        lines[0] += f" ({result.stop_reason})"
+    lines += ["", result.summary]
+    if result.evidence:
+        lines += ["", "Evidence:"]
+        for item in result.evidence:
+            symbol = f" ({item.symbol})" if item.symbol else ""
+            lines.append(f"- {item.path}:{item.start_line}-{item.end_line}{symbol} — {item.why}")
+    if result.open_questions:
+        lines += ["", "Open questions:"] + [f"- {q}" for q in result.open_questions]
+    lines += ["", f"Full result: /handoffs/{result.handoff_id}.json"]
+    return "\n".join(lines)
+
+
+def delegation_tool(
+    ctx: HarnessContext, spec: SubagentSpec, parent: RunTracker | None = None
+) -> BaseTool:
+    """The orchestrator's tool for one subagent. Its arguments are the subagent's task."""
+    contract = CONTRACTS[spec.input]
+
+    async def delegate(**kwargs: Any) -> str:
+        task = contract.model_validate(kwargs)
+        result = await run_subagent(ctx, spec.name, task)
+        if parent is not None:
+            # A turn's budget covers what it delegated.
+            tool_calls = parent.usage.tool_calls
+            llm_calls = parent.usage.llm_calls
+            parent.usage.add(result.usage)
+            parent.usage.tool_calls, parent.usage.llm_calls = tool_calls, llm_calls
+        return render_handoff(result)
+
+    return StructuredTool.from_function(
+        coroutine=delegate,
+        name=spec.name,
+        description=spec.description,
+        args_schema=contract,
+    )

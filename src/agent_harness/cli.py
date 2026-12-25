@@ -1,4 +1,4 @@
-"""Command line entry point: `harness acp`."""
+"""Command line entry point: `harness acp | run | eval | trace`."""
 
 from __future__ import annotations
 
@@ -12,18 +12,93 @@ from dotenv import load_dotenv
 from agent_harness.bundle import BundleError, load_bundle
 
 
-def main(argv: list[str] | None = None) -> int:
+def _common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--bundle", help="bundle directory (default: the repository's harness/)")
+    parser.add_argument("--profile", help="model profile from models.yaml (default: its default)")
+
+
+def _role_models(values: list[str] | None) -> dict[str, str]:
+    out = {}
+    for value in values or []:
+        role, sep, model = value.partition("=")
+        if not sep or ":" not in model:
+            raise SystemExit(f"harness: --role-model takes ROLE=provider:model, got '{value}'")
+        out[role] = model
+    return out
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="harness", description="Research coding agent harness")
     commands = parser.add_subparsers(dest="command", required=True)
-    acp = commands.add_parser("acp", help="serve the agent to an ACP client over stdio")
-    acp.add_argument("--bundle", help="bundle directory (default: the repository's harness/)")
-    acp.add_argument("--profile", help="model profile from models.yaml (default: its default)")
-    args = parser.parse_args(argv)
 
-    # stdout carries the protocol, so diagnostics go to stderr only.
+    acp = commands.add_parser("acp", help="serve the agent to an ACP client over stdio")
+    _common(acp)
+
+    run = commands.add_parser("run", help="run one task without a client and print the result")
+    _common(run)
+    run.add_argument("task", help="the task text, or @FILE to read it from a file")
+    run.add_argument("--cwd", default=".", help="workspace directory (default: current)")
+    run.add_argument(
+        "--subagent",
+        help="run this subagent directly on the task instead of the orchestrator",
+    )
+    run.add_argument(
+        "--kind", default="locate", help="explorer task kind (with --subagent explorer)"
+    )
+    run.add_argument(
+        "--mode",
+        default="auto",
+        choices=["auto", "accept_edits", "ask"],
+        help="orchestrator approval mode; headless runs cannot answer prompts, so anything "
+        "but 'auto' stops at the first edit or command that needs approval",
+    )
+    run.add_argument("--role-model", action="append", metavar="ROLE=MODEL")
+    run.add_argument("--json", action="store_true", help="print the full result as JSON")
+
+    evaluate = commands.add_parser("eval", help="run a benchmark suite and store the results")
+    _common(evaluate)
+    evaluate.add_argument("suite", choices=["loc"])
+    evaluate.add_argument("--split", default="dev", choices=["dev", "holdout"])
+    evaluate.add_argument("--limit", type=int, help="run only the first N tasks of the split")
+    evaluate.add_argument("--tasks", help="comma-separated task ids to run instead of a split")
+    evaluate.add_argument("--repeats", type=int, default=1)
+    evaluate.add_argument("--parallel", type=int, default=4)
+    evaluate.add_argument("--role-model", action="append", metavar="ROLE=MODEL")
+    evaluate.add_argument("--resume", metavar="RUN_DIR", help="continue an interrupted run")
+    evaluate.add_argument("--experiments", default="experiments", help="experiment store root")
+
+    trace = commands.add_parser("trace", help="inspect recorded sessions")
+    trace_commands = trace.add_subparsers(dest="trace_command", required=True)
+    trace_commands.add_parser("list", help="list recorded sessions, newest first")
+    show = trace_commands.add_parser("show", help="summarize one session")
+    show.add_argument("session", help="session id, a unique prefix of one, or a directory")
+    show.add_argument("--events", action="store_true", help="also print the event timeline")
+    replay = trace_commands.add_parser(
+        "replay", help="run a subagent again on the task of a recorded handoff"
+    )
+    _common(replay)
+    replay.add_argument("handoff", help="handoff id (h_...) or path to its JSON file")
+    replay.add_argument("--cwd", help="workspace to run in (default: the recorded one)")
+    replay.add_argument("--role-model", action="append", metavar="ROLE=MODEL")
+    replay.add_argument("--json", action="store_true", help="print the full result as JSON")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+
+    # stdout carries the protocol in `acp`, so diagnostics go to stderr only.
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
 
-    from agent_harness.acp_server import env_file, serve
+    if args.command == "trace":
+        from agent_harness.trace.show import list_sessions, show_session
+
+        if args.trace_command == "list":
+            return list_sessions()
+        if args.trace_command == "show":
+            return show_session(args.session, events=args.events)
+
+    from agent_harness.acp.server import env_file
 
     # Variables already in the environment win over the file.
     load_dotenv(env_file())
@@ -36,9 +111,25 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        asyncio.run(serve(bundle, args.profile))
+        if args.command == "acp":
+            from agent_harness.acp.server import serve
+
+            asyncio.run(serve(bundle, args.profile))
+            return 0
+        if args.command == "run":
+            from agent_harness.headless import run_command
+
+            return asyncio.run(run_command(bundle, args, _role_models(args.role_model)))
+        if args.command == "trace":
+            from agent_harness.headless import replay_command
+
+            return asyncio.run(replay_command(bundle, args, _role_models(args.role_model)))
+        if args.command == "eval":
+            from agent_harness.eval.runner import eval_command
+
+            return asyncio.run(eval_command(bundle, args, _role_models(args.role_model)))
     except KeyboardInterrupt:
-        pass
+        return 130
     return 0
 
 

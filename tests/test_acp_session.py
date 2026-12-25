@@ -1,148 +1,184 @@
 """Drive the ACP server in-process with scripted models: no network, no API keys."""
 
+import dataclasses
 import json
-from pathlib import Path
-from typing import Any
 
-from langchain_core.language_models import BaseChatModel
+from acp.schema import TextContentBlock
+from fakes import FIXTURE_REPO, FakeClient, ScriptedModel, call
 from langchain_core.messages import AIMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
-from pydantic import Field
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from agent_harness.acp_server import HarnessServer
-from agent_harness.bundle import load_bundle
+from agent_harness.acp.server import HarnessServer
+from agent_harness.bundle import Budget, load_bundle
 from agent_harness.trace import TraceRecorder
 
-ROOT = Path(__file__).parent / "fixtures" / "repo_py"
+
+def text(value: str) -> list:
+    return [TextContentBlock(type="text", text=value)]
 
 
-class ScriptedModel(BaseChatModel):
-    replies: list[AIMessage]
-    seen: list[list[Any]] = Field(default_factory=list)
-    tool_names: list[str] = Field(default_factory=list)
-
-    @property
-    def _llm_type(self) -> str:
-        return "scripted"
-
-    def bind_tools(self, tools, **kwargs):
-        self.tool_names[:] = sorted(getattr(t, "name", None) or t["name"] for t in tools)
-        return self
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        self.seen.append(messages)
-        return ChatResult(generations=[ChatGeneration(message=self.replies.pop(0))])
-
-
-class FakeClient:
-    def __init__(self):
-        self.updates = []
-
-    async def session_update(self, session_id, update, **kwargs):
-        self.updates.append((session_id, update))
-
-
-def _text(update) -> str:
-    content = getattr(update, "content", None)
-    return getattr(content, "text", "") or ""
-
-
-async def _session(server):
+async def connect(server):
     client = FakeClient()
     server.on_connect(client)
     await server.initialize(protocol_version=1)
-    session = await server.new_session(cwd=str(ROOT))
+    session = await server.new_session(cwd=str(FIXTURE_REPO))
     return client, session.session_id
 
 
-async def test_prompt_delegates_to_explorer_and_records_trace(tmp_path):
-    from acp.schema import TextContentBlock
+def events_of(directory):
+    return [json.loads(line) for line in (directory / "events.jsonl").read_text().splitlines()]
 
+
+async def test_prompt_delegates_through_typed_tool_and_records_trace(tmp_path):
     orchestrator = ScriptedModel(
         replies=[
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "task",
-                        "id": "call_1",
-                        "args": {
-                            "subagent_type": "explorer",
-                            "description": "Where is apply_discount defined?",
-                        },
-                    }
-                ],
+            call(
+                "explorer",
+                question="Where is apply_discount defined and what does it do?",
+                kind="locate",
+                symbols=["apply_discount"],
             ),
             AIMessage(content="apply_discount is defined at pkg/pricing.py:4."),
         ]
     )
     explorer = ScriptedModel(
         replies=[
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "find_symbol", "id": "call_2", "args": {"name": "apply_discount"}}
+            call("read_span", path="pkg/pricing.py", start=4, end=8),
+            call(
+                "submit_report",
+                answer="It is defined in pkg/pricing.py and applies a rate from DISCOUNTS.",
+                locations=[
+                    {
+                        "path": "pkg/pricing.py",
+                        "start_line": 4,
+                        "end_line": 8,
+                        "role": "definition",
+                        "why": "the definition",
+                    }
                 ],
-            ),
-            AIMessage(
-                content="ANSWER\nDefined in pkg/pricing.py.\n\nEVIDENCE\n- pkg/pricing.py:4-8 — definition"
             ),
         ]
     )
     bundle = load_bundle()
-    recorder = TraceRecorder(tmp_path / "trace", {"bundle_hash": bundle.hash})
+    recorder = TraceRecorder(tmp_path / "sessions", base_meta={"bundle_hash": bundle.hash})
     server = HarnessServer(
-        bundle, recorder=recorder, models={"orchestrator": orchestrator, "explorer": explorer}
+        bundle,
+        recorder=recorder,
+        models={"orchestrator": orchestrator, "explorer": explorer},
+        handoff_dir=tmp_path / "handoffs",
     )
-    client, session_id = await _session(server)
+    client, session_id = await connect(server)
 
-    response = await server.prompt(
-        [TextContentBlock(type="text", text="Where is apply_discount defined?")], session_id
-    )
+    response = await server.prompt(text("Where is apply_discount defined?"), session_id)
 
     assert response.stop_reason == "end_turn"
     assert not orchestrator.replies and not explorer.replies
-    # The explorer got only the delegated question, under its own system prompt.
-    explorer_input = explorer.seen[0]
-    assert "code exploration specialist" in explorer_input[0].text
-    assert [m.type for m in explorer_input[1:]] == ["human"]
-    # The explorer is read-only; the orchestrator can edit, run commands and delegate.
-    assert {"find_symbol", "outline", "search_pattern", "search_text", "read_span"} <= set(
-        explorer.tool_names
-    )
-    assert not {"write_file", "edit_file", "execute", "delete", "task"} & set(explorer.tool_names)
-    assert {"edit_file", "execute", "task"} <= set(orchestrator.tool_names)
-    # The orchestrator received the explorer's report as the task result.
-    assert "pkg/pricing.py:4-8" in orchestrator.seen[1][-1].text
-    # The client saw the final answer.
-    assert "pkg/pricing.py:4" in "".join(_text(u) for _, u in client.updates)
+    # The orchestrator delegates through the typed tool; deepagents' generic one is hidden.
+    assert "explorer" in orchestrator.offered[-1] and "task" not in orchestrator.offered[-1]
+    assert {"edit_file", "execute"} <= set(orchestrator.offered[-1])
+    # The explorer is read-only and saw only its task, with the symbol looked up for it.
+    assert not {"write_file", "edit_file", "execute", "task"} & set(explorer.offered[-1])
+    task_message = explorer.seen[0]
+    assert [m.type for m in task_message] == ["system", "human"]
+    assert "## Strategy: symbol_first" in task_message[1].text
+    assert "pkg/pricing.py:4-8  [def] def apply_discount" in task_message[1].text
+    # The orchestrator got the compact handoff, and can read the full one.
+    handoff = orchestrator.seen[1][-1].text
+    assert "[explorer] status: ok" in handoff
+    assert "- pkg/pricing.py:4-8 (apply_discount) — the definition" in handoff
+    stored = list((tmp_path / "handoffs").glob("h_*.json"))
+    assert len(stored) == 1 and f"/handoffs/{stored[0].name}" in handoff
+    assert "pkg/pricing.py:4" in client.text()
 
-    events = [
-        json.loads(line) for line in (tmp_path / "trace" / "events.jsonl").read_text().splitlines()
+    directory = tmp_path / "sessions" / session_id
+    meta = json.loads((directory / "meta.json").read_text())
+    assert meta["bundle_hash"] == bundle.hash and meta["cwd"] == str(FIXTURE_REPO)
+    assert meta["models"] == {
+        "explorer": "instance:explorer",
+        "orchestrator": "instance:orchestrator",
+    }
+    events = events_of(directory)
+    kinds = [e["type"] for e in events]
+    assert kinds[0] == "user_message" and kinds[-1] == "turn_end"
+    assert kinds.index("handoff_in") < kinds.index("handoff_out")
+    by_agent = {
+        a: [e["type"] for e in events if e["agent"] == a] for a in ("orchestrator", "explorer")
+    }
+    assert by_agent["explorer"].count("llm_call") == 2
+    assert by_agent["orchestrator"].count("llm_call") == 2
+    tools = [(e["agent"], e["tool"]) for e in events if e["type"] == "tool_call"]
+    assert tools == [
+        ("explorer", "read_span"),
+        ("explorer", "submit_report"),
+        ("orchestrator", "explorer"),
     ]
-    tools = [e["tool"] for e in events if e["type"] == "tool_start"]
-    assert tools == ["task", "find_symbol"]
-    find_symbol_end = next(e for e in events if e["type"] == "tool_end")
-    assert "pkg/pricing.py:4-8" in json.dumps(find_symbol_end["output"])
-    assert sum(e["type"] == "llm_end" for e in events) == 4
-    assert all(e["thread_id"] == session_id for e in events if e["type"] == "llm_start")
+    usage = events[-1]["usage"]
+    assert usage["orchestrator"]["llm_calls"] == 2
+    assert [k for k in usage if k.startswith("explorer/h_")]
 
 
-async def test_missing_api_key_is_reported_in_the_conversation(monkeypatch):
-    from acp.schema import TextContentBlock
+async def test_bad_delegation_arguments_come_back_as_a_tool_error(tmp_path):
+    orchestrator = ScriptedModel(
+        replies=[
+            call("explorer", kind="guess"),
+            AIMessage(content="I could not delegate."),
+        ]
+    )
+    server = HarnessServer(
+        load_bundle(),
+        models={"orchestrator": orchestrator, "explorer": ScriptedModel(replies=[])},
+        handoff_dir=tmp_path / "handoffs",
+    )
+    _, session_id = await connect(server)
+    await server.prompt(text("hi"), session_id)
+    error = orchestrator.seen[1][-1]
+    assert error.type == "tool" and "question" in error.text and "kind" in error.text
+    assert not list((tmp_path / "handoffs").glob("*.json"))
 
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    server = HarnessServer(load_bundle())
-    client, session_id = await _session(server)
-    response = await server.prompt([TextContentBlock(type="text", text="hi")], session_id)
-    assert response.stop_reason == "end_turn"
-    assert "OPENROUTER_API_KEY not set" in "".join(_text(u) for _, u in client.updates)
+
+async def test_orchestrator_cannot_use_the_generic_task_tool(tmp_path):
+    orchestrator = ScriptedModel(
+        replies=[
+            call("task", description="look around", subagent_type="general-purpose"),
+            AIMessage(content="ok"),
+        ]
+    )
+    server = HarnessServer(
+        load_bundle(), models={"orchestrator": orchestrator, "explorer": ScriptedModel(replies=[])}
+    )
+    _, session_id = await connect(server)
+    await server.prompt(text("hi"), session_id)
+    assert "not available" in orchestrator.seen[1][-1].text
+
+
+async def test_turn_budget_stops_the_orchestrator_and_resets_next_turn(tmp_path):
+    bundle = load_bundle()
+    bundle = dataclasses.replace(bundle, orchestrator_budget=Budget(max_steps=1))
+    orchestrator = ScriptedModel(
+        replies=[
+            call("ls", path=str(FIXTURE_REPO)),
+            call("ls", call_id="c2", path=str(FIXTURE_REPO)),
+        ]
+    )
+    recorder = TraceRecorder(tmp_path / "sessions")
+    server = HarnessServer(
+        bundle,
+        recorder=recorder,
+        models={"orchestrator": orchestrator, "explorer": ScriptedModel(replies=[])},
+    )
+    client, session_id = await connect(server)
+    await server.prompt(text("look around"), session_id)
+    # One model call was allowed; the second was replaced by a notice, not sent.
+    assert len(orchestrator.replies) == 1
+    assert "Stopped before finishing: budget: step limit of 1 reached" in client.text()
+    events = events_of(tmp_path / "sessions" / session_id)
+    assert [e["type"] for e in events].count("budget") == 1
+    # The budget is per turn.
+    await server.prompt(text("again"), session_id)
+    assert not orchestrator.replies
 
 
 async def test_session_can_be_reopened_after_restart(tmp_path):
-    from acp.schema import TextContentBlock
-    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-
     bundle = load_bundle()
     database = str(tmp_path / "sessions.db")
 
@@ -151,10 +187,10 @@ async def test_session_can_be_reopened_after_restart(tmp_path):
         server = HarnessServer(
             bundle, checkpointer=saver, models={"orchestrator": model, "explorer": model}
         )
-        client, session_id = await _session(server)
+        _, session_id = await connect(server)
         init = await server.initialize(protocol_version=1)
         assert init.agent_capabilities.load_session is True
-        await server.prompt([TextContentBlock(type="text", text="Find the bug")], session_id)
+        await server.prompt(text("Find the bug"), session_id)
 
     # A new process: fresh server, same database file.
     async with AsyncSqliteSaver.from_conn_string(database) as saver:
@@ -165,8 +201,19 @@ async def test_session_can_be_reopened_after_restart(tmp_path):
         client = FakeClient()
         server.on_connect(client)
         await server.initialize(protocol_version=1)
-        await server.load_session(cwd=str(ROOT), session_id=session_id)
+        await server.load_session(cwd=str(FIXTURE_REPO), session_id=session_id)
 
-    replayed = "".join(_text(u) for _, u in client.updates)
-    assert "Find the bug" in replayed
-    assert "The discount bug is in pricing.py." in replayed
+    assert "Find the bug" in client.text()
+    assert "The discount bug is in pricing.py." in client.text()
+
+
+async def test_missing_api_key_is_reported_in_the_conversation(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    # With stored sessions the agent is assembled when the session is created, before any
+    # prompt, so that must work without a key too.
+    async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "sessions.db")) as saver:
+        server = HarnessServer(load_bundle(), checkpointer=saver)
+        client, session_id = await connect(server)
+        response = await server.prompt(text("hi"), session_id)
+    assert response.stop_reason == "end_turn"
+    assert "OPENROUTER_API_KEY not set" in client.text()

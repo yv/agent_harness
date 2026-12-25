@@ -1,0 +1,157 @@
+"""Run the harness without a client: one task, result on stdout, trace on disk."""
+
+from __future__ import annotations
+
+import json
+import sys
+import uuid
+from pathlib import Path
+from typing import Any
+
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import MemorySaver
+
+from agent_harness.acp.server import base_meta
+from agent_harness.bundle import Bundle
+from agent_harness.contracts import CONTRACTS, ExplorerTask, SubagentResult
+from agent_harness.models import ModelSet
+from agent_harness.runtime import HarnessContext, build_orchestrator, render_handoff, run_subagent
+from agent_harness.trace import TraceRecorder, git_commit, state_dir
+from agent_harness.trace.show import read_events, total_usage
+
+
+def new_session(
+    ctx: HarnessContext, kind: str, *, directory: Path | None = None, **meta: Any
+) -> tuple[str, dict[str, Any]]:
+    """Open a trace for a headless run; returns the session id and the run config."""
+    session_id = uuid.uuid4().hex
+    assert ctx.recorder is not None
+    ctx.recorder.open_session(
+        session_id,
+        {
+            "kind": kind,
+            "cwd": str(ctx.cwd),
+            "workspace_commit": git_commit(ctx.cwd),
+            "profile": ctx.models.profile.name,
+            "models": ctx.models.describe(),
+            **meta,
+        },
+        directory=directory,
+    )
+    return session_id, {"configurable": {"thread_id": session_id}, "callbacks": [ctx.recorder]}
+
+
+async def run_explorer(
+    ctx: HarnessContext, task: ExplorerTask, **session: Any
+) -> tuple[SubagentResult, str]:
+    """Run the explorer alone on one task, with its own trace session."""
+    session_id, config = new_session(ctx, "subagent:explorer", **session)
+    result = await run_subagent(ctx, "explorer", task, config=config)
+    return result, session_id
+
+
+async def run_orchestrator(ctx: HarnessContext, text: str, mode: str) -> tuple[str, str]:
+    """One user turn through the orchestrator. Returns its final text and the session id."""
+    session_id, config = new_session(ctx, "headless")
+    graph = build_orchestrator(ctx, mode=mode, checkpointer=MemorySaver())
+    ctx.emit("user_message", agent="orchestrator", thread_id=session_id, text=text)
+    state = await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config)
+    snapshot = await graph.aget_state(config)
+    final = state["messages"][-1].text if state.get("messages") else ""
+    if snapshot.next:
+        final += (
+            "\n\n[Stopped: the next step needs approval, which a headless run cannot give. "
+            "Use --mode auto to let it proceed.]"
+        )
+    ctx.emit("turn_end", agent="orchestrator", thread_id=session_id)
+    return final, session_id
+
+
+def find_handoff(reference: str) -> Path | None:
+    """A stored handoff from a path or an id, looked up in the default handoff directory."""
+    as_path = Path(reference).expanduser()
+    if as_path.is_file():
+        return as_path
+    candidate = state_dir() / "handoffs" / f"{reference.removesuffix('.json')}.json"
+    return candidate if candidate.is_file() else None
+
+
+async def replay_command(bundle: Bundle, args: Any, role_models: dict[str, str]) -> int:
+    """Run a subagent again, live, on a recorded task: the way to try a changed bundle or
+    model on a real past input."""
+    file = find_handoff(args.handoff)
+    if file is None:
+        print(f"harness: no handoff '{args.handoff}'", file=sys.stderr)
+        return 1
+    recorded = json.loads(file.read_text(encoding="utf-8"))
+    name = recorded.get("subagent", "explorer")
+    if name not in bundle.subagents:
+        print(f"harness: this bundle has no subagent '{name}'", file=sys.stderr)
+        return 2
+    cwd = Path(args.cwd or recorded.get("cwd") or ".").expanduser().resolve()
+    if not cwd.is_dir():
+        print(f"harness: workspace {cwd} no longer exists; pass --cwd", file=sys.stderr)
+        return 2
+    models = ModelSet(bundle, bundle.profile(args.profile), role_models=role_models)
+    missing = models.missing_api_keys()
+    if missing:
+        print(f"harness: {' and '.join(missing)} not set", file=sys.stderr)
+        return 2
+    task = CONTRACTS[bundle.subagents[name].input].model_validate(recorded["task"])
+    recorder = TraceRecorder(prices=bundle.prices, base_meta=base_meta(bundle))
+    ctx = HarnessContext(bundle=bundle, models=models, cwd=cwd, recorder=recorder)
+    try:
+        session_id, config = new_session(ctx, f"replay:{name}", replay_of=file.stem)
+        result = await run_subagent(ctx, name, task, config=config)
+        directory = recorder.directory(session_id)
+    finally:
+        recorder.close()
+    print(result.model_dump_json(indent=2) if args.json else render_handoff(result))
+    before = recorded["result"]
+    print(
+        f"\n[was: {before['status']}, {len(before.get('evidence') or [])} locations, "
+        f"${before['usage']['cost_usd']:.4f} | now: {result.status}, {len(result.evidence)} "
+        f"locations, ${result.usage.cost_usd:.4f}; trace: {directory}]",
+        file=sys.stderr,
+    )
+    return 0
+
+
+async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) -> int:
+    text = args.task
+    if text.startswith("@"):
+        text = Path(text[1:]).expanduser().read_text(encoding="utf-8")
+    models = ModelSet(bundle, bundle.profile(args.profile), role_models=role_models)
+    missing = models.missing_api_keys()
+    if missing:
+        print(f"harness: {' and '.join(missing)} not set", file=sys.stderr)
+        return 2
+    cwd = Path(args.cwd).expanduser().resolve()
+    if not cwd.is_dir():
+        print(f"harness: not a directory: {cwd}", file=sys.stderr)
+        return 2
+
+    recorder = TraceRecorder(prices=bundle.prices, base_meta=base_meta(bundle))
+    ctx = HarnessContext(bundle=bundle, models=models, cwd=cwd, recorder=recorder)
+    try:
+        if args.subagent:
+            if args.subagent != "explorer":
+                print(f"harness: unknown subagent '{args.subagent}'", file=sys.stderr)
+                return 2
+            result, session_id = await run_explorer(
+                ctx, ExplorerTask(question=text, kind=args.kind)
+            )
+            print(result.model_dump_json(indent=2) if args.json else render_handoff(result))
+        else:
+            final, session_id = await run_orchestrator(ctx, text, args.mode)
+            print(json.dumps({"final": final}) if args.json else final)
+        directory = recorder.directory(session_id)
+    finally:
+        recorder.close()
+    usage = total_usage(read_events(directory))
+    print(
+        f"\n[{usage.llm_calls} model calls, {usage.input + usage.output} tokens, "
+        f"${usage.cost_usd:.4f}; trace: {directory}]",
+        file=sys.stderr,
+    )
+    return 0

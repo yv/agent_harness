@@ -1,22 +1,27 @@
 """Code search tools for the explorer: ast-grep for structure, ripgrep for text.
 
 Every tool is confined to the workspace root, returns bounded and ordered output, and says
-how to narrow the query when it truncates.
+how to narrow the query when it truncates. Each also reports which line spans its output
+showed, so the runtime can check that a cited location was actually seen.
 """
 
 from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
 from ast_grep_py import SgRoot
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, StructuredTool
 
 MAX_RESULTS = 40
 MAX_SPAN_LINES = 200
 MAX_FILE_BYTES = 1_000_000
 MAX_CANDIDATE_FILES = 200
+MAX_TREE_ENTRIES = 150
 
 LANG_BY_SUFFIX = {
     ".py": "python",
@@ -40,9 +45,10 @@ LANG_BY_SUFFIX = {
     ".swift": "swift",
     ".php": "php",
 }
+LANGUAGES = sorted(set(LANG_BY_SUFFIX.values()))
 
 # Node kinds that define a named symbol, per language. Languages not listed here still work
-# with search_pattern and search_text.
+# with search_pattern, search_rule and search_text.
 _JS_KINDS = {
     "class_declaration": "class",
     "function_declaration": "function",
@@ -82,10 +88,39 @@ DEFINITION_KINDS: dict[str, dict[str, str]] = {
 }
 # `const name = (...) => ...` and `const name = function ...` define functions too.
 _JS_FUNCTION_VALUES = {"arrow_function", "function_expression", "function"}
+# Node kinds whose text is a bare name, per language, for find_references.
+_NAME_KINDS = {
+    "python": ("identifier",),
+    "javascript": ("identifier", "property_identifier", "shorthand_property_identifier"),
+    "typescript": ("identifier", "property_identifier", "type_identifier"),
+    "tsx": ("identifier", "property_identifier", "type_identifier"),
+    "go": ("identifier", "field_identifier", "type_identifier"),
+    "rust": ("identifier", "field_identifier", "type_identifier"),
+    "java": ("identifier", "type_identifier"),
+}
+
+Span = tuple[str, int, int]
 
 
 class ToolInputError(ValueError):
     """The model passed an argument the tool cannot use; the message is shown to it."""
+
+
+@dataclass
+class ToolOutput:
+    text: str
+    spans: list[Span] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Definition:
+    name: str
+    label: str
+    start: int
+    end: int
+    depth: int
+    signature: str
+    qualified: str
 
 
 def _resolve(root: Path, path: str) -> Path:
@@ -107,12 +142,12 @@ def _source(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def _lang(path: Path) -> str | None:
-    return LANG_BY_SUFFIX.get(path.suffix.lower())
+def language_of(path: Path | str) -> str | None:
+    return LANG_BY_SUFFIX.get(Path(path).suffix.lower())
 
 
-def _definitions(source: str, lang: str) -> list[dict]:
-    """Named definitions in a file, in source order, with their nesting depth."""
+def definitions(source: str, lang: str) -> list[Definition]:
+    """Named definitions in a file, in source order, with nesting depth and qualified name."""
     kinds = DEFINITION_KINDS.get(lang, {})
     root = SgRoot(source, lang).root()
     found = []
@@ -128,22 +163,30 @@ def _definitions(source: str, lang: str) -> list[dict]:
                 found.append((node, "function", name.text()))
 
     definition_kinds = set(kinds) | {"variable_declarator"}
-    out = []
+    raw = []
     for node, label, name in found:
         depth = sum(1 for a in node.ancestors() if a.kind() in definition_kinds)
         rng = node.range()
-        out.append(
-            {
-                "name": name,
-                "label": label,
-                "start": rng.start.line + 1,
-                "end": rng.end.line + 1,
-                "depth": depth,
-                "signature": node.text().splitlines()[0].strip()[:160],
-            }
-        )
-    out.sort(key=lambda d: (d["start"], d["depth"]))
+        signature = node.text().splitlines()[0].strip()[:160]
+        raw.append((rng.start.line + 1, rng.end.line + 1, depth, name, label, signature))
+    raw.sort(key=lambda d: (d[0], d[2]))
+
+    out: list[Definition] = []
+    stack: list[Definition] = []
+    for start, end, depth, name, label, signature in raw:
+        while stack and not (stack[-1].start <= start and end <= stack[-1].end):
+            stack.pop()
+        qualified = ".".join([*(d.name for d in stack), name])
+        definition = Definition(name, label, start, end, depth, signature, qualified)
+        out.append(definition)
+        stack.append(definition)
     return out
+
+
+def enclosing_definition(defs: list[Definition], start: int, end: int) -> Definition | None:
+    """The innermost definition that overlaps the line range."""
+    overlapping = [d for d in defs if d.start <= end and start <= d.end]
+    return max(overlapping, key=lambda d: (d.depth, d.start)) if overlapping else None
 
 
 def _rg(root: Path, args: list[str]) -> list[str]:
@@ -165,115 +208,266 @@ def _rg(root: Path, args: list[str]) -> list[str]:
     return [line.removeprefix("./") for line in proc.stdout.splitlines() if line]
 
 
+def files_mentioning(root: Path, word: str, path: str = "") -> list[str]:
+    """Files containing `word` as a whole word, sorted."""
+    base = _resolve(root, path)
+    return sorted(_rg(root, ["-l", "-w", "-F", "--", word, _rel(root, base) or "."]))
+
+
 def _files_for_lang(root: Path, base: Path, lang: str) -> list[Path]:
     globs = [f"*{suffix}" for suffix, name in LANG_BY_SUFFIX.items() if name == lang]
     args = ["--files", *(arg for g in globs for arg in ("-g", g)), _rel(root, base) or "."]
     return [root / line for line in sorted(_rg(root, args))]
 
 
-def _capped(lines: list[str], hint: str) -> str:
+def _capped(lines: list[str], hint: str) -> tuple[str, int]:
+    """Join at most MAX_RESULTS lines; return the text and how many lines were shown."""
     if not lines:
-        return "No matches."
+        return "No matches.", 0
     if len(lines) <= MAX_RESULTS:
-        return "\n".join(lines)
+        return "\n".join(lines), len(lines)
     shown = "\n".join(lines[:MAX_RESULTS])
-    return f"{shown}\n... {len(lines) - MAX_RESULTS} more not shown. {hint}"
+    return f"{shown}\n... {len(lines) - MAX_RESULTS} more not shown. {hint}", MAX_RESULTS
 
 
-def outline(root: Path, path: str) -> str:
+def _check_lang(lang: str) -> str:
+    lang = lang.strip().lower()
+    if lang not in LANGUAGES:
+        raise ToolInputError(f"unknown lang '{lang}'; one of {LANGUAGES}")
+    return lang
+
+
+# Tools ------------------------------------------------------------------------------------
+
+
+def list_dir(root: Path, path: str = "", depth: int = 2) -> ToolOutput:
+    base = _resolve(root, path)
+    if not base.is_dir():
+        raise ToolInputError(f"not a directory: {path or '.'}")
+    depth = max(1, min(depth, 6))
+    files = sorted(_rg(root, ["--files", _rel(root, base) or "."]))
+    prefix = _rel(root, base)
+    prefix = "" if prefix == "." else prefix
+    folded: dict[str, int] = {}
+    shown: set[str] = set()
+    for file in files:
+        relative = file[len(prefix) :].lstrip("/") if prefix else file
+        parts = relative.split("/")
+        if len(parts) <= depth:
+            shown.add(relative)
+            for i in range(1, len(parts)):
+                shown.add("/".join(parts[:i]) + "/")
+        else:
+            folder = "/".join(parts[:depth]) + "/"
+            folded[folder] = folded.get(folder, 0) + 1
+            for i in range(1, depth):
+                shown.add("/".join(parts[:i]) + "/")
+    entries = sorted(shown | set(folded))
+    lines = []
+    for entry in entries[:MAX_TREE_ENTRIES]:
+        level = entry.rstrip("/").count("/")
+        name = entry.rstrip("/").split("/")[-1] + ("/" if entry.endswith("/") else "")
+        suffix = f"  ({folded[entry]} files)" if entry in folded else ""
+        lines.append(f"{'  ' * level}{name}{suffix}")
+    header = f"{prefix or '.'}/  ({len(files)} files)"
+    if len(entries) > MAX_TREE_ENTRIES:
+        lines.append(
+            f"... {len(entries) - MAX_TREE_ENTRIES} more entries. Pass a subdirectory as `path`."
+        )
+    return ToolOutput(header + "\n" + "\n".join(lines))
+
+
+def outline(root: Path, path: str) -> ToolOutput:
     target = _resolve(root, path)
-    lang = _lang(target)
+    lang = language_of(target)
     if lang not in DEFINITION_KINDS:
         raise ToolInputError(
             f"outline supports {', '.join(sorted(DEFINITION_KINDS))}; "
             f"use read_span or search_text for {target.name}"
         )
     source = _source(target)
-    defs = _definitions(source, lang)
-    total = source.count("\n") + 1
-    header = f"{_rel(root, target)} ({total} lines, {lang})"
+    defs = definitions(source, lang)
+    rel = _rel(root, target)
+    header = f"{rel} ({source.count(chr(10)) + 1} lines, {lang})"
     if not defs:
-        return f"{header}\nNo classes or functions found."
-    lines = [f"{'  ' * d['depth']}{d['start']}-{d['end']}  {d['signature']}" for d in defs]
-    return header + "\n" + _capped(lines, "Use read_span for a specific range.")
+        return ToolOutput(f"{header}\nNo classes or functions found.")
+    lines = [f"{'  ' * d.depth}{d.start}-{d.end}  {d.signature}" for d in defs]
+    text, shown = _capped(lines, "Use read_span for a specific range.")
+    # An outline shows signature lines only, so only those count as seen.
+    return ToolOutput(header + "\n" + text, [(rel, d.start, d.start) for d in defs[:shown]])
 
 
-def find_symbol(root: Path, name: str, path: str = "") -> str:
+def find_symbol(root: Path, name: str, path: str = "") -> ToolOutput:
     name = name.strip().split(".")[-1]
     if not name.isidentifier():
         raise ToolInputError("name must be a single identifier, for example 'apply_discount'")
-    base = _resolve(root, path)
-    candidates = sorted(_rg(root, ["-l", "-w", "-F", "--", name, _rel(root, base) or "."]))
-    hits, skipped = [], 0
+    candidates = files_mentioning(root, name, path)
+    hits: list[tuple[str, Span]] = []
+    skipped = 0
     for rel in candidates[:MAX_CANDIDATE_FILES]:
         file = root / rel
-        lang = _lang(file)
+        lang = language_of(file)
         if lang not in DEFINITION_KINDS:
             skipped += 1
             continue
         try:
-            defs = _definitions(_source(file), lang)
+            defs = definitions(_source(file), lang)
         except ToolInputError:
             continue
         hits += [
-            f"{rel}:{d['start']}-{d['end']}  [{d['label']}] {d['signature']}"
+            (f"{rel}:{d.start}-{d.end}  [{d.label}] {d.signature}", (rel, d.start, d.start))
             for d in defs
-            if d["name"] == name
+            if d.name == name
         ]
     if not hits:
         note = f" The name appears in {len(candidates)} file(s)" if candidates else ""
-        return (
+        return ToolOutput(
             f"No definition of '{name}' found.{note}"
-            f"{'; try search_text to see the occurrences.' if candidates else ''}"
+            f"{'; try find_references or search_text to see the occurrences.' if candidates else ''}"
         )
-    result = _capped(hits, "Pass `path` to restrict the search to a directory.")
+    text, shown = _capped([h[0] for h in hits], "Pass `path` to restrict the search.")
     if skipped:
-        result += f"\n({skipped} file(s) in unsupported languages mention it; use search_text.)"
-    return result
+        text += f"\n({skipped} file(s) in unsupported languages mention it; use search_text.)"
+    return ToolOutput(text, [h[1] for h in hits[:shown]])
 
 
-def search_pattern(root: Path, pattern: str, lang: str, path: str = "") -> str:
-    lang = lang.strip().lower()
-    if lang not in set(LANG_BY_SUFFIX.values()):
-        raise ToolInputError(
-            f"unknown lang '{lang}'; one of {sorted(set(LANG_BY_SUFFIX.values()))}"
+def _reference_kind(node) -> str:
+    parent = node.parent()
+    kind = parent.kind() if parent is not None else ""
+    if "import" in kind or kind in ("dotted_name", "aliased_import"):
+        return "import"
+    if kind in ("call", "call_expression", "new_expression", "method_invocation"):
+        return "call"
+    if kind in ("attribute", "member_expression", "field_expression", "selector_expression"):
+        grand = parent.parent()
+        if grand is not None and grand.kind() in ("call", "call_expression", "method_invocation"):
+            return "call"
+        return "attribute"
+    if kind in ("argument_list", "arguments", "keyword_argument"):
+        return "argument"
+    if "class" in kind or "heritage" in kind or kind == "superclasses":
+        return "inherit"
+    return "mention"
+
+
+def find_references(root: Path, name: str, path: str = "") -> ToolOutput:
+    name = name.strip().split(".")[-1]
+    if not name.isidentifier():
+        raise ToolInputError("name must be a single identifier, for example 'apply_discount'")
+    candidates = files_mentioning(root, name, path)
+    defined: list[tuple[str, Span]] = []
+    used: list[tuple[str, Span]] = []
+    textual = 0
+    for rel in candidates[:MAX_CANDIDATE_FILES]:
+        file = root / rel
+        lang = language_of(file)
+        if lang not in _NAME_KINDS:
+            textual += 1
+            continue
+        try:
+            source = _source(file)
+        except ToolInputError:
+            continue
+        lines = source.splitlines()
+        tree = SgRoot(source, lang).root()
+        definition_lines = {d.start for d in definitions(source, lang) if d.name == name}
+        seen_lines: set[int] = set()
+        for kind in _NAME_KINDS[lang]:
+            for node in tree.find_all({"rule": {"kind": kind, "regex": f"^{name}$"}}):
+                line = node.range().start.line + 1
+                if line in seen_lines:
+                    continue
+                seen_lines.add(line)
+                text = lines[line - 1].strip()[:160]
+                span = (rel, line, line)
+                if line in definition_lines:
+                    defined.append((f"{rel}:{line}  {text}", span))
+                else:
+                    used.append((f"{rel}:{line}  [{_reference_kind(node)}] {text}", span))
+    if not defined and not used:
+        note = (
+            f" It appears as text in {textual} file(s) in other languages; use search_text."
+            if textual
+            else ""
         )
+        return ToolOutput(f"No references to '{name}' found.{note}")
+    used.sort(key=lambda item: (item[1][0], item[1][1]))
+    text, shown = _capped([u[0] for u in used], "Pass `path` to restrict the search.")
+    parts = []
+    if defined:
+        parts.append("Defined at:\n" + "\n".join(d[0] for d in defined[:10]))
+    parts.append(f"References by name ({len(used)}):\n{text}" if used else "No uses found.")
+    if textual:
+        parts.append(f"({textual} more file(s) mention it in other languages; use search_text.)")
+    spans = [d[1] for d in defined[:10]] + [u[1] for u in used[:shown]]
+    return ToolOutput("\n\n".join(parts), spans)
+
+
+def _structural(root: Path, query, lang: str, path: str, what: str) -> ToolOutput:
+    lang = _check_lang(lang)
     base = _resolve(root, path)
     files = [base] if base.is_file() else _files_for_lang(root, base, lang)
-    lines: list[str] = []
+    hits: list[tuple[str, Span]] = []
     for file in files:
         try:
             source = _source(file)
-            matches = SgRoot(source, lang).root().find_all(pattern=pattern)
         except ToolInputError:
             continue
+        try:
+            matches = query(SgRoot(source, lang).root())
         except Exception as exc:
             raise ToolInputError(
-                f"invalid pattern: {exc}. The pattern must be valid {lang} code; "
-                "use $NAME for one node and $$$ARGS for several, e.g. `$F($$$ARGS)`."
+                f"invalid {what}: {exc}. Patterns must be valid {lang} code; use $NAME for one "
+                "node and $$$ARGS for several, e.g. `$F($$$ARGS)`."
             ) from exc
+        rel = _rel(root, file)
         for match in matches:
             rng = match.range()
+            start, end = rng.start.line + 1, rng.end.line + 1
             first = match.text().splitlines()[0].strip()[:160]
-            lines.append(f"{_rel(root, file)}:{rng.start.line + 1}-{rng.end.line + 1}  {first}")
-    if not lines:
-        return (
-            f"No matches in {len(files)} {lang} file(s). Patterns match syntax, not text: "
-            "check that the pattern is a complete expression or statement, or try search_text."
+            hits.append((f"{rel}:{start}-{end}  {first}", (rel, start, start)))
+    if not hits:
+        return ToolOutput(
+            f"No matches in {len(files)} {lang} file(s). Matching is on syntax, not text: check "
+            f"that the {what} is a complete expression or statement, or try search_text."
         )
-    return _capped(lines, "Narrow the pattern or pass `path`.")
+    text, shown = _capped([h[0] for h in hits], f"Narrow the {what} or pass `path`.")
+    return ToolOutput(text, [h[1] for h in hits[:shown]])
 
 
-def search_text(root: Path, regex: str, glob: str = "", path: str = "") -> str:
+def search_pattern(root: Path, pattern: str, lang: str, path: str = "") -> ToolOutput:
+    return _structural(root, lambda tree: tree.find_all(pattern=pattern), lang, path, "pattern")
+
+
+def search_rule(root: Path, rule: str, lang: str, path: str = "") -> ToolOutput:
+    try:
+        parsed = yaml.safe_load(rule)
+    except yaml.YAMLError as exc:
+        raise ToolInputError(f"rule is not valid YAML: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ToolInputError("rule must be a YAML mapping, for example `pattern: $F($$$A)`")
+    # Accept both the bare rule object and a full rule file with a top-level `rule:` key.
+    config = parsed if "rule" in parsed else {"rule": parsed}
+    return _structural(root, lambda tree: tree.find_all(config), lang, path, "rule")
+
+
+def search_text(root: Path, regex: str, glob: str = "", path: str = "") -> ToolOutput:
     base = _resolve(root, path)
     args = ["-n", "--no-heading", "-S", "--max-columns", "200", "--max-columns-preview"]
     if glob:
         args += ["-g", glob]
-    lines = _rg(root, [*args, "-e", regex, _rel(root, base) or "."])
-    return _capped(sorted(lines), "Narrow the regex, or pass `glob` or `path`.")
+    lines = sorted(_rg(root, [*args, "-e", regex, _rel(root, base) or "."]))
+    text, shown = _capped(lines, "Narrow the regex, or pass `glob` or `path`.")
+    spans = []
+    for line in lines[:shown]:
+        file, _, rest = line.partition(":")
+        number = rest.partition(":")[0]
+        if number.isdigit():
+            spans.append((file, int(number), int(number)))
+    return ToolOutput(text, spans)
 
 
-def read_span(root: Path, path: str, start: int = 1, end: int = 0) -> str:
+def read_span(root: Path, path: str, start: int = 1, end: int = 0) -> ToolOutput:
     target = _resolve(root, path)
     lines = _source(target).splitlines()
     start = max(1, start)
@@ -289,65 +483,86 @@ def read_span(root: Path, path: str, start: int = 1, end: int = 0) -> str:
         if truncated
         else ""
     )
-    return f"{_rel(root, target)}:{start}-{end}\n{body}{tail}"
+    rel = _rel(root, target)
+    return ToolOutput(f"{rel}:{start}-{end}\n{body}{tail}", [(rel, start, end)])
 
 
-def make_code_tools(workspace: str | Path) -> list[BaseTool]:
-    """Bind the search functions to one workspace and expose them as model tools."""
+# Binding to a workspace -------------------------------------------------------------------
+
+CODE_TOOL_NAMES = (
+    "list_dir",
+    "outline",
+    "find_symbol",
+    "find_references",
+    "search_pattern",
+    "search_rule",
+    "search_text",
+    "read_span",
+)
+
+
+def make_code_tools(
+    workspace: str | Path,
+    names: tuple[str, ...] | list[str],
+    descriptions: dict[str, str],
+    on_spans: Callable[[list[Span]], None] | None = None,
+) -> list[BaseTool]:
+    """Bind the named search functions to one workspace and expose them as model tools.
+
+    Descriptions come from the bundle. `on_spans` receives the line spans each call showed.
+    """
     root = Path(workspace).resolve()
 
-    def guarded(fn, *args, **kwargs) -> str:
+    def guarded(fn, *args) -> str:
         try:
-            return fn(root, *args, **kwargs)
+            output = fn(root, *args)
         except ToolInputError as exc:
             return f"Error: {exc}"
         except subprocess.TimeoutExpired:
             return "Error: search timed out; narrow it with `path` or `glob`."
+        if on_spans and output.spans:
+            on_spans(output.spans)
+        return output.text
 
-    @tool("outline")
-    def outline_tool(path: str) -> str:
-        """List the classes and functions in one source file with their line ranges.
+    def t_list_dir(path: str = "", depth: int = 2) -> str:
+        return guarded(list_dir, path, depth)
 
-        Use it before reading a file, to pick the spans worth reading.
-        `path` is relative to the workspace root, for example `src/app/cart.py`.
-        """
+    def t_outline(path: str) -> str:
         return guarded(outline, path)
 
-    @tool("find_symbol")
-    def find_symbol_tool(name: str, path: str = "") -> str:
-        """Find where a class, function or method named `name` is defined.
-
-        `name` is a bare identifier. `path` optionally restricts the search to a directory.
-        Returns `file:start-end` and the signature line of each definition.
-        """
+    def t_find_symbol(name: str, path: str = "") -> str:
         return guarded(find_symbol, name, path)
 
-    @tool("search_pattern")
-    def search_pattern_tool(pattern: str, lang: str, path: str = "") -> str:
-        """Structural code search with ast-grep.
+    def t_find_references(name: str, path: str = "") -> str:
+        return guarded(find_references, name, path)
 
-        `pattern` is code in language `lang` with metavariables: `$NAME` matches one node,
-        `$$$ARGS` matches zero or more. Examples: `$OBJ.connect($$$A)`, `raise $E($$$A)`,
-        `import $M`. `lang` is e.g. python, typescript, javascript, go, rust, java.
-        `path` optionally restricts the search to a file or directory.
-        """
+    def t_search_pattern(pattern: str, lang: str, path: str = "") -> str:
         return guarded(search_pattern, pattern, lang, path)
 
-    @tool("search_text")
-    def search_text_tool(regex: str, glob: str = "", path: str = "") -> str:
-        """Regex text search with ripgrep, for strings, error messages, comments and config.
+    def t_search_rule(rule: str, lang: str, path: str = "") -> str:
+        return guarded(search_rule, rule, lang, path)
 
-        `glob` optionally filters files (for example `*.py`); `path` restricts the directory.
-        Returns `file:line:text`.
-        """
+    def t_search_text(regex: str, glob: str = "", path: str = "") -> str:
         return guarded(search_text, regex, glob, path)
 
-    @tool("read_span")
-    def read_span_tool(path: str, start: int = 1, end: int = 0) -> str:
-        """Read lines `start` to `end` of a file with line numbers (at most 200 per call).
-
-        `end=0` reads to the end of the file.
-        """
+    def t_read_span(path: str, start: int = 1, end: int = 0) -> str:
         return guarded(read_span, path, start, end)
 
-    return [outline_tool, find_symbol_tool, search_pattern_tool, search_text_tool, read_span_tool]
+    functions = {
+        "list_dir": t_list_dir,
+        "outline": t_outline,
+        "find_symbol": t_find_symbol,
+        "find_references": t_find_references,
+        "search_pattern": t_search_pattern,
+        "search_rule": t_search_rule,
+        "search_text": t_search_text,
+        "read_span": t_read_span,
+    }
+    tools = []
+    for name in names:
+        if name not in functions:
+            raise ValueError(f"unknown code tool '{name}' (known: {', '.join(functions)})")
+        tools.append(
+            StructuredTool.from_function(functions[name], name=name, description=descriptions[name])
+        )
+    return tools

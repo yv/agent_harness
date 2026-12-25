@@ -1,9 +1,33 @@
 name: explorer
 model_role: explorer
+input: ExplorerTask
+output: ExplorationReport
 description: >-
-  Read-only code exploration. Give it one self-contained question about the repository
-  (where is X defined, how does Y work, what uses Z, where should a change for W go) plus any
-  known names, paths or error text. Returns a short report with path:line evidence. It cannot
-  edit files or run commands, and it does not see the conversation.
-# Built-in file tools the explorer keeps; write, edit, delete and execute are removed.
-file_tools: [ls, read_file, glob, grep]
+  Read-only code exploration by a specialist. Answers one self-contained question about the
+  repository and returns a short summary with path:line evidence. It cannot edit files or run
+  commands, and it does not see the conversation.
+
+tools: [list_dir, outline, find_symbol, find_references, search_pattern, search_rule, search_text, read_span]
+
+budget:
+  max_steps: 25
+  max_tokens: 600000
+  max_cost_usd: 0.25
+loop_guard:
+  repeat_limit: 3
+
+# Longest summary handed back to the orchestrator.
+summary_max_chars: 1200
+# Drop cited locations that no tool output ever showed.
+evidence_check: true
+
+# Which strategy playbook and pre-pass to start with. First matching rule wins.
+# Conditions: has_stacktrace, has_symbols, has_quoted_text, kind_locate, kind_explain,
+# kind_impact, kind_edit_localization. A rule without `when` always matches.
+strategy_rules:
+  - {when: has_stacktrace, use: from_failure}
+  - {when: kind_impact, use: impact}
+  - {when: kind_edit_localization, use: hierarchical}
+  - {when: has_symbols, use: symbol_first}
+  - {when: has_quoted_text, use: lexical_then_structural}
+  - {use: hierarchical}

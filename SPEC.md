@@ -1,7 +1,7 @@
 # Agent Harness — Specification
 
-Status: draft v0.3 (2026-12-25). Research project. A first runnable slice exists; section 13
-records where it differs from this design.
+Status: draft v0.4 (2026-12-25). Research project. Stages 1–4 of the implementation plan are
+built; section 13 records what exists, what was verified and what is still owed.
 
 A coding agent that talks to editors and GUIs over the Agent Client Protocol (ACP), delegates most
 work to specialized subagents running cheaper models, and records everything it does in a form
@@ -45,6 +45,8 @@ confirmed by whoever implements that part.
 | ACP SDK | `agent-client-protocol` ≥ 1.1 (ships `subagent_update`, `usage_update`, session list/resume/close, and an experimental v2 module) | Confirmed in the 1.1.0 wheel |
 | Protocol target | ACP v1 (stable). v2 is in preview; keep protocol specifics inside one translator module | v2 removes client `fs/*` and `terminal/*` and changes turn signalling |
 | Orchestration | Hybrid: LLM orchestrator plus pipelines exposed as composite subagents | Section 5 |
+| Delegation | One typed tool per subagent; final results through a `submit_report` tool | S1, M2: tool schemas are the most reliable structured interface across low-cost models |
+| Guard rails | One middleware for budget, loop guard, truncation and result repair, applied to orchestrator and subagents alike | Section 5.6 |
 | Models | Each role names a model in config; OpenRouter and Anthropic supported from day one. Default profile: DeepSeek V4.1 Flash orchestrator with GLM 5.3 Flash subagents. Claude Sonnet with Haiku is a comparison profile only | `langchain-openrouter` (0.3.1), `langchain-anthropic`; section 4.1 |
 | Benchmarks | SWE-bench Verified subset is primary; Terminal-Bench 2 is secondary | Section 9.2 |
 | Benchmark host | End-to-end suites run on a Linux x86-64 server reached over ssh, with Docker as the task sandbox | Section 9.2 |
@@ -143,12 +145,16 @@ thinking settings.
 Model ids are pinned to dated snapshots, never `latest` aliases, so results stay comparable.
 Both default models report tool calling, structured output and reasoning support on OpenRouter.
 
-- **M1** A role resolves to a LangChain chat model through one function, `models.resolve(role, bundle, overrides)`.
-- **M2** Each model entry carries capability flags: `tool_calling`, `structured_output`, `thinking`,
-  `prompt_cache`. Where `structured_output` is false, the runtime obtains the final result through a
-  mandatory `submit_result` tool whose schema is the output contract.
-- **M3** Usage is normalized to `{input, output, cache_read, cache_write, cost_usd}`. Cost comes from
-  the provider's response when it reports one (OpenRouter does), otherwise from the price table.
+- **M1** A role resolves to a LangChain chat model through one place, `ModelSet.resolve(role)`, which
+  applies the profile, then per-role overrides.
+- **M2** Every model must support tool calling; nothing else is assumed. A subagent's final result
+  is always obtained through a mandatory `submit_report` tool whose schema is the output contract,
+  so the harness does not depend on provider-specific structured output. Models carry no
+  capability flags.
+- **M3** Usage is normalized to `{input, output, cache_read, cache_write, cost_usd, unpriced_calls}`.
+  Cost comes from the provider's response when it reports one (OpenRouter does), otherwise from the
+  `prices` table in `models.yaml` (USD per million tokens, cached input priced separately). A call
+  with neither is counted in `unpriced_calls` and adds nothing to `cost_usd`; it is never guessed.
 - **M4** Role-to-model overrides can be set per ACP session (section 6) and per eval run.
 - **M5** `--profile NAME` selects a profile on every CLI entry point and is recorded in `meta.json`.
   The bundle hash covers all profiles; the active profile is stamped separately, so two runs of one
@@ -191,7 +197,7 @@ class SubagentResult[P]:
 
 | Subagent | Task (input) | Payload (output) |
 |---|---|---|
-| `explorer` | `ExplorerTask{question, kind: locate\|explain\|impact\|edit_localization, hints{paths, symbols, stacktrace}, max_locations}` | `ExplorationReport{answer, locations[Evidence + role: definition\|usage\|edit_site\|test\|config, rank], confidence, strategies_used, not_found[]}` |
+| `explorer` | `ExplorerTask{question, kind: locate\|explain\|impact\|edit_localization, paths[], symbols[], stacktrace, max_locations}` | `ExplorationReport{answer, locations[Evidence + role: definition\|usage\|edit_site\|test\|config\|other, rank], confidence, strategies_used, not_found[], dropped_locations[]}` |
 | `reproducer` | `ReproTask{issue, hints}` | `ReproResult{test_path, test_source, command, fails_before: bool, failure_excerpt, template_notes}` |
 | `fixer` | `FixTask{issue, locations with line-numbered code, constraints, n_candidates}` | `PatchCandidates{candidates[{id, edits, rationale}]}` |
 | `ranker` | `RankTask{issue, candidates, repro, test_results}` | `Ranking{order, per_candidate{applies, repro_flipped, regressions}, chosen, reason}` |
@@ -200,16 +206,26 @@ class SubagentResult[P]:
 
 Handoff rules:
 
-- **S1** The orchestrator's `task` tool takes `{subagent, task}` where `task` validates against the
-  subagent's input contract. A validation failure is returned to the orchestrator as a tool error
-  that lists the expected fields.
-- **S2** The orchestrator receives a compact rendering: status, summary, evidence as `path:start-end
-  — why`, open questions. The full `SubagentResult` is stored at `/handoffs/<handoff_id>.json` in
-  the agent's state filesystem so the orchestrator can read the payload on demand.
-- **S3** Output that fails validation gets one repair attempt with the validation errors; a second
-  failure yields `status: failed` with the raw text preserved in the trace.
-- **S4** Each subagent is built as a deepagents `CompiledSubAgent`, so any LangGraph graph can stand
-  in for one as long as it honours the contract.
+- **S1** The orchestrator has one delegation tool per subagent, named after it (`explorer`), whose
+  arguments are the fields of the subagent's input contract. Tool schemas are what low-cost models
+  handle most reliably, so the task is typed by the schema and not by a JSON string inside a generic
+  `task` tool. Arguments that fail validation come back as a tool error naming the fields.
+  deepagents' own generic `task` tool is hidden from the model and refused if called.
+- **S2** The orchestrator receives a compact rendering: status (with the stop reason when not `ok`),
+  summary, evidence as `path:start-end (symbol) — why`, open questions, and the path of the full
+  result. The full task and `SubagentResult` are stored as `<handoff_id>.json` in a handoff directory
+  outside the workspace, which the orchestrator reads as `/handoffs/<handoff_id>.json`.
+- **S3** A submission that fails validation, or that the subagent's own acceptance check sends back
+  (for the explorer: no locations and not marked `nothing_found`), gets one repair attempt with the
+  reason. After a second failure the run ends: `partial` with the spans read so far if there are
+  any, otherwise `failed`. The rejected submissions stay in the trace.
+- **S4** A subagent is a bundle `SubagentSpec` plus a code-side `SubagentImpl` (tools, task message
+  with pre-pass, acceptance check, result construction). The shared runner supplies the model loop,
+  guard rails, usage, storage and trace events, so adding a subagent means writing only those four
+  parts. Subagent state is not checkpointed with the session.
+- **S5** `SubagentResult` carries `subagent`, `status`, `summary`, `evidence`, `open_questions`,
+  `payload` (the output contract as JSON), `stop_reason`, `usage` and `handoff_id`. The model writes
+  none of the last three.
 
 ### 5.3 Explorer
 
@@ -232,9 +248,9 @@ does not get a raw shell):
 
 - **E1** Every tool returns bounded output with an explicit truncation notice that says how to narrow
   the query. Results are deterministic and ordered.
-- **E2** `find_symbol`, `find_references` and `outline` have tested per-language rule sets for Python
-  and TypeScript/JavaScript in v1. Other ast-grep languages work through `search_pattern`,
-  `search_rule` and `search_text`.
+- **E2** `find_symbol`, `find_references` and `outline` have per-language definition rules for
+  Python, JavaScript/TypeScript, Go, Rust and Java; only Python and TypeScript are tested. Other
+  ast-grep languages work through `search_pattern`, `search_rule` and `search_text`.
 - **E3** An invalid pattern returns the parser's message plus one corrected example, not an empty result.
 
 **Strategies** are named playbooks in the bundle, each optionally paired with a deterministic
@@ -304,6 +320,10 @@ Implemented with LangChain v1 middleware hooks; parameters live in `harness.yaml
 | Truncation | all agents | Bounds tool results; stores the full result in the trace |
 | Trace | all agents | Emits events (section 8) |
 
+These are implemented as one `GuardMiddleware` around a per-run `RunTracker`, plus the subagent
+runner for the contract and handoff rows and the trace recorder for the last. The orchestrator's
+tracker resets each user turn, and a turn's token and cost budget includes what it delegated.
+
 deepagents' own summarization, todo-list, filesystem and human-in-the-loop middleware are kept for
 the orchestrator.
 
@@ -311,7 +331,9 @@ the orchestrator.
 
 - **X1** `WorkspaceBackend` implements deepagents' `SandboxBackendProtocol`. Reads and writes go to
   the ACP client (`fs/read_text_file`, `fs/write_text_file`) when the client advertises them, so
-  unsaved editor buffers are seen; listing, glob and search always run locally.
+  unsaved editor buffers are seen; listing, glob and search always run locally. Paths are real
+  paths, not a virtual root: the client opens files by the paths in tool calls, and relative
+  paths, as in subagent evidence, resolve against the workspace.
 - **X2** Commands the user should see run in a client terminal (`terminal/*`) when available,
   otherwise locally.
 - **X3** `ScratchWorkspace` gives the reproducer and ranker an isolated copy: a `git worktree` at the
@@ -377,36 +399,48 @@ ACP v1 has a standard representation, stabilized 2026-11-20: a subagent is a chi
 ## 7. CLI
 
 ```
-harness acp   [--bundle DIR]                         ACP agent on stdio
-harness run   --task FILE|TEXT [--workflow NAME]      headless single run; prints result and trace path
-harness eval  SUITE [--split dev|holdout] [--repeats N] [--limit N] [--parallel N]
-              [--profile NAME] [--role-model ROLE=MODEL] [--remote HOST]
-harness trace show|export --format atif|otel SESSION
-harness trace replay HANDOFF_ID [--live]             re-run one subagent from a recorded handoff
-harness improve --experiment ID                      section 9.3
+harness acp   [--bundle DIR] [--profile NAME]              ACP agent on stdio
+harness run   TEXT|@FILE [--cwd DIR] [--mode auto|accept_edits|ask]
+              [--subagent NAME [--kind KIND]] [--json]      headless single run; result on stdout,
+                                                            cost and trace path on stderr
+harness eval  SUITE [--split dev|holdout] [--limit N] [--tasks ID,ID] [--repeats N]
+              [--parallel N] [--resume RUN_DIR] [--remote HOST]
+harness trace list                                         recorded sessions, newest first
+harness trace show SESSION [--events]                      per-agent cost table, handoffs, guard events
+harness trace replay HANDOFF_ID [--cwd DIR]                run a subagent again on a recorded task
+harness trace export --format atif|otel SESSION            (owed)
+harness improve --experiment ID                            section 9.3 (owed)
+
+run, eval and replay also take --bundle, --profile and --role-model ROLE=MODEL.
 ```
 
 ## 8. Tracing
 
 - **T1** Every session writes a directory: `events.jsonl` (canonical), `acp.jsonl` (raw JSON-RPC in
-  both directions, ACP sessions only) and `meta.json` (`bundle_hash`, harness code commit, resolved
-  models, client name and capabilities, workspace commit). Default location is
-  `$XDG_STATE_HOME/agent-harness/sessions/<id>/`; eval runs write under `experiments/`.
-- **T2** Event envelope: `{seq, ts, session_id, run_id, parent_run_id, agent{name, role, model},
-  type, payload, usage?, latency_ms?}`. Types: `user_message`, `llm_call` (full request messages or
-  a reference to an earlier identical prefix, plus the full response), `tool_call` (arguments, full
-  untruncated result, error), `handoff_in`, `handoff_out` (the full task and `SubagentResult`),
-  `permission`, `budget`, `loop_guard`, `contract_repair`, `cancel`, `error`.
-- **T3** `parent_run_id` reproduces the agent tree, so a subagent's trajectory can be extracted
-  alone and per-subagent cost is a sum over its subtree.
-- **T4** Recording is a LangChain callback handler plus the Trace middleware; it must not depend on
-  LangSmith. LangSmith tracing still works through its environment variables.
+  both directions, ACP sessions only) and `meta.json` (`bundle_hash`, harness code commit, profile
+  and resolved models, client name and capabilities, workspace path and commit). Default location is
+  `$XDG_STATE_HOME/agent-harness/sessions/<session_id>/`; eval runs write each task's trace into
+  the experiment store. Protocol messages that belong to no session (`initialize`) go to a
+  per-process `connection-<pid>.jsonl`.
+- **T2** Event envelope: `{seq, ts, type, agent, handoff_id, ...}`, where `agent` is the agent's name
+  and `handoff_id` is set for everything inside a subagent run. Types: `user_message`, `llm_call`
+  (request, full response, model, usage with cost, latency), `tool_call` (arguments, full
+  untruncated result, error, latency), `handoff_in` (the task), `prepared` (strategy and pre-pass
+  output), `handoff_out` (the full `SubagentResult`), `permission`, `budget`, `loop_guard`,
+  `contract_repair`, `cancel`, `turn_end`, `error`. An `llm_call` whose request extends the
+  conversation already logged for that agent run records only the new messages plus
+  `prefix_of: <seq>` and `prefix_len`, which keeps long loops from growing quadratically on disk.
+- **T3** `agent` and `handoff_id` attribute every event to one agent run, so a subagent's trajectory
+  can be extracted alone and per-subagent cost is a sum over its events. `run_id` and
+  `parent_run_id` from LangChain are kept on model and tool events.
+- **T4** Recording is a LangChain callback handler plus events emitted by the runtime; it must not
+  depend on LangSmith. LangSmith tracing still works through its environment variables.
 - **T5** Exporters: ATIF with embedded subagent trajectories (primary; **VERIFY** whether to target
   v1.8, current in Harbor, or v2.0, published 2026-12-18), and OpenTelemetry GenAI spans as an
   optional adapter with the convention version pinned.
-- **T6** Replay: `trace replay <handoff_id>` rebuilds a subagent from the recorded `handoff_in` and
-  either re-runs it live (to test a changed bundle on a real past input) or replays recorded model
-  and tool responses (deterministic regression test).
+- **T6** Replay: `trace replay <handoff_id>` reruns a subagent live on the recorded task, to try a
+  changed bundle or model on a real past input. Deterministic replay from recorded model and tool
+  responses, for regression tests, is owed.
 - **T7** Traces stay local. A redaction hook runs before any export; the default redacts values of
   environment variables whose names look like secrets.
 
@@ -416,9 +450,9 @@ harness improve --experiment ID                      section 9.3
 
 | Suite | Scores | Needs |
 |---|---|---|
-| `loc` | Explorer in `edit_localization` mode against the files and functions touched by the gold patch: file recall@k, function recall@k, cost and steps per task | Repository checkout only; seconds per task; no Docker |
+| `loc` | Explorer in `edit_localization` mode on SWE-bench Verified issues, against the files, functions and lines the gold patch changes: file recall@1/3/5, all-files-found, function recall, line recall, cited lines, cost and steps per task. Also reports, per run, report repairs, loop-guard events and cited locations dropped as unread | Repository checkout only; no Docker |
 | `repro` | Reproducer: test fails before and passes after the gold patch | Task container |
-| `handoff` | Fraction of evidence spans that exist and were actually read; summary length; repair rate | Traces only |
+| `handoff` | Folded into the other suites' results (see `loc`), since its measures come from the same traces | — |
 
 ### 9.2 End-to-end suites
 
@@ -444,8 +478,10 @@ Both sit behind one `Suite` interface (`tasks()`, `run(task, bundle, profile)`, 
 - **R4** `--parallel N` bounds concurrent task containers. Bubblewrap and Firecracker are available
   on the host but not needed in v1; the backend interface is where they would plug in.
 
-- **V1** Each suite has a fixed `dev` and `holdout` split, stored as task-id lists in the repository.
-- **V2** `--repeats` reruns each task; reports give mean and spread, not a single number.
+- **V1** Each suite has a fixed `dev` and `holdout` split, stored as task-id lists in the repository
+  with the seed that drew them. `loc` uses 100 tasks each, drawn from the 500 Verified instances.
+- **V2** `--repeats` reruns each task; reports give the mean and, across repeats, the range and
+  standard deviation of each headline metric.
 - **V3** Experiment store, designed to be read with grep by an optimizer:
   ```
   experiments/<bundle_hash>/
@@ -523,6 +559,22 @@ in parallel, then WP8 and WP9, then WP11 and WP12.
 4. *Full client integration* (WP10).
 5. *Improvement loop* (WP12).
 
+**Stages.** Implementation follows nine stages, each ending in something runnable, in place of
+strict work-package order. Stages 5 and 8 are the client-experience track and can move. Their state
+is tracked in `proposals/implementation_stages.md`.
+
+| # | Stage | Work packages | Status |
+|---|---|---|---|
+| 1 | Typed handoffs and guard rails | 0, 5 | Built, awaiting review |
+| 2 | Complete traces and cost | 1, 2 | Built, awaiting review; export and deterministic replay owed |
+| 3 | Headless runs and the localization benchmark | 9 | Built, awaiting review |
+| 4 | Explorer depth | 3, 6 | Built, awaiting review |
+| 5 | Subagents visible in the client | 4, 7 | Next on the client track |
+| 6 | Issue-resolution workflow | 8 | Next on the research track |
+| 7 | End-to-end benchmarks on the server | 11 | |
+| 8 | Deeper client integration | 10 | |
+| 9 | Improvement loop | 12 | |
+
 ## 12. References
 
 - deepagents and its ACP adapter: https://github.com/langchain-ai/deepagents (`libs/acp`, `libs/evals`, `examples/better-harness`)
@@ -536,32 +588,48 @@ in parallel, then WP8 and WP9, then WP11 and WP12.
 
 ## 13. Implementation status
 
-What exists as of 2026-12-25 is a slice of milestone 1: an orchestrator and a read-only explorer,
-served over ACP, with local traces and reloadable sessions. It was built for a first run in a
-client, ahead of the work-package order in section 11, and takes shortcuts. Each row is either
-work still owed or a change to the design.
+State on 2026-12-25, after stages 1–4 of the implementation plan (typed handoffs and guard rails;
+traces and cost; headless runs and the localization benchmark; explorer depth).
 
-**Verified:** 12 tests with scripted models (delegation, tool restriction, trace contents, session
-reload from a fresh server, missing-key message) and a raw ACP exchange with the launched process.
-A session was opened from Verre. **Not verified:** any run against the real default models' output
-quality, and any client other than Verre.
+**Verified**
+
+- 47 tests with scripted models, no network: search tools, bundle validation, cost accounting, the
+  subagent runner (validation, repair, budgets, loop guard, failure), ACP sessions (typed
+  delegation, trace contents, per-turn budget, reload after restart, missing key), gold-patch
+  scoring and the eval runner.
+- Live, default profile: the explorer alone and the orchestrator with delegation on the fixture
+  repository; one prompt through the launcher over raw stdio; `harness eval loc --limit 4`.
+- That four-task run scored 1.00 on file and function recall at $0.0064 per task. Four tasks from
+  one repository say the pipeline works; they say nothing yet about localization quality.
+
+**Not verified:** the full dev split, the `claude` profile live, any client other than Verre, and
+languages other than Python in the benchmark.
+
+**Built as specified:** sections 4 (bundle, strict loading, profiles, prices), 5.2 (contracts and
+handoff rules), 5.3 (all eight tools, strategies with pre-passes, evidence check, partial results),
+5.6 (guard rails), the `loc` suite with experiment store, splits, repeats and resume, and tracing
+T1–T4.
+
+**Owed or changed**
 
 | Area | Spec | Current state | Disposition |
 |---|---|---|---|
-| ACP layer (section 2) | Vendored and restructured `deepagents-acp` server | `HarnessServer` subclasses the stock `AgentServerACP` and overrides only `prompt` | Owed. Subclassing holds until child sessions (WP7) need the stream handler changed |
-| Subagent display (6.1) | Child sessions, or one linked parent tool call | Stock adapter behaviour: explorer tool calls appear as flat top-level tool calls; explorer text is not shown | Owed (WP7) |
-| Sessions (6) | `new`, `load`, later `list`/`resume`/`close` | `new` and `load`, backed by SQLite at `$XDG_STATE_HOME/agent-harness/sessions.db`. A session loads only from the working directory it was created in (adapter rule) | `load` done; the rest owed (WP10) |
-| Modes (6) | `agent`, `plan`, `ask` changing available subagents | `ask` (approve edits and shell), `accept_edits`, `auto`: approval levels only | Design change: keep approval levels as the mode selector; add plan/read-only as a separate option later |
-| Model selection (6, M4) | One model select per role | One select that switches profile, changing orchestrator and explorer together | Design change for now; per-role overrides stay owed for eval (`--role-model`) |
-| Code layout (3.1) | Packages per concern, shared `contracts/` | Flat modules: `bundle.py`, `agent.py`, `acp_server.py`, `trace.py`, `tools/code_search.py`, `cli.py` | Owed; split when WP0 contracts land |
-| Bundle (4) | `harness.yaml`, tool description files, strategy files | `models.yaml`, `orchestrator/prompt.md`, `subagents/explorer/{subagent.yaml,prompt.md}`. Tool descriptions are docstrings in code; strategies are a section of the explorer prompt; the only slot is `{{cwd}}` | Owed. B1 partly met (missing files and bad model strings are errors; unknown keys are not) |
-| Bundle hash (B2) | SHA-256 | First 16 hex characters of it | Design change: 16 characters is the stamped form |
-| Models (4.1) | Roles for every subagent, capability flags, normalized usage and cost | Roles `orchestrator` and `explorer` only; no capability flags, no cost accounting | Owed (WP1) |
-| Subagents (5.2–5.4) | Six subagents with typed tasks and results | Explorer only. Task is free text; result is a fixed-format text report (`ANSWER` / `EVIDENCE` / `NOT FOUND`), not validated | Owed (WP5, WP6, WP8) |
-| Explorer tools (5.3) | Eight tools | `outline`, `find_symbol`, `search_pattern`, `search_text`, `read_span`, plus the built-in `ls`, `glob`, `grep`, `read_file`. No `find_references`, `search_rule` or `list_dir`. Definition kinds exist for Python, JS/TS, Go, Rust and Java; only Python and TypeScript are tested | Owed (WP3). E1 and E3 met; E2 partly |
-| Explorer strategies (E4–E6) | Named playbooks with deterministic pre-passes, evidence check | Prompt guidance only | Owed (WP6) |
-| Middleware (5.6) | Budget, loop guard, contract, handoff, truncation | None beyond deepagents' defaults | Owed (WP5) |
-| Workspace (X1, X2) | File access and commands through the client when offered | Local filesystem and local shell (`LocalShellBackend`); unsaved editor buffers are not seen | Owed (WP10) |
-| Workflow (5.5), eval (9), improve (9.3) | — | Not started | Owed |
-| Trace (T1, T2) | One directory per session; `acp.jsonl`; handoff, permission and budget events; cost | One directory per agent process, events carry `thread_id` (the ACP session id). Event types: `llm_start`, `llm_end`, `llm_error`, `tool_start`, `tool_end`, `tool_error`. `meta.json` has bundle path and hash and the profiles, not the code commit or client | Owed (WP2). T3 and T4 met |
-| CLI (7) | `acp`, `run`, `eval`, `trace`, `improve` | `acp` only | Owed |
+| ACP layer (section 2) | Vendored and restructured `deepagents-acp` server | `HarnessServer` subclasses the stock `AgentServerACP`, overriding session setup, `prompt`, `cancel` and interrupt handling to add tracing | Owed (stage 5) |
+| Subagent display (6.1) | Child sessions, or one linked parent tool call | Explorer tool calls appear as flat top-level tool calls after the `explorer` call; explorer text is not shown | Owed (stage 5) |
+| Usage in the client (6) | `usage_update` with cost | Cost is recorded in the trace and in `turn_end`, not sent to the client | Owed (stage 5) |
+| Sessions (6) | `new`, `load`, later `list`/`resume`/`close` | `new` and `load` on SQLite. A session loads only from the working directory it was created in | Rest owed (stage 8) |
+| Modes (6) | `agent`, `plan`, `ask` | `ask`, `accept_edits`, `auto`: approval levels only | Design change; a plan or read-only option comes separately |
+| Model selection (6, M4) | One select per role in the client | One select switching the whole profile; per-role overrides exist on the command line (`--role-model`) | Client part owed (stage 8) |
+| Bundle hash (B2) | SHA-256 | Its first 16 hex characters | Design change |
+| Orchestrator stack | — | Built with `create_deep_agent`, so deepagents' default middleware and any per-provider profile it applies are part of behaviour but not of the bundle hash | Known gap; pin `deepagents` exactly, or assemble the stack ourselves |
+| Subagents (5.4), workflow (5.5) | Reproducer, fixer, ranker, reviewer, runner; `resolve_issue` | Explorer only | Owed (stage 6) |
+| Workspace (X1, X2) | Through the client when offered | Local filesystem and shell; unsaved editor buffers are not seen | Owed (stage 8) |
+| Trace export (T5), redaction (T7) | ATIF and OpenTelemetry exporters | Not started | Owed (stage 7) |
+| Replay (T6) | Live and deterministic | Live only | Deterministic replay owed |
+| Suites (9.1, 9.2) | `loc`, `repro`, `swe`, `tb2`; `--remote` | `loc` only, run locally | Owed (stages 6–7) |
+| Improvement loop (9.3) | `harness improve` | Not started | Owed (stage 9) |
+
+**Fixed along the way:** since sessions became durable, creating a session without an API key
+failed inside the server instead of producing the missing-key message, because the agent is now
+assembled at session creation. A placeholder model that fails only when called restores the
+message; a test covers it with the SQLite store.
