@@ -582,7 +582,7 @@ Changed after the first sessions (2026-12-25). Two sessions on one project in `a
   named: "`PATH=...` cannot be classified" for a line that also had an `rm`. Now the part with the
   strictest class is named; the decision was right before and has not changed.
 
-### Phase 3: credentials [done]
+### Phase 3: credentials [review]
 
 - [x] source list, masks, sinks; the `secret` flag in the classifier
 - [x] credential sources of the workspace found once per session and passed to `classify()`; recursive
