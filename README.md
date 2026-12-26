@@ -79,6 +79,13 @@ subagent can have its own version of a file in `harness/subagents/<name>/compact
 
 The token limit of a turn (`max_tokens` under `budget`) does not count input that the provider read from its cache.
 
+## Long tasks
+
+After every 80 model calls in a turn the orchestrator is told to update its todo list, to give reading to the explorer and to
+combine calls, and then goes on. A turn ends early only at 400 calls, 4M tokens, $2, or when the agent repeats the same call.
+It then says which limit it was; send `continue` to go on with the limits counted anew. The numbers are under `budget` in
+`harness/harness.yaml`, the text is `harness/orchestrator/check_in.md`.
+
 ## Quickstart: run in Verre
 
 [Verre](https://github.com/EveningStudy/verre) is a desktop client for coding agents on macOS, Windows and Linux. With the

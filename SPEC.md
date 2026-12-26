@@ -334,6 +334,7 @@ Implemented with LangChain v1 middleware hooks; parameters live in `harness.yaml
 | Middleware | Applies to | Behaviour |
 |---|---|---|
 | Budget | all agents | Caps steps, tokens and cost; on exhaustion forces a final answer, then `partial` |
+| Check-in | orchestrator | Every 80 model calls of a turn: a note to update the todo list, delegate and combine calls, then go on |
 | Loop guard | all agents | Detects repeated identical tool calls or alternating pairs; injects one warning, then stops |
 | Contract | subagents | Output validation and repair (S3), evidence check (E5) |
 | Handoff | orchestrator | Task validation (S1), compact rendering and storage (S2) |
@@ -456,7 +457,7 @@ run, eval and replay also take --bundle, --profile and --role-model ROLE=MODEL.
   and `handoff_id` is set for everything inside a subagent run. Types: `user_message`, `llm_call`
   (request, full response, model, usage with cost, latency), `tool_call` (arguments, full
   untruncated result, error, latency), `handoff_in` (the task), `prepared` (strategy and pre-pass
-  output), `handoff_out` (the full `SubagentResult`), `permission`, `budget`, `loop_guard`, `compaction`,
+  output), `handoff_out` (the full `SubagentResult`), `permission`, `budget`, `check_in`, `loop_guard`, `compaction`,
   `contract_repair`, `tool_cost` (a paid request of a tool), `cancel`, `turn_end`, `error`. An `llm_call` whose request extends the
   conversation already logged for that agent run records only the new messages plus
   `prefix_of: <seq>` and `prefix_len`, which keeps long loops from growing quadratically on disk.

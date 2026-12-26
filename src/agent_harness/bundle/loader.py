@@ -51,6 +51,8 @@ class Budget:
     max_steps: int
     max_tokens: int | None = None
     max_cost_usd: float | None = None
+    # The orchestrator is told to review its plan each time it has made this many calls; 0 for never.
+    check_in_every: int = 0
 
 
 @dataclass(frozen=True)
@@ -202,6 +204,8 @@ class Bundle:
     orchestrator_prompt: str
     # Around the project's `AGENTS.md`, where there is one.
     project_instructions: str
+    # What it is told every `check_in_every` calls.
+    orchestrator_check_in: str
     orchestrator_budget: Budget
     orchestrator_repeat_limit: int
     tool_result_max_chars: int
@@ -285,11 +289,12 @@ def _load_yaml(path: Path) -> _Section:
     return _Section(yaml.safe_load(_read(path)), path.name)
 
 
-def _budget(section: _Section) -> Budget:
+def _budget(section: _Section, *, check_in: bool = False) -> Budget:
     budget = Budget(
         max_steps=section.take("max_steps", int),
         max_tokens=section.take("max_tokens", int, None),
         max_cost_usd=section.take("max_cost_usd", (int, float), None),
+        check_in_every=_positive(section, "check_in_every", 0, least=0) if check_in else 0,
     )
     section.done()
     if budget.max_steps < 1:
@@ -577,7 +582,7 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
     compaction = _compaction(manifest.section("compaction"), None)
     orchestrator = manifest.section("orchestrator")
     agents = {"orchestrator": _model_tags(orchestrator)}
-    orchestrator_budget = _budget(orchestrator.section("budget"))
+    orchestrator_budget = _budget(orchestrator.section("budget"), check_in=True)
     orchestrator_repeat_limit = _repeat_limit(orchestrator.section("loop_guard"))
     orchestrator_uses = _uses(orchestrator, Uses())
     block = _Section(
@@ -626,6 +631,7 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
         prices=prices,
         orchestrator_prompt=_read(root / "orchestrator" / "prompt.md"),
         project_instructions=_read(root / "orchestrator" / "project_instructions.md"),
+        orchestrator_check_in=_read(root / "orchestrator" / "check_in.md").strip(),
         orchestrator_budget=orchestrator_budget,
         orchestrator_repeat_limit=orchestrator_repeat_limit,
         tool_result_max_chars=tool_result_max_chars,

@@ -170,12 +170,60 @@ async def test_turn_budget_stops_the_orchestrator_and_resets_next_turn(tmp_path)
     await server.prompt(text("look around"), session_id)
     # One model call was allowed; the second was replaced by a notice, not sent.
     assert len(orchestrator.replies) == 1
-    assert "Stopped before finishing: budget: step limit of 1 reached" in client.text()
+    assert (
+        "Stopped before finishing: budget: step limit of 1 reached. Send `continue`"
+        in client.text()
+    )
     events = events_of(tmp_path / "sessions" / session_id)
     assert [e["type"] for e in events].count("budget") == 1
     # The budget is per turn.
     await server.prompt(text("again"), session_id)
     assert not orchestrator.replies
+
+
+def notes(messages):
+    return [i for i, m in enumerate(messages) if "This is a check-in" in m.text]
+
+
+async def test_check_in_after_some_steps_and_the_turn_goes_on(tmp_path):
+    budget = Budget(max_steps=6, check_in_every=2)
+    bundle = dataclasses.replace(load_bundle(), orchestrator_budget=budget)
+    names = ("a", "b", "c", "d")
+    model = ScriptedModel(
+        replies=[
+            call("ls", path=str(FIXTURE_REPO)),
+            *(call("glob", call_id=f"g{n}", pattern=n, path=str(FIXTURE_REPO)) for n in names),
+            AIMessage(content="all done"),
+            AIMessage(content="hello"),
+        ]
+    )
+    database = str(tmp_path / "sessions.db")
+    async with AsyncSqliteSaver.from_conn_string(database) as saver:
+        server = HarnessServer(
+            bundle,
+            checkpointer=saver,
+            recorder=TraceRecorder(tmp_path / "sessions"),
+            models={"orchestrator": model, "explorer": model},
+        )
+        client, session_id = await connect(server)
+        await server.prompt(text("refactor it"), session_id)
+        # Before the third and the fifth call; the first note keeps its place.
+        assert [len(notes(m)) for m in model.seen] == [0, 0, 1, 1, 2, 2]
+        assert "made 2 model calls" in model.seen[2][-1].text
+        assert notes(model.seen[2])[0] == notes(model.seen[5])[0]
+        assert "all done" in client.text() and "Stopped before" not in client.text()
+        # The count is per turn.
+        await server.prompt(text("hi"), session_id)
+        assert len(notes(model.seen[-1])) == 2
+        events = events_of(tmp_path / "sessions" / session_id)
+        assert [e["steps"] for e in events if e["type"] == "check_in"] == [2, 4]
+
+        # The user sees the note neither live nor when the session is loaded again.
+        again = FakeClient()
+        server.on_connect(again)
+        await server.load_session(cwd=str(FIXTURE_REPO), session_id=session_id)
+        assert "refactor it" in again.text()
+        assert "check-in" not in client.text() + again.text()
 
 
 async def test_session_can_be_reopened_after_restart(tmp_path):

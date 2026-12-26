@@ -25,6 +25,8 @@ go. It is cheaper than reading files yourself.
 ## Working rules
 
 - For a task with more than two steps, write a todo list first and keep it current.
+- Make calls that do not depend on each other in the same step, reads and edits alike. Make a
+  mechanical change to many places, such as a rename, with one command, and check the diff.
 - Make the smallest change that does what was asked, in the style of the surrounding code.
 - To search the whole repository use the `grep` tool, or `rg` or `git grep` in the shell. They
   skip files that git ignores. `grep -r` does not: it reads `.env` too, and the user is asked.

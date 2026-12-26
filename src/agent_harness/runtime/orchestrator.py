@@ -18,7 +18,7 @@ from agent_harness.models import context_size, shell_env
 from agent_harness.permissions import Effect
 from agent_harness.runtime.compaction import CompactionMiddleware
 from agent_harness.runtime.context import HarnessContext
-from agent_harness.runtime.guard import GuardMiddleware, RunTracker
+from agent_harness.runtime.guard import CheckInMiddleware, GuardMiddleware, RunTracker
 from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
@@ -37,6 +37,7 @@ MODES: dict[str, dict[str, Any]] = {
 }
 DEFAULT_MODE = "ask"
 ORCHESTRATOR = "orchestrator"
+STOP_HINT = "Send `continue` to go on from here; the limits then count anew."
 
 
 def shell_backend(ctx: HarnessContext) -> LocalShellBackend:
@@ -83,6 +84,7 @@ def build_orchestrator(
         hidden_tools=frozenset({"task"}),
         emit=emit,
         per_turn=True,
+        stop_hint=STOP_HINT if ctx.permissions is None else "",
         mutating_tools=frozenset(name for name, effect in mcp.items() if effect != Effect.READ),
     )
     if ctx.permissions is not None:
@@ -155,6 +157,12 @@ def build_orchestrator(
     middleware = [
         *([observer] if observer else []),
         guard,
+        CheckInMiddleware(
+            tracker,
+            budget=bundle.orchestrator_budget,
+            text=bundle.orchestrator_check_in,
+            emit=emit,
+        ),
         permissions,
         TodoListMiddleware(),
         # Takes the place of deepagents' own, which goes by the same name.

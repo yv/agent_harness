@@ -37,7 +37,14 @@ def test_hash_changes_with_any_file(copy):
         ("harness.yaml", "schema: 2", "schema: 1", "only schema 2"),
         ("harness.yaml", "model: [strong]", "model: [stong]", "model tag 'stong'"),
         ("harness.yaml", "model: [strong]", "model: strong", "wrong type"),
-        ("harness.yaml", "max_steps: 80", "max_steps: lots", "wrong type"),
+        ("harness.yaml", "max_steps: 400", "max_steps: lots", "wrong type"),
+        ("harness.yaml", "check_in_every: 80", "check_in_every: -1", "at least 0"),
+        (
+            "subagents/explorer/subagent.yaml",
+            "max_steps: 25",
+            "max_steps: 25\n  check_in_every: 5",
+            "unknown key",
+        ),
         ("models.yaml", "models_openai:", "model_openai:", "unknown key"),
         ("models.yaml", "models_openai:", "models_default:", "not a usable name"),
         (
