@@ -17,6 +17,7 @@ orchestrator; the redaction of `.env` values from output (phase 7); trying comma
 after the merge and waiting for review: stopping programs that the agent started (phase 8), and `chmod` on credential files
 (phase 3). The redirect behind a list of commands (phase 3) was merged on 2026-12-26 (pull request #14).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
+A change of the mode during a turn (phase 4) is built and waits for review.
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -642,7 +643,7 @@ network was on, so their content could go to the model provider.
 Found on the way: deepagents offers a **`delete` tool**, which no rule covered; it ran without a question in
 every mode, on policy files too. It is now decided like `rm`.
 
-### Phase 4: ACP and "always allow" [done]
+### Phase 4: ACP and "always allow" [review]
 
 - [x] permission request shows parts and classes; "always allow" keyed by command and subcommand, stored per
   session
@@ -665,6 +666,9 @@ As built (2026-12-25): `HarnessServer` handles the requests itself in place of t
   user rejects a question about a credential, the model gets the reason and the form that works (`--exclude=.env`).
   The orchestrator's prompt says to search with `grep` (the tool), `rg` or `git grep`, which skip ignored files.
 
+- [ ] [review] A change of the mode reaches the running turn (2026-12-26). It used to wait for the next prompt, while the
+  request was built with the new mode: it then gave no reason and offered "always allow `execute`". Now the mode is taken
+  over with each answer of the model, and all calls of that answer are asked about and run in it. An open request stays.
 - [x] names for "always allow" that say what the command does
 
 Changed on 2026-12-25. For a program that is not in the tables the name was the program and the next word, or the program alone if an option

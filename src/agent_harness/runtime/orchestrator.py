@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from deepagents import create_deep_agent
@@ -61,7 +62,8 @@ def build_orchestrator(
     """Assemble the orchestrator and its delegation tools for one workspace.
 
     With `ctx.permissions` set (a run without a user) nothing is asked: the policy column of
-    that setting decides, and `mode` is ignored.
+    that setting decides, and `mode` is ignored. With `ctx.session_mode` the turn follows the
+    mode that the user selects while it runs, and `mode` is only where it starts.
     """
     bundle = ctx.bundle
     model_spec = ctx.models.spec(ORCHESTRATOR)
@@ -95,6 +97,7 @@ def build_orchestrator(
             sandboxed=ctx.sandboxed,
         )
         interrupt_on: dict[str, Any] = {}
+        permissions = PermissionMiddleware(gate, emit=emit, asked=False, approver=ctx.approver)
     else:
         mode = mode if mode in MODES else DEFAULT_MODE
         gate = ctx.policy.orchestrator_gate(
@@ -109,8 +112,25 @@ def build_orchestrator(
             mcp=mcp,
             sandboxed=ctx.sandboxed,
         )
-        interrupt_on = execute_interrupts(gate, ask_for_edits=MODES[mode]["ask_for_edits"])
-    permissions = PermissionMiddleware(gate, emit=emit, asked=gate.can_ask, approver=ctx.approver)
+        # The modes differ only in the column of the policy.
+        gates = {name: replace(gate, setting=name) for name in MODES}
+        session_mode = ctx.session_mode
+
+        def deciding() -> str:
+            return session_mode.deciding() if session_mode is not None else mode
+
+        interrupt_on = execute_interrupts(
+            lambda: gates[deciding()],
+            ask_for_edits=lambda: MODES[deciding()]["ask_for_edits"],
+            mcp=gate.mcp,
+        )
+        permissions = PermissionMiddleware(
+            lambda: gates[deciding()],
+            emit=emit,
+            asked=True,
+            approver=ctx.approver,
+            answered=session_mode.follow if session_mode is not None else None,
+        )
     ctx.handoff_dir.mkdir(parents=True, exist_ok=True)
     backend = CompositeBackend(
         default=shell_backend(ctx),
