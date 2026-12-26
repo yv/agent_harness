@@ -84,7 +84,7 @@ compaction:
 
 - The orchestrator takes a `compaction:` block of its own under `orchestrator:`. A key that is not set comes from the level above.
 - An agent can set `compact_at` to compact earlier than its model does, never later.
-- As everywhere in the bundle, an unknown key or a value that cannot work (`remind_before` + `keep_recent` ≥ `compact_at`) is an error on load.
+- As everywhere in the bundle, an unknown key or a value that cannot work (`remind_before` + a number of tokens in `keep_recent` ≥ `compact_at`) is an error on load.
 - `keep_recent` is a tenth of the limit, but at least 20K. A tenth alone would be 9K at 90K, a few tool results. Neither it nor `remind_before` is more than
   a quarter of what is left after 15K for prompt, tools and summary (prompt and tools alone are about 5K); more than that, and the next compaction follows within a few calls.
 

@@ -487,6 +487,15 @@ def test_wrong_settings_are_refused(tmp_path, file, old, new, error):
     assert error in str(caught.value)
 
 
+def test_a_low_limit_in_models_yaml_loads_and_the_sizes_adapt(tmp_path):
+    copy = Path(shutil.copytree(DEFAULT_BUNDLE, tmp_path / "bundle"))
+    models = copy / "models.yaml"
+    models.write_text(models.read_text().replace("compact_at: 400000", "compact_at: 30000"))
+    bundle = load_bundle(copy)
+    limit = bundle.context_rule("openrouter:deepseek/deepseek-v4.1-flash-1214").limit(None)
+    assert bundle.orchestrator_compaction.fitted(limit).keep_recent == 3_750
+
+
 def test_a_subagent_can_have_its_own_settings_and_texts(tmp_path):
     copy = Path(shutil.copytree(DEFAULT_BUNDLE, tmp_path / "bundle"))
     own = copy / "subagents" / "explorer"

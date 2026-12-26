@@ -397,14 +397,13 @@ def _context_rule(section: _Section, default: ContextRule, *, window: bool = Tru
 
 
 def _check_compaction(agent: str, compaction: Compaction, model: str, rule: ContextRule) -> None:
-    """Refuse settings that leave nothing to compact, as far as models.yaml tells."""
-    if compaction.strategy == "off":
+    """Refuse a number of tokens to keep that leaves nothing to compact, as far as models.yaml
+    tells. The other sizes adapt to the limit (`Compaction.fitted`)."""
+    if compaction.strategy != "summarize" or compaction.keep_recent < 1:
         return
     at = rule.limit(rule.window) if rule.window else rule.compact_at
     at = min(at, compaction.compact_at or at)
-    needed = compaction.remind_before
-    if compaction.strategy == "summarize":
-        needed += compaction.recent(at)
+    needed = compaction.remind_before + int(compaction.keep_recent)
     if needed >= at:
         raise BundleError(
             f"{agent}: compaction with {model} starts at {at} tokens, but remind_before and "
