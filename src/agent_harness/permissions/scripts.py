@@ -114,6 +114,10 @@ class Script:
     # the class stricter, so nothing depends on it being complete.
     deletions: tuple[Deletion, ...] = ()
     commands: tuple[Command, ...] = ()
+    # Variables of the environment whose values it may show, with unknown ones left out;
+    # `environment` if it may show all of them.
+    variables: tuple[str, ...] = ()
+    environment: bool = False
     # It changes its directory, so that a relative path can be anywhere.
     moves: bool = False
 

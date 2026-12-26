@@ -8,8 +8,8 @@ related: [shell_permissions_concept.md]
 ---
 # Static analysis of ad-hoc Python and Node scripts
 
-Status: agreed on 2026-12-25 and built and merged the same day (PR #6). Phases 1 to 3 are done; of phase 4 the measurement on new traces is left. Phase 5 (scripts that delete are
-`destructive`) was asked for on 2026-12-26, is built and waits for review. The user
+Status: agreed on 2026-12-25 and built and merged the same day (PR #6). Phases 1 to 3 are done; of phase 4 the measurement on new traces is left. Phases 5 (scripts that delete are
+`destructive`) and 6 (scripts that show credential variables) were asked for on 2026-12-26, are built and wait for review. The user
 decided that the analysis also applies where the sandbox trial would settle a line (Q1), that queries which only read a project database
 count as `read` apart from listed columns (Q3), and that a script which edits files is a `write` when that is certain (Q6). Q2 and Q4
 were decided after the first review and are built too. Tested with Seatbelt and `bwrap`. Not done: the acceptance rate by model. What differs from the
@@ -425,6 +425,25 @@ session did not change, and 9,600 Python and JavaScript files went through the a
 Not seen: a name put together at run time (`getattr(os, "re" + "move")`), a script in a file (`python3 clean.py`), a script in which the
 shell expands something (`python3 -c "... '$F' ..."`), `perl -e` and `ruby -e`, `delete from` in a query (`unknown` in the shell too), and
 `os.exec*` and `os.spawn*`. A script that deletes a file it made itself in the workspace is asked for.
+
+### Phase 6: scripts that show credential variables [review]
+
+Asked for by the user on 2026-12-26. `echo $API_KEY` was asked for in every mode, and `python3 -c "import os; print(os.environ['API_KEY'])"` ran in
+`auto`. The keys of the harness are not in the shell's environment, but others can be (`GITHUB_TOKEN`).
+
+- [ ] [review] a script that reads such a variable has the flag `secret`, by the same names as in the shell (`variables` in `commands.yaml`),
+  unless the value is only counted, compared or tested (`len`, `bool`, `is None`, `if`; in Node also `.length` and `typeof`)
+- [ ] [review] the value is followed through a name that it is given; anything else counts as showing it, a call of a function included
+- [ ] [review] the same for the whole environment (`print(os.environ)`, a loop over it that uses the values). Its names, and handing it to a
+  program as `env`, are harmless
+
+A script that uses the key for its purpose, such as a request with it in a header, is asked for too, as `curl -H "...$API_KEY"` is. Not seen: a name put
+together at run time, a value read by a library (`OpenAI()`), and a script in a file. **Credential files:** if a script is not accepted for another
+reason, `open(".env")` in it does not set the flag. The sandbox closes the file, but without a sandbox `auto` runs it.
+
+**A framework for static analysis** (Semgrep, Bandit, CodeQL) was considered for all classes and not taken: it reports known patterns and cannot show that a
+script does nothing else, which `read` needs. Semgrep 1.190 took 1.3 s for one script. The licence of CodeQL does not allow it. Opengrep could be worth a look
+if scripts in files are analysed.
 
 ### Scripts in files [parked]
 

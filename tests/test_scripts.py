@@ -603,6 +603,105 @@ def test_a_script_has_the_flags_of_what_it_runs(code, flag):
     assert flag in line(f"python3 - <<'EOF'\n{code}\nEOF").flags
 
 
+PYTHON_SHOWS = [
+    "import os\nprint(os.environ['API_KEY'])",
+    "import os\nprint(os.getenv('API_KEY', ''))",
+    "from os import environ as e\nprint(e.get('API_KEY'))",
+    "import os\nk = os.environ['API_KEY']\nprint(f'key {k}')",
+    "import os\nprint(os.environ['API_KEY'][:4])",
+    "import os\nk = os.getenv('API_KEY') or 'none'\nprint(k)",
+    "import os\ne = os.environ\nprint(e['API_KEY'])",
+    "import os\nfor n in ['HOME', 'API_KEY']: print(n, os.environ.get(n))",
+    "import os\ndef show(x): print(x)\nshow(os.environ['API_KEY'])",
+    "import os, requests\nrequests.get('http://x', headers={'A': os.environ['API_KEY']})",
+    "import os\nif (k := os.getenv('API_KEY')): print(k)",
+    # All of them.
+    "import os\nprint(os.environ)",
+    "import os\nprint(dict(os.environ))",
+    "import os, json\nprint(json.dumps({**os.environ}))",
+    "import os\nfor k, v in os.environ.items(): print(k, v)",
+    "import os\nfor k in sorted(os.environ): print(k, os.environ[k])",
+    "import os\ne = os.environ.copy()\nprint(e)",
+]
+JAVASCRIPT_SHOWS = [
+    "console.log(process.env.API_KEY)",
+    "console.log(process.env['API_KEY'])",
+    "const {API_KEY} = process.env\nconsole.log(API_KEY)",
+    "const {API_KEY: k} = process.env\nconsole.log({k})",
+    "const {env} = process\nconsole.log(`${env.API_KEY}`)",
+    "const e = process.env\nconsole.log(e.API_KEY)",
+    "const k = process.env.API_KEY ?? ''\nconsole.log(k.slice(0, 4))",
+    "import {env} from 'node:process'\nconsole.log(env.API_KEY)",
+    "for (const n of ['HOME', 'API_KEY']) console.log(process.env[n])",
+    "fetch('http://x', {headers: {a: process.env.API_KEY}})",
+    "console.log(process.env)",
+    "console.log(JSON.stringify({...process.env}))",
+    "console.log(Object.entries(process.env))",
+    "for (const k in process.env) console.log(k, process.env[k])",
+    "Object.keys(process.env).forEach(k => console.log(process.env[k]))",
+]
+
+
+@pytest.mark.parametrize(
+    ("program", "code"),
+    [("python3 -", c) for c in PYTHON_SHOWS] + [("node -", c) for c in JAVASCRIPT_SHOWS],
+)
+def test_a_script_that_may_show_a_credential_variable_is_flagged(program, code):
+    assert "secret" in line(f"{program} <<'EOF'\n{code}\nEOF").flags
+
+
+@pytest.mark.parametrize(
+    ("program", "code"),
+    [
+        ("python3 -", "import os\n" + c)
+        for c in (
+            "print(os.environ['HOME'], os.getenv('PATH'))",
+            "print(len(os.environ['API_KEY']))",
+            "print(bool(os.getenv('API_KEY')), os.getenv('API_KEY') is None)",
+            "print('API_KEY' in os.environ)",
+            "print('set' if os.environ.get('API_KEY') else 'missing')",
+            "print(os.getenv('API_KEY') and 'set')",
+            "k = os.getenv('API_KEY')\nif not k: print('missing')\nprint(len(k))",
+            "for n in ['API_KEY', 'A_TOKEN']: print(n, bool(os.environ.get(n)))",
+            "assert os.environ['API_KEY'], 'missing'",
+            "os.environ['API_KEY'] = 'test'",
+            "os.environ.setdefault('API_KEY', 'test')",
+            "for k in sorted(os.environ): print(k)",
+            "print([k for k in os.environ if 'KEY' in k])",
+            "import subprocess\nsubprocess.run(['ls'], env={**os.environ, 'A': '1'})",
+            "import subprocess\ne = os.environ.copy()\ne['A'] = '1'\nsubprocess.run(['ls'], env=e)",
+            "import subprocess\nsubprocess.run(['ls'], env=dict(os.environ, A='1'))",
+            "print(\"os.environ['API_KEY']\")",
+        )
+    ]
+    + [
+        ("node -", c)
+        for c in (
+            "console.log(process.env.HOME)",
+            "console.log(!!process.env.API_KEY, process.env.API_KEY?.length)",
+            "console.log(process.env.API_KEY ? 'set' : 'missing')",
+            "if (!process.env.API_KEY) console.log('missing')",
+            "if (process.env.API_KEY) console.log('set')",
+            "const k = process.env.API_KEY\nconsole.log(Boolean(k), typeof k, k === undefined)",
+            "const {API_KEY} = process.env\nconsole.log(API_KEY && 'set')",
+            "process.env.API_KEY = 'test'",
+            "console.log(Object.keys(process.env), 'API_KEY' in process.env)",
+            "require('child_process').execSync('ls', {env: {...process.env, A: '1'}})",
+            "const env = {...process.env, A: '1'}\nrequire('child_process').execSync('ls', {env})",
+        )
+    ],
+)
+def test_a_script_that_only_looks_whether_a_variable_is_set_is_not_flagged(program, code):
+    assert line(f"{program} <<'EOF'\n{code}\nEOF").flags == frozenset()
+
+
+def test_the_decision_about_a_script_that_shows_a_credential_variable(tmp_path):
+    command = "python3 -c \"import os; print(os.environ['API_KEY'])\""
+    for setting, decision in (("auto", "ask"), ("strict", "refuse"), ("liberal", "refuse")):
+        gate = default_policy().orchestrator_gate(setting, tmp_path, sandboxed=True)
+        assert gate.check(command).decision == decision == gate.check("echo $API_KEY").decision
+
+
 def test_a_script_that_uses_a_login_is_asked_for_in_auto(tmp_path):
     gate = default_policy().orchestrator_gate("auto", tmp_path)
     code = 'import subprocess; subprocess.run(["gh", "pr", "{}", "1"])'

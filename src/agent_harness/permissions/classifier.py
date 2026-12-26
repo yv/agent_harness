@@ -1987,6 +1987,11 @@ class _Walker:
             self.config.scripts,
             lambda module: any(look.is_project_module(d, module) for d in st.dirs or ()),
         )
+        self.exposures += [
+            variable_exposure(v) for v in script.variables if self.rules.rules.is_variable(v)
+        ]
+        if script.environment:
+            self.exposures.append(environment_exposure())
         harm = self._harm(script, where, st, text)
         if harm is not None:
             return harm

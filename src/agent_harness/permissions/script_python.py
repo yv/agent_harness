@@ -60,6 +60,10 @@ _LIST_MEMBERS = frozenset({"items", "keys", "values", "index", "count", "get"})
 # What stands for a file or directory of `tempfile`, wherever that is.
 _TEMPORARY = known("/tmp/tempfile")
 _TEMPORARY_PATHS = frozenset({"mkdtemp", "mktemp", "TemporaryDirectory"})
+# Functions that give nothing of a value but whether it is there and how long it is, and those that
+# give the names of the variables if they get the environment.
+_ONLY_TESTS = frozenset({"len", "bool", "isinstance", "type"})
+_ONLY_NAMES = frozenset({"len", "bool", "list", "sorted", "set", "tuple", "enumerate"})
 MAX_DEPTH = 12
 
 
@@ -112,6 +116,10 @@ class _Python:
         self.deletions: list[Deletion] = []
         self.commands: list[Command] = []
         self.moves = False
+        self.variables: list[str] = []
+        self.environment = False
+        # It goes through the names in the environment, and shows a variable by an unknown name.
+        self.lists_names = self.shows_unknown = False
         self.project = False
         # Values that have been followed, by expression.
         self.followed: dict[ast.AST, list[Text]] = {}
@@ -538,6 +546,8 @@ class _Python:
             deletions=tuple(dict.fromkeys(self.deletions)),
             commands=tuple(dict.fromkeys(self.commands)),
             moves=self.moves,
+            variables=tuple(dict.fromkeys(self.variables)),
+            environment=self.environment or (self.lists_names and self.shows_unknown),
         )
 
     # --- what makes the script destructive -------------------------------------------------
@@ -555,6 +565,11 @@ class _Python:
                 self._run_command(call)
         elif name in ("os.chdir", "contextlib.chdir"):
             self.moves = True
+        elif name in ("os.environ", "os.environb"):
+            self._look_at_environment(node, set())
+        elif name in ("os.getenv", "os.getenvb"):
+            if call is not None:
+                self._look_at_variable(call, self._first_of(call, "key"))
         elif isinstance(node, ast.Attribute) and node.attr in self.rules["deleting_methods"]:
             # `Path.unlink(p)` is `p.unlink()`.
             by_class = (name or "").startswith("pathlib.")
@@ -580,6 +595,101 @@ class _Python:
         lines = self._values(given) if words is None else shell_words(words)
         directories = None if where is None else self._values(where)
         self.commands += shell_lines(call.lineno, lines, directories)
+
+    # --- the environment ---------------------------------------------------------------------
+
+    def _look_at_environment(self, node: ast.AST, seen: set[ast.AST]) -> None:
+        """Follow `os.environ`, or a copy of it, to what is read from it."""
+        if node in seen:
+            return
+        seen.add(node)
+        parent = self.parent.get(node)
+        outer = self.parent.get(parent) if parent is not None else None
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            if isinstance(parent.ctx, ast.Load):
+                self._look_at_variable(parent, parent.slice)
+        elif isinstance(parent, ast.Attribute):
+            called = isinstance(outer, ast.Call) and outer.func is parent
+            if parent.attr in ("get", "pop", "setdefault") and called:
+                self._look_at_variable(outer, self._first_of(outer, "key"))
+            elif parent.attr == "copy" and called:
+                self._look_at_environment(outer, seen)
+            elif parent.attr in ("items", "values"):
+                self.environment |= self._shows(outer if called else parent, set())
+            elif parent.attr == "keys":
+                self.lists_names = True
+        elif isinstance(parent, (ast.For, ast.comprehension)) or (
+            isinstance(parent, ast.Call)
+            and isinstance(parent.func, ast.Name)
+            and parent.func.id in _ONLY_NAMES
+        ):
+            self.lists_names = True
+        elif isinstance(parent, ast.keyword):
+            # `env=os.environ` gives a program what it has anyway. `dict(**os.environ)` is a copy.
+            if parent.arg is None:
+                self._look_at_environment(outer, seen)
+            elif parent.arg != "env":
+                self.environment = True
+        elif isinstance(parent, (ast.Dict, ast.BinOp)) or (
+            isinstance(parent, ast.Call)
+            and isinstance(parent.func, ast.Name)
+            and parent.func.id == "dict"
+        ):
+            self._look_at_environment(parent, seen)
+        elif isinstance(parent, (ast.Assign, ast.AnnAssign)):
+            for use in self._uses_of(parent):
+                self._look_at_environment(use, seen)
+        elif self._shows(node, set()):
+            self.environment = True
+
+    def _look_at_variable(self, node: ast.AST, name: ast.AST | None) -> None:
+        """Note the variable that `node` gives the value of, if the value may be shown."""
+        if name is None or not self._shows(node, set()):
+            return
+        for text in self._values(name):
+            if text.value is None:
+                self.shows_unknown = True
+            else:
+                self.variables.append(text.value)
+
+    def _uses_of(self, node: ast.Assign | ast.AnnAssign | ast.NamedExpr) -> list[ast.Name]:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return [u for t in targets if isinstance(t, ast.Name) for u in self.uses.get(t.id, ())]
+
+    def _shows(self, node: ast.AST, seen: set[ast.AST]) -> bool:
+        """Whether a value may be printed or sent. No, if it is only counted, compared or tested;
+        for everything that is not known to be harmless the answer is yes."""
+        if node in seen:
+            return False
+        seen.add(node)
+        parent = self.parent.get(node)
+        if isinstance(parent, (ast.Expr, ast.Compare)):
+            return False
+        if isinstance(parent, ast.UnaryOp):
+            return not isinstance(parent.op, ast.Not)
+        if isinstance(parent, (ast.If, ast.While, ast.IfExp, ast.Assert)) and parent.test is node:
+            return False
+        if isinstance(parent, ast.comprehension) and node in parent.ifs:
+            return False
+        if isinstance(parent, ast.BoolOp):
+            # `key and "set"` gives the key only if it is empty.
+            if isinstance(parent.op, ast.And) and node is not parent.values[-1]:
+                return False
+            return self._shows(parent, seen)
+        if isinstance(parent, ast.IfExp):
+            return self._shows(parent, seen)
+        if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name):
+            return parent.func.id not in _ONLY_TESTS
+        if isinstance(parent, ast.NamedExpr):
+            return any(self._shows(n, seen) for n in (parent, *self._uses_of(parent)))
+        if isinstance(parent, (ast.Assign, ast.AnnAssign)):
+            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+            for target in targets:
+                kept = isinstance(target, ast.Subscript) and self._dotted(target.value)
+                if not isinstance(target, ast.Name) and kept != "os.environ":
+                    return True
+            return any(self._shows(use, seen) for use in self._uses_of(parent))
+        return True
 
     def _words(self, node: ast.AST) -> list[list[Text]] | None:
         """The values of each argument in a list of them; None if it is not a list."""

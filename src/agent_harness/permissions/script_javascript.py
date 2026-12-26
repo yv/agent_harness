@@ -64,6 +64,10 @@ _FILE_WRITES = frozenset({"writeFileSync", "appendFileSync", "mkdirSync"})
 _ITERATING = frozenset({"forEach", "map", "flatMap", "filter", "some", "every", "find"})
 _DATABASE_OPTIONS = frozenset({"readOnly", "open", "timeout", "enableForeignKeyConstraints"})
 _CALLABLE_GLOBALS = frozenset({"Array", "Date"})
+ENVIRONMENT = "process.env"
+_NAMING = frozenset(
+    {"identifier", "shorthand_property_identifier", "member_expression", "subscript_expression"}
+)
 MAX_DEPTH = 12
 
 
@@ -154,6 +158,10 @@ class _JavaScript:
         self.deletions: list[Deletion] = []
         self.commands: list[Command] = []
         self.moves = False
+        self.variables: list[str] = []
+        self.environment = False
+        # It goes through the names in the environment, and shows a variable by an unknown name.
+        self.lists_names = self.shows_unknown = False
         self.project = False
         # Values that have been followed, by expression.
         self.followed: dict[_Node, list[Text]] = {}
@@ -250,6 +258,11 @@ class _JavaScript:
             if value is not None and self._database_class(value):
                 binding.database = True
             self._pattern(scope, name, binding)
+            source = self._dotted(value)
+            if source in ("process", ENVIRONMENT):
+                if name.kind == "identifier" and scope.names[name.text] is binding:
+                    binding.origin = source
+                self._note_origins(scope, name, source)
             return
         if required in self.rules["modules"]:
             self._take_module(scope, name, required)
@@ -434,7 +447,7 @@ class _JavaScript:
         if node is None:
             return None
         name = None
-        if node.kind == "identifier":
+        if node.kind in ("identifier", "shorthand_property_identifier"):
             binding = self._resolve(node)
             if binding is None:
                 name = node.text if node.text in NODE_GLOBALS else None
@@ -680,6 +693,8 @@ class _JavaScript:
                     self._reject(node, f"it uses `.{key.text}`")
             if node.kind in ("identifier", "member_expression") and id(node) not in self.declaring:
                 self._look_for_harm(node)
+            if node.kind in _NAMING and id(node) not in self.declaring:
+                self._look_for_variables(node)
         reasons = [r for r in self.reasons if not (self.project and r.member)]
         return Script(
             reasons=tuple(sorted(dict.fromkeys(reasons), key=lambda r: r.line)),
@@ -692,7 +707,110 @@ class _JavaScript:
             deletions=tuple(dict.fromkeys(self.deletions)),
             commands=tuple(dict.fromkeys(self.commands)),
             moves=self.moves,
+            variables=tuple(dict.fromkeys(self.variables)),
+            environment=self.environment or (self.lists_names and self.shows_unknown),
         )
+
+    # --- the environment ---------------------------------------------------------------------
+
+    def _look_for_variables(self, node: _Node) -> None:
+        """Note the variables of `process.env` whose values may be shown."""
+        if node.kind == "subscript_expression":
+            if self._dotted(node.field("object")) == ENVIRONMENT and self._shows(node, set()):
+                for text in self._values(node.field("index")):
+                    if text.value is None:
+                        self.shows_unknown = True
+                    else:
+                        self.variables.append(text.value)
+            return
+        name = self._dotted(node) or ""
+        if name == ENVIRONMENT:
+            self._look_at_environment(node, set())
+        elif (
+            name.startswith(f"{ENVIRONMENT}.") and name.count(".") == 2 and self._shows(node, set())
+        ):
+            self.variables.append(name.rpartition(".")[2])
+
+    def _outer(self, node: _Node) -> tuple[_Node, _Node | None]:
+        """An expression with the parentheses around it, and what it is part of."""
+        while node.parent is not None and node.parent.kind == "parenthesized_expression":
+            node = node.parent
+        return node, node.parent
+
+    def _look_at_environment(self, node: _Node, seen: set[_Node]) -> None:
+        """Follow `process.env`, or a copy of it, to where all of it may be shown."""
+        if node in seen:
+            return
+        seen.add(node)
+        node, parent = self._outer(node)
+        kind = parent.kind if parent is not None else ""
+        if kind in ("member_expression", "subscript_expression", "expression_statement"):
+            return  # one variable; `_look_for_variables` sees it
+        if kind == "for_in_statement" and parent.field("operator") == "in":
+            self.lists_names = True
+        elif kind == "binary_expression" and parent.field("operator") == "in":
+            return
+        elif node.kind == "shorthand_property_identifier" and node.text == "env":
+            return  # `{env}` gives a program what it has anyway
+        elif kind == "pair" and parent.field("key").text == "env":
+            return
+        elif kind == "spread_element" and parent.parent.kind == "object":
+            self._look_at_environment(parent.parent, seen)
+        elif kind == "arguments":
+            function = _bare(parent.parent.field("function"))
+            name = function.text if function is not None else ""
+            if name == "Object.keys":
+                self.lists_names = True
+            elif name == "Object.assign":
+                self._look_at_environment(parent.parent, seen)
+            else:
+                self.environment = True
+        elif kind == "variable_declarator":
+            for use in self._uses_of(parent.field("name")):
+                self._look_at_environment(use, seen)
+        else:
+            self.environment = True
+
+    def _uses_of(self, name: _Node) -> list[_Node]:
+        binding = self._resolve(name) if name.kind == "identifier" else None
+        return self.uses.get(id(binding), []) if binding is not None else []
+
+    def _shows(self, node: _Node, seen: set[_Node]) -> bool:
+        """Whether a value may be printed or sent, as in `script_python.py`."""
+        if node in seen:
+            return False
+        seen.add(node)
+        node, parent = self._outer(node)
+        if parent is None or parent.kind == "expression_statement":
+            return False
+        operator = parent.field("operator")
+        if parent.kind == "unary_expression":
+            return operator not in ("!", "typeof", "void", "delete")
+        if parent.kind == "binary_expression":
+            if operator in ("===", "!==", "==", "!=", "in", "instanceof"):
+                return False
+            if operator == "&&" and parent.field("left") is node:
+                return False
+            return operator not in ("&&", "||", "??") or self._shows(parent, seen)
+        if parent.field("condition") is node:
+            return False
+        if parent.kind == "ternary_expression":
+            return self._shows(parent, seen)
+        if parent.kind == "member_expression":
+            return parent.field("property").text != "length"
+        if parent.kind == "arguments":
+            function = _bare(parent.parent.field("function"))
+            return function is None or function.text != "Boolean"
+        if parent.kind == "assignment_expression":
+            target = parent.field("left")
+            if target is node:
+                return False
+            if target.kind == "identifier":
+                return any(self._shows(use, seen) for use in self._uses_of(target))
+            return not (self._dotted(target) or "").startswith(f"{ENVIRONMENT}.")
+        if parent.kind == "variable_declarator" and parent.field("name").kind == "identifier":
+            return any(self._shows(use, seen) for use in self._uses_of(parent.field("name")))
+        return True
 
     def _look_for_harm(self, node: _Node) -> None:
         """Note a function that deletes or runs a command, called or not (`x.forEach(unlinkSync)`)."""

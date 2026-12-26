@@ -126,7 +126,9 @@ their text. One that only computes, reads files and prints is a `read`, and one 
 paths are all known is a `write`. Anything that is not on the lists in `scripts.yaml` makes it `unknown`, and the request
 names the line. A script with a call that is known to delete (`os.remove`, `shutil.rmtree`, `Path.unlink`, `fs.rmSync`) is
 `destructive` like `rm`, unless it only deletes temporary files, and a command that it runs (`subprocess.run(["git", "reset", "--hard"])`)
-is judged like one in the shell. This finds the plain cases, not a script that hides what it does. Queries that only read a database of the project are reads; those that read a column which may hold a
+is judged like one in the shell. A script that may show a variable like `API_KEY`
+(`print(os.environ["API_KEY"])`, `console.log(process.env)`) is asked for like `echo $API_KEY`; checking that it is set, or how long it is, is not.
+This finds the plain cases, not a script that hides what it does. Queries that only read a database of the project are reads; those that read a column which may hold a
 credential (`users.password_hash`, `sessions.session_id`) are asked for like `cat .env`. These scripts run in the
 sandbox without network, and one that only reads normally cannot write to the workspace. If a script reads a file that its
 text does not name (`open(sys.argv[1])` with a variable), the credential files and directories such as `~/.ssh` are closed to it.
