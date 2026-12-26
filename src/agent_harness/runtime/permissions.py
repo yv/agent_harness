@@ -50,28 +50,45 @@ def _path(call: dict[str, Any]) -> str:
     return path if isinstance(path, str) else ""
 
 
-def execute_interrupts(gate: Gate, *, ask_for_edits: bool) -> dict[str, Any]:
+class SessionMode(Protocol):
+    """The mode of an interactive session, which the user can change while a turn runs.
+
+    A change applies from the next answer of the model. All calls of one answer are decided in
+    one mode: the approval step decides again when it resumes, and a call that it let through
+    must not count as approved because a stricter mode came in between.
+    """
+
+    def follow(self) -> None:
+        """An answer of the model has arrived: decide its calls in the mode selected now."""
+
+    def deciding(self) -> str:
+        """The mode in which the calls of the latest answer are decided."""
+
+
+def execute_interrupts(
+    gate: Callable[[], Gate], *, ask_for_edits: Callable[[], bool], mcp: Iterable[str] = ()
+) -> dict[str, Any]:
     """The `interrupt_on` table of an interactive orchestrator.
 
     A call is asked for when the policy says `ask`, and a file edit in the mode that asks
-    for edits.
+    for edits. Both are looked up for each call, as the mode can change during a turn.
     """
 
     def ask(request) -> bool:
-        verdict = _check(gate, request.tool_call)
+        verdict = _check(gate(), request.tool_call)
         if verdict is not None and verdict.decision == Decision.ASK:
             # One that can be tried first is asked about by the middleware, if it has to be.
             return not verdict.trial
-        return ask_for_edits and request.tool_call["name"] in FILE_WRITE_TOOLS
+        return ask_for_edits() and request.tool_call["name"] in FILE_WRITE_TOOLS
 
     def describe(tool_call, state, runtime) -> str:
-        verdict = _check(gate, tool_call)
+        verdict = _check(gate(), tool_call)
         if verdict is not None and verdict.decision == Decision.ASK:
             return verdict.request_text()
         return f"{tool_call['name']} `{_path(tool_call)}`"
 
     entry = {"allowed_decisions": _APPROVE, "when": ask, "description": describe}
-    return {tool: dict(entry) for tool in (*_ASKED_TOOLS, *gate.mcp)}
+    return {tool: dict(entry) for tool in (*_ASKED_TOOLS, *mcp)}
 
 
 class Approver(Protocol):
@@ -124,7 +141,8 @@ class PermissionMiddleware(AgentMiddleware):
     """Refuse what the policy refuses, and record every decision.
 
     Args:
-        gate: The policy for this agent and workspace.
+        gate: The policy for this agent and workspace, or a function that returns the one to
+            use now, where the session's mode can change.
         emit: Receives one `permission` event per shell command, and per file call that the
             policy decides.
         asked: True if an approval step in front of this middleware has already asked the
@@ -132,21 +150,28 @@ class PermissionMiddleware(AgentMiddleware):
             approved. Without it nobody can be asked, and `ask` is a refusal.
         approver: Asked when a command fails in the sandbox and could run again with more
             access. Without it the agent gets the failure.
+        answered: Called when an answer of the model has arrived, before its calls are decided.
     """
 
     def __init__(
         self,
-        gate: Gate,
+        gate: Gate | Callable[[], Gate],
         *,
         emit: Callable[..., None] | None = None,
         asked: bool = False,
         approver: Approver | None = None,
+        answered: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
-        self.gate = gate
+        self._gate = gate
+        self._answered = answered or (lambda: None)
         self._emit = emit or (lambda *args, **kwargs: None)
         self.asked = asked
         self.approver = approver
+
+    @property
+    def gate(self) -> Gate:
+        return self._gate if isinstance(self._gate, Gate) else self._gate()
 
     def _refuse(self, request, verdict: Verdict) -> ToolMessage:
         call = request.tool_call
@@ -252,10 +277,14 @@ class PermissionMiddleware(AgentMiddleware):
         return request.override(tools=[_offer_access(tool) for tool in request.tools])
 
     def wrap_model_call(self, request, handler):
-        return handler(self._offer(request))
+        response = handler(self._offer(request))
+        self._answered()
+        return response
 
     async def awrap_model_call(self, request, handler):
-        return await handler(self._offer(request))
+        response = await handler(self._offer(request))
+        self._answered()
+        return response
 
     def _tried(self, request, verdict: Verdict, trial: Trial) -> None:
         call = request.tool_call

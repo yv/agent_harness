@@ -144,6 +144,9 @@ class HarnessServer(AgentServerACP):
         # Likewise what a command may use in the sandbox (`permissions.access`).
         self._granted_access: dict[str, dict[str, frozenset[str]]] = {}
         self._asking: dict[str, asyncio.Lock] = {}
+        # The mode in which the calls of the model's latest answer are decided. The user may
+        # have selected another one since (`SessionMode`).
+        self._deciding_modes: dict[str, str] = {}
         # A checkpointer passed in is taken to be durable, so the client is told it can
         # reopen past sessions. Without one, sessions last only as long as this process.
         self._checkpointer = checkpointer or MemorySaver()
@@ -195,6 +198,7 @@ class HarnessServer(AgentServerACP):
             credentials=workspace.credentials,
             sandbox=workspace.sandbox,
             approver=self,
+            session_mode=self,
             observer=self._display,
             exa_key=self._exa_key,
             path=workspace.path,
@@ -346,13 +350,28 @@ class HarnessServer(AgentServerACP):
 
     # Permission requests ----------------------------------------------------------------
 
-    def _gate(self, session_id: str) -> Gate:
-        """The policy as the session's agent applies it."""
-        cwd = self._session_cwds.get(session_id) or self._cwd
+    def _selected_mode(self, session_id: str) -> str:
         mode = self._session_modes.get(session_id, DEFAULT_MODE)
+        return mode if mode in MODES else DEFAULT_MODE
+
+    def _deciding_mode(self, session_id: str) -> str:
+        return self._deciding_modes.get(session_id) or self._selected_mode(session_id)
+
+    # The `SessionMode` of the orchestrator. It is asked inside the session's graph.
+
+    def follow(self) -> None:
+        session_id = current_thread_id() or ""
+        self._deciding_modes[session_id] = self._selected_mode(session_id)
+
+    def deciding(self) -> str:
+        return self._deciding_mode(current_thread_id() or "")
+
+    def _gate(self, session_id: str) -> Gate:
+        """The policy as the session's agent applies it to the calls that wait."""
+        cwd = self._session_cwds.get(session_id) or self._cwd
         workspace = self._workspace(cwd)
         return self._policy.orchestrator_gate(
-            mode if mode in MODES else DEFAULT_MODE,
+            self._deciding_mode(session_id),
             cwd,
             credentials=workspace.credentials,
             contained=workspace.sandbox is not None,

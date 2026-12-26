@@ -17,6 +17,7 @@ orchestrator; the redaction of `.env` values from output (phase 7); trying comma
 after the merge and waiting for review: stopping programs that the agent started (phase 8), and `chmod` on credential files
 (phase 3). The redirect behind a list of commands (phase 3) was merged on 2026-12-26 (pull request #14).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
+A change of the mode during a turn (phase 4) is built and waits for review.
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -497,7 +498,9 @@ agent. Where it differs from the text above, or decides what the text left open:
 - **An argument that may hide an option** (`find $ARGS`, `sort *`) makes a command with exceptions
   `unknown`.
 - **A command given by path** is looked up only in the standard directories (`/bin/ls`); `./grep` is
-  `unknown`.
+  `unknown`. Since 2026-12-26 also a runner without subcommands in the tool directories of the project (`tool_dirs`):
+  `./node_modules/.bin/tsc` is what `npx tsc` runs, so it is the same `write`, and it is named `tsc`. Programs there that are
+  not such runners stay `unknown`, `npm` too, since `npm ci` gets the network by its name. Waits for review.
 - **The flag `secret`** came with phase 3. Until then `env`, `printenv`, `set` without arguments and
   `export -p` were `unknown`, so that nothing that prints the environment was `read` in the meantime.
 
@@ -642,7 +645,7 @@ network was on, so their content could go to the model provider.
 Found on the way: deepagents offers a **`delete` tool**, which no rule covered; it ran without a question in
 every mode, on policy files too. It is now decided like `rm`.
 
-### Phase 4: ACP and "always allow" [done]
+### Phase 4: ACP and "always allow" [review]
 
 - [x] permission request shows parts and classes; "always allow" keyed by command and subcommand, stored per
   session
@@ -665,6 +668,9 @@ As built (2026-12-25): `HarnessServer` handles the requests itself in place of t
   user rejects a question about a credential, the model gets the reason and the form that works (`--exclude=.env`).
   The orchestrator's prompt says to search with `grep` (the tool), `rg` or `git grep`, which skip ignored files.
 
+- [ ] [review] A change of the mode reaches the running turn (2026-12-26). It used to wait for the next prompt, while the
+  request was built with the new mode: it then gave no reason and offered "always allow `execute`". Now the mode is taken
+  over with each answer of the model, and all calls of that answer are asked about and run in it. An open request stays.
 - [x] names for "always allow" that say what the command does
 
 Changed on 2026-12-25. For a program that is not in the tables the name was the program and the next word, or the program alone if an option

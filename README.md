@@ -134,6 +134,9 @@ when the tables cannot tell), and the mode decides what is asked:
 | other commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
 | anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`) | ask | ask | ask |
 
+You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already
+made, and requests that are open, stay in the mode in which they were made.
+
 A request says which part of the command it is about. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and
 credentials. For `kubectl`, `aws`, `gh` and `hf` the name includes the context, profile or repository if the
