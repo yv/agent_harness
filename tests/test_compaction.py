@@ -256,6 +256,32 @@ async def test_reasoning_counts_for_what_is_kept(tmp_path):
     assert event["tokens_after"] > 10_000
 
 
+@pytest.mark.parametrize("model", ["anthropic/claude-sonnet-5.6", "deepseek/deepseek-v4.1-flash"])
+async def test_signed_reasoning_from_before_a_compaction_is_not_sent_back(tmp_path, model):
+    """Claude refuses reasoning once the conversation before it has changed."""
+    s = Session(tmp_path, [], small_bundle(remind_before=0))
+    replies = [s.read(0, AT + 1), s.read(1, BASE), reply(AIMessage("done"), BASE)]
+    for number, message in enumerate(replies):
+        message.response_metadata["model_name"] = model
+        message.additional_kwargs |= {
+            "reasoning_content": f"thought {number}",
+            "reasoning_details": [{"type": "reasoning.text", "text": "t", "signature": "s"}],
+        }
+    s.model.replies += [replies[0], AIMessage("SUMMARY"), *replies[1:]]
+    await s.say("FIRST")
+
+    def thoughts(messages):
+        kept = [m.additional_kwargs for m in messages if m.type == "ai"]
+        assert all(("reasoning_content" in k) == ("reasoning_details" in k) for k in kept)
+        return [k.get("reasoning_content") for k in kept]
+
+    summary, after, later = s.model.seen[1:]
+    first = None if "claude" in model else "thought 0"
+    assert thoughts(summary) == ["thought 0"]  # nothing has changed yet
+    assert thoughts(after) == [first]
+    assert thoughts(later) == [first, "thought 1"]
+
+
 def test_count_of_reasoning():
     plain = AIMessage("x" * 400)
     base = count_tokens([plain])

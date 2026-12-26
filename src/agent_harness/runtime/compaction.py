@@ -85,6 +85,25 @@ def _reasoning_tokens(message: AnyMessage) -> int:
     return reported or len(str(kept.get("reasoning_content") or "")) // CHARS_PER_TOKEN
 
 
+def _unbound(message: AnyMessage) -> AnyMessage:
+    """A message kept from before a summary, without Claude's reasoning.
+
+    Claude signs its reasoning together with the conversation before it, and refuses a request
+    where that has changed. deepagents removes such reasoning from the content of a message;
+    OpenRouter's package keeps it beside the content. Other models get theirs back.
+    """
+    kept = message.additional_kwargs
+    details = kept.get("reasoning_details")
+    if not isinstance(message, AIMessage) or not details:
+        return message
+    model = str(message.response_metadata.get("model_name", "")).lower()
+    formats = [str(d.get("format") or "") for d in details if isinstance(d, dict)]
+    if "claude" not in model and not any(f.startswith("anthropic") for f in formats):
+        return message
+    rest = {k: v for k, v in kept.items() if k not in ("reasoning_details", "reasoning_content")}
+    return message.model_copy(update={"additional_kwargs": rest})
+
+
 class SummaryFailed(RuntimeError):
     """No usable summary was written."""
 
@@ -177,7 +196,15 @@ class CompactionMiddleware(SummarizationMiddleware):
         resting = failed_at is not None and len(request.messages) < failed_at + RETRY_AFTER
         call = _Call(request, wait=first or resting, tokens=tokens)
 
+        event = request.state.get(SUMMARIZATION_EVENT_KEY) or {}
+        compacted_at = event.get("created_at_index") or 0
+
         async def send(prepared):
+            before = len(request.messages) if call.compacted else compacted_at
+            earlier = {m.id for m in request.messages[:before]}
+            prepared = prepared.override(
+                messages=[_unbound(m) if m.id in earlier else m for m in prepared.messages]
+            )
             if call.compacted:
                 # The reminder has served its purpose, and it is no longer true.
                 await self._report(call, prepared)

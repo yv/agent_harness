@@ -115,6 +115,7 @@ Rules for the edges:
   compaction waits for one call, unless the request would no longer fit the window.
 - **The reminder keeps its place** in the conversation until it is compacted away. Moving or removing it would invalidate the cache behind it.
 - **Tool calls and their results stay together** at the cut.
+- **Claude's reasoning in the messages that are kept is left out**, because it is only valid after the original conversation. Other models get theirs back.
 - **A context overflow reported by the provider** compacts at once, without a reminder.
 - **If the summary call fails** or comes back empty, the turn goes on uncompacted and it is tried again ten messages later, as long as the window allows.
 - **User turns take at most a third of `compact_at`** together. Beyond that the first and the latest stay and the others are in the log;
@@ -242,7 +243,13 @@ The benchmarks we have will rarely reach a compaction, so the trigger is set ver
 - With a tight limit an agent can go round in circles: it checks its notes, is compacted, and checks again before it writes anything. One run did so for 53
   compactions, and OpenCode in two tasks. Whether "Check a statement about the code before you rely on it" in `resume.md` adds to this is not tested.
 - The log was never searched, in 215 compactions.
+- What the code does now has not been run as a whole: the last row used a reminder 5% before, the code has 12.5%, and it estimated the reasoning.
 - One run per task does not show small differences, and 30K says little about 400K. The old version could write its log here because the containers run as root.
+
+**Claude, found while reviewing this run, 2026-12-26.** Claude signs its reasoning together with the conversation before it, and
+[refuses a request](https://platform.claude.com/docs/en/build-with-claude/compaction-thinking-blocks#own-summary) where a summary has replaced that
+conversation. `deepagents` removes such reasoning from the messages that are kept, but not where OpenRouter's package puts it. The `anthropic` set would
+probably have failed at its first compaction. It is removed now, for Claude only; tested with a scripted model, not with Claude.
 
 Known gaps: when the summary on the agent's own prompt fails, `deepagents` asks once more in a separate call, whose cost is in the trace but not in the
 turn's budget. If the model call right after a compaction fails, the compaction is done again and its messages are in the log twice.
