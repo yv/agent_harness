@@ -26,6 +26,21 @@ models_openai:
   strong: openrouter:openai/gpt-6.2-sol
   weak: openrouter:openai/gpt-6-luna
 
+# When a conversation is compacted, in tokens of a whole request: at `compact_at`, or at
+# `max_fill` of the window if that is less. What happens then is up to each agent
+# (`compaction` in harness.yaml). An entry for a model changes what it names; `window` is for
+# models whose window the provider package does not know.
+context:
+  default: {compact_at: 400000, max_fill: 0.8}
+  openrouter:anthropic/claude-sonnet-5.6: {window: 1000000}
+  anthropic:claude-sonnet-5-6: {window: 1000000}
+  # Above 100K input tokens every rate is five times as high, for the whole request.
+  openrouter:anthropic/claude-haiku-5.5: {compact_at: 90000}
+  anthropic:claude-haiku-5-5: {compact_at: 90000}
+  # Above 272K input tokens input and cache cost double, output 1.5 times, for the whole request.
+  openrouter:openai/gpt-6.2-sol: {compact_at: 250000}
+  openrouter:openai/gpt-6-luna: {compact_at: 250000}
+
 # USD per million tokens, from OpenRouter's model list on 2026-12-25. Used only when the
 # provider's response does not report a cost itself (OpenRouter does report one).
 prices:

@@ -15,8 +15,13 @@ mcp: false
 
 budget:
   max_steps: 25
-  max_tokens: 600000
+  max_tokens: 600000   # without input read from the cache
   max_cost_usd: 0.25
+# It hands in what it has; a summary would blur the line numbers it has to report.
+compaction:
+  strategy: report
+  # Also remind it this many steps before max_steps.
+  remind_steps: 4
 loop_guard:
   repeat_limit: 3
 

@@ -40,6 +40,9 @@ class Observer(Protocol):
     async def model_replied(self, run: AgentRun, message: AIMessage) -> None:
         """A model call ended. Its usage is already recorded."""
 
+    async def compacted(self, run: AgentRun, before: int, after: int) -> None:
+        """Older messages were replaced by a summary; the sizes are in tokens."""
+
     async def tool_started(self, run: AgentRun, call: dict[str, Any]) -> None:
         """A tool call begins."""
 
@@ -64,6 +67,9 @@ class ObserverMiddleware(AgentMiddleware):
         from agent_harness.runtime.context import current_thread_id
 
         return self._run or AgentRun(session_id=current_thread_id() or "", **self._fields)
+
+    async def compacted(self, before: int, after: int) -> None:
+        await self.observer.compacted(self._current(), before, after)
 
     async def awrap_model_call(self, request, handler):
         response = await handler(request)

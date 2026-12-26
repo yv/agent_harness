@@ -182,6 +182,19 @@ class SessionDisplay:
             await self._send(run.handoff_id, _usage_update(used, run.context_size, spent))
         await self.show_usage(run.session_id)
 
+    async def compacted(self, run: AgentRun, before: int, after: int) -> None:
+        text = (
+            f"\n\n_The older part of the conversation was summarized: "
+            f"{before / 1000:.0f}K to {after / 1000:.0f}K tokens._\n\n"
+        )
+        await self._send(
+            run.handoff_id or run.session_id,
+            AgentMessageChunk(
+                session_update="agent_message_chunk",
+                content=TextContentBlock(type="text", text=text),
+            ),
+        )
+
     async def tool_started(self, run: AgentRun, call: dict[str, Any]) -> None:
         # The orchestrator's own calls are shown by the server's stream; a report is shown
         # as the subagent's answer.

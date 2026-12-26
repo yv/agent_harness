@@ -7,7 +7,8 @@ role name is an error that names the file, so a bad edit fails here and not mid-
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,13 @@ DEFAULT_BUNDLE = Path(__file__).resolve().parents[3] / "harness"
 
 # The set of models under the plain key `models`; `models_NAME` is called NAME.
 DEFAULT_PROFILE = "default"
+
+# The window that is assumed where neither models.yaml nor the provider package knows it.
+UNKNOWN_WINDOW = 200_000
+
+# Roughly what a request holds right after a compaction besides the latest messages: prompt,
+# tools, user turns and summary.
+PROMPT_AND_SUMMARY = 15_000
 
 STRATEGY_CONDITIONS = (
     "has_stacktrace",
@@ -38,6 +46,8 @@ class BundleError(ValueError):
 
 @dataclass(frozen=True)
 class Budget:
+    """Limits of one run. `max_tokens` leaves out input that was read from the cache."""
+
     max_steps: int
     max_tokens: int | None = None
     max_cost_usd: float | None = None
@@ -89,6 +99,75 @@ class Uses:
 
 
 @dataclass(frozen=True)
+class ContextRule:
+    """When a conversation with a model is compacted, from `context` in models.yaml."""
+
+    compact_at: int
+    # The largest share of the window that may be filled before.
+    max_fill: float
+    # The size of the window, where models.yaml states it.
+    window: int | None = None
+
+    def limit(self, window: int | None) -> int:
+        """The size, in tokens of a whole request, at which to compact."""
+        return min(self.compact_at, int(self.max_fill * (window or UNKNOWN_WINDOW)))
+
+
+CONTEXT_DEFAULT = ContextRule(compact_at=400_000, max_fill=0.8)
+COMPACTION_STRATEGIES = ("summarize", "report", "off")
+
+
+@dataclass(frozen=True)
+class Compaction:
+    """What an agent does when its context gets long. Sizes are in tokens."""
+
+    # `summarize`: replace older messages. `report`: hand in the result. `off`: go on; the
+    # orchestrator is then compacted only when a request no longer fits the window.
+    strategy: str
+    # Earlier than the model's own limit; None to use that.
+    compact_at: int | None
+    remind_before: int
+    # Also remind this many steps before the step limit (`report`).
+    remind_steps: int
+    # The latest user turns that stay word for word; None for all.
+    keep_user_turns: int | None
+    # A longer user turn is cut to its start and end.
+    max_user_turn: int
+    # The latest messages that stay: a number, or a share of `compact_at` below 1, but at
+    # least `keep_recent_min`.
+    keep_recent: int | float
+    keep_recent_min: int
+    history: bool
+
+    def recent(self, compact_at: int) -> int:
+        if self.keep_recent >= 1:
+            return int(self.keep_recent)
+        return max(int(self.keep_recent * compact_at), self.keep_recent_min)
+
+    def fitted(self, limit: int) -> Compaction:
+        """These settings for a model that is to be compacted at `limit`."""
+        at = min(self.compact_at or limit, limit)
+        # With a small limit the prompt and the summary take up much of it. More than a quarter
+        # of the rest, and the next compaction follows within a few calls.
+        most = max(at - PROMPT_AND_SUMMARY, at // 10) // 4
+        remind = min(self.remind_before, most)
+        recent = min(self.recent(at), most)
+        return replace(self, compact_at=at, remind_before=remind, keep_recent=recent)
+
+
+@dataclass(frozen=True)
+class CompactionTexts:
+    """The files under `compaction/`; a subagent can have its own version of each."""
+
+    policy: str
+    reminder: str
+    summary: str
+    resume: str
+    history: str
+    report: str
+
+
+@dataclass(frozen=True)
 class StrategyRule:
     use: tuple[str, ...]
     when: str | None = None
@@ -109,6 +188,8 @@ class SubagentSpec:
     strategy_rules: tuple[StrategyRule, ...]
     strategies: dict[str, str]
     prompt: str
+    compaction: Compaction
+    compaction_texts: CompactionTexts
     uses: Uses = Uses()
 
 
@@ -126,7 +207,14 @@ class Bundle:
     tool_result_max_chars: int
     subagents: dict[str, SubagentSpec]
     tool_descriptions: dict[str, str]
+    # By `provider:model`; `default` holds for the others.
+    context: dict[str, ContextRule]
+    orchestrator_compaction: Compaction
+    compaction_texts: CompactionTexts
     orchestrator_uses: Uses = Uses()
+
+    def context_rule(self, model: str) -> ContextRule:
+        return self.context.get(model, self.context["default"])
 
     def profile(self, name: str | None) -> Profile:
         key = name or DEFAULT_PROFILE
@@ -138,9 +226,8 @@ class Bundle:
 
 def render(template: str, **slots: str) -> str:
     """Fill `{{name}}` slots. Prompts carry named slots only, no logic."""
-    for key, value in slots.items():
-        template = template.replace("{{" + key + "}}", value)
-    return template
+    # In one pass, so that a value which itself holds `{{name}}` stays as it is.
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: slots.get(m[1], m[0]), template)
 
 
 def bundle_hash(path: Path) -> str:
@@ -226,8 +313,110 @@ def _uses(section: _Section, default: Uses) -> Uses:
     )
 
 
-def _load_models(root: Path) -> tuple[dict[str, dict[str, str | None]], dict[str, Price]]:
-    """The model sets by name, with None for a tag that is declared but not filled; prices."""
+def _positive(section: _Section, key: str, default: Any = ..., *, least: int = 1) -> int | None:
+    value = section.take(key, int, default)
+    if value is not None and value is not default and value < least:
+        raise BundleError(f"{section.where}: '{key}' must be at least {least}")
+    return value
+
+
+def _compaction(section: _Section, default: Compaction | None) -> Compaction:
+    """A `compaction` block. What it does not set is as in `default`, if there is one."""
+
+    def known(key: str) -> Any:
+        return getattr(default, key) if default else ...
+
+    strategy = section.take("strategy", str, known("strategy"))
+    if strategy not in COMPACTION_STRATEGIES:
+        raise BundleError(
+            f"{section.where}: unknown strategy '{strategy}' "
+            f"(known: {', '.join(COMPACTION_STRATEGIES)})"
+        )
+    unset = object()
+    turns = section.take("keep_user_turns", (int, str), unset)
+    if turns is unset:
+        turns = default.keep_user_turns if default else None
+    elif turns == "all":
+        turns = None
+    elif not isinstance(turns, int) or turns < 1:
+        raise BundleError(f"{section.where}: 'keep_user_turns' must be 'all' or a number of tokens")
+    recent = section.take("keep_recent", (int, float), known("keep_recent"))
+    if recent <= 0 or (recent > 1 and not isinstance(recent, int)):
+        raise BundleError(
+            f"{section.where}: 'keep_recent' must be a number of tokens, or a share below 1"
+        )
+    result = Compaction(
+        strategy=strategy,
+        compact_at=_positive(section, "compact_at", default.compact_at if default else None),
+        remind_before=_positive(section, "remind_before", known("remind_before"), least=0),
+        remind_steps=_positive(
+            section, "remind_steps", default.remind_steps if default else 0, least=0
+        ),
+        keep_user_turns=turns,
+        max_user_turn=_positive(section, "max_user_turn", known("max_user_turn")),
+        keep_recent=recent,
+        keep_recent_min=_positive(section, "keep_recent_min", known("keep_recent_min"), least=0),
+        history=section.take("history", bool, known("history")),
+    )
+    section.done()
+    return result
+
+
+def _compaction_texts(*directories: Path) -> CompactionTexts:
+    """Each text from the first of the directories that has it."""
+    texts = {}
+    for name in CompactionTexts.__dataclass_fields__:
+        files = [directory / f"{name}.md" for directory in directories]
+        texts[name] = _read(next((f for f in files if f.is_file()), files[-1])).strip()
+    return CompactionTexts(**texts)
+
+
+def _context_rules(section: _Section) -> dict[str, ContextRule]:
+    default = CONTEXT_DEFAULT
+    if "default" in section.remaining():
+        default = _context_rule(section.section("default"), default, window=False)
+    rules = {"default": default}
+    for model in section.remaining():
+        if ":" not in model:
+            raise BundleError(f"{section.where}: '{model}' is not a 'provider:model'")
+        rules[model] = _context_rule(section.section(model), default)
+    section.done()
+    return rules
+
+
+def _context_rule(section: _Section, default: ContextRule, *, window: bool = True) -> ContextRule:
+    rule = ContextRule(
+        compact_at=_positive(section, "compact_at", default.compact_at),
+        max_fill=section.take("max_fill", (int, float), default.max_fill),
+        window=_positive(section, "window", None) if window else None,
+    )
+    section.done()
+    if not 0 < rule.max_fill <= 1:
+        raise BundleError(f"{section.where}: 'max_fill' must be above 0 and at most 1")
+    return rule
+
+
+def _check_compaction(agent: str, compaction: Compaction, model: str, rule: ContextRule) -> None:
+    """Refuse settings that leave nothing to compact, as far as models.yaml tells."""
+    if compaction.strategy == "off":
+        return
+    at = rule.limit(rule.window) if rule.window else rule.compact_at
+    at = min(at, compaction.compact_at or at)
+    needed = compaction.remind_before
+    if compaction.strategy == "summarize":
+        needed += compaction.recent(at)
+    if needed >= at:
+        raise BundleError(
+            f"{agent}: compaction with {model} starts at {at} tokens, but remind_before and "
+            f"keep_recent already need {needed}"
+        )
+
+
+def _load_models(
+    root: Path,
+) -> tuple[dict[str, dict[str, str | None]], dict[str, Price], dict[str, ContextRule]]:
+    """The model sets by name, with None for a tag that is declared but not filled; prices;
+    when to compact."""
     models = _load_yaml(root / "models.yaml")
     sets = {DEFAULT_PROFILE: _model_set(models, "models")}
     for key in models.remaining():
@@ -255,8 +444,9 @@ def _load_models(root: Path) -> tuple[dict[str, dict[str, str | None]], dict[str
             cache_write=section.take("cache_write", number, None),
         )
         section.done()
+    context = _context_rules(_Section(models.take("context", dict, {}), "models.yaml: context"))
     models.done()
-    return sets, prices
+    return sets, prices, context
 
 
 def _model_set(models: _Section, key: str) -> dict[str, str | None]:
@@ -297,7 +487,7 @@ def _profile(
 
 
 def _load_subagent(
-    root: Path, name: str, tool_descriptions: dict[str, str], defaults: Uses
+    root: Path, name: str, tool_descriptions: dict[str, str], defaults: Uses, compaction: Compaction
 ) -> SubagentSpec:
     directory = root / "subagents" / name
     spec = _load_yaml(directory / "subagent.yaml")
@@ -336,6 +526,14 @@ def _load_subagent(
             )
         rules.append(StrategyRule(use=use, when=when))
 
+    block = _Section(spec.take("compaction", dict, {}), f"{where}: compaction")
+    compaction = _compaction(block, compaction)
+    if compaction.strategy == "summarize":
+        raise BundleError(
+            f"{where}: compaction: a subagent cannot use the strategy 'summarize' yet; "
+            "set 'report' or 'off'"
+        )
+
     result = SubagentSpec(
         name=name,
         description=spec.take("description", str).strip(),
@@ -350,6 +548,8 @@ def _load_subagent(
         strategy_rules=tuple(rules),
         strategies=strategies,
         prompt=_read(directory / "prompt.md"),
+        compaction=compaction,
+        compaction_texts=_compaction_texts(directory / "compaction", root / "compaction"),
         uses=_uses(spec, defaults),
     )
     spec.done()
@@ -366,7 +566,7 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
     if manifest.take("schema", int) != 2:
         raise BundleError("harness.yaml: this version reads only schema 2")
 
-    model_sets, prices = _load_models(root)
+    model_sets, prices, context = _load_models(root)
     tool_descriptions = {
         file.stem: file.read_text(encoding="utf-8").strip()
         for file in sorted((root / "tools").glob("*.md"))
@@ -375,11 +575,18 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
         if name not in tool_descriptions:
             raise BundleError(f"bundle file missing: {root / 'tools' / name}.md")
 
+    compaction = _compaction(manifest.section("compaction"), None)
     orchestrator = manifest.section("orchestrator")
     agents = {"orchestrator": _model_tags(orchestrator)}
     orchestrator_budget = _budget(orchestrator.section("budget"))
     orchestrator_repeat_limit = _repeat_limit(orchestrator.section("loop_guard"))
     orchestrator_uses = _uses(orchestrator, Uses())
+    block = _Section(
+        orchestrator.take("compaction", dict, {}), "harness.yaml: orchestrator: compaction"
+    )
+    orchestrator_compaction = _compaction(block, compaction)
+    if orchestrator_compaction.strategy == "report":
+        raise BundleError(f"{block.where}: the strategy 'report' is for subagents")
     orchestrator.done()
     tool_results = manifest.section("tool_results")
     tool_result_max_chars = tool_results.take("max_chars", int)
@@ -390,7 +597,7 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
     subagent_uses = _uses(defaults, Uses())
     defaults.done()
     subagents = {
-        name: _load_subagent(root, name, tool_descriptions, subagent_uses)
+        name: _load_subagent(root, name, tool_descriptions, subagent_uses, compaction)
         for name in manifest.take("subagents", list)
     }
     manifest.done()
@@ -405,6 +612,13 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
             if tag not in model_sets[DEFAULT_PROFILE]:
                 raise BundleError(f"{agent} asks for model tag '{tag}', not listed in models.yaml")
     profiles = {name: _profile(name, models, agents) for name, models in model_sets.items()}
+    compactions = {"orchestrator": orchestrator_compaction} | {
+        name: spec.compaction for name, spec in subagents.items()
+    }
+    for profile in profiles.values():
+        for agent, model in profile.roles.items():
+            rule = context.get(model, context["default"])
+            _check_compaction(agent, compactions[agent], model, rule)
 
     return Bundle(
         path=root,
@@ -418,5 +632,8 @@ def load_bundle(path: str | Path | None = None) -> Bundle:
         tool_result_max_chars=tool_result_max_chars,
         subagents=subagents,
         tool_descriptions=tool_descriptions,
+        context=context,
+        orchestrator_compaction=orchestrator_compaction,
+        compaction_texts=_compaction_texts(root / "compaction"),
         orchestrator_uses=orchestrator_uses,
     )
