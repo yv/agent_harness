@@ -68,7 +68,8 @@ orchestrator or in a `subagent.yaml`, for one:
 
 - `summarize` (orchestrator): the agent is reminded once, 20K tokens before. Then the older messages are replaced by all user
   messages word for word (one above 10K tokens keeps its start and end), the todo list, the names of the changed files, and a
-  summary that the model writes. The latest 40K tokens stay as they are.
+  summary that the model writes. The latest messages stay as they are: a tenth of the limit, but at least 20K
+  tokens where there is room (40K of 400K, 25K of 250K, 19K of 90K).
 - `report` (explorer): it is told four steps before its limit, or 20K tokens before the context limit, to hand in its report.
 - `off`: nothing, until a request no longer fits the window.
 

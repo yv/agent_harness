@@ -25,6 +25,10 @@ DEFAULT_PROFILE = "default"
 # The window that is assumed where neither models.yaml nor the provider package knows it.
 UNKNOWN_WINDOW = 200_000
 
+# Roughly what a request holds right after a compaction besides the latest messages: prompt,
+# tools, user turns and summary.
+PROMPT_AND_SUMMARY = 15_000
+
 STRATEGY_CONDITIONS = (
     "has_stacktrace",
     "has_symbols",
@@ -129,18 +133,25 @@ class Compaction:
     keep_user_turns: int | None
     # A longer user turn is cut to its start and end.
     max_user_turn: int
-    keep_recent: int
+    # The latest messages that stay: a number, or a share of `compact_at` below 1, but at
+    # least `keep_recent_min`.
+    keep_recent: int | float
+    keep_recent_min: int
     history: bool
+
+    def recent(self, compact_at: int) -> int:
+        if self.keep_recent >= 1:
+            return int(self.keep_recent)
+        return max(int(self.keep_recent * compact_at), self.keep_recent_min)
 
     def fitted(self, limit: int) -> Compaction:
         """These settings for a model that is to be compacted at `limit`."""
         at = min(self.compact_at or limit, limit)
-        remind, recent = self.remind_before, self.keep_recent
-        if remind + recent >= at:
-            # A model with a small window that models.yaml says nothing about.
-            # It keeps the share that the defaults keep of 400K: with a quarter, prompt and
-            # summary left so little room that the next compaction followed within a few calls.
-            remind, recent = min(remind, at // 8), min(recent, at // 10)
+        # With a small limit the prompt and the summary take up much of it. More than a quarter
+        # of the rest, and the next compaction follows within a few calls.
+        most = max(at - PROMPT_AND_SUMMARY, at // 10) // 4
+        remind = min(self.remind_before, most)
+        recent = min(self.recent(at), most)
         return replace(self, compact_at=at, remind_before=remind, keep_recent=recent)
 
 
@@ -329,6 +340,11 @@ def _compaction(section: _Section, default: Compaction | None) -> Compaction:
         turns = None
     elif not isinstance(turns, int) or turns < 1:
         raise BundleError(f"{section.where}: 'keep_user_turns' must be 'all' or a number of tokens")
+    recent = section.take("keep_recent", (int, float), known("keep_recent"))
+    if recent <= 0 or (recent > 1 and not isinstance(recent, int)):
+        raise BundleError(
+            f"{section.where}: 'keep_recent' must be a number of tokens, or a share below 1"
+        )
     result = Compaction(
         strategy=strategy,
         compact_at=_positive(section, "compact_at", default.compact_at if default else None),
@@ -338,7 +354,8 @@ def _compaction(section: _Section, default: Compaction | None) -> Compaction:
         ),
         keep_user_turns=turns,
         max_user_turn=_positive(section, "max_user_turn", known("max_user_turn")),
-        keep_recent=_positive(section, "keep_recent", known("keep_recent")),
+        keep_recent=recent,
+        keep_recent_min=_positive(section, "keep_recent_min", known("keep_recent_min"), least=0),
         history=section.take("history", bool, known("history")),
     )
     section.done()
@@ -387,7 +404,7 @@ def _check_compaction(agent: str, compaction: Compaction, model: str, rule: Cont
     at = min(at, compaction.compact_at or at)
     needed = compaction.remind_before
     if compaction.strategy == "summarize":
-        needed += compaction.keep_recent
+        needed += compaction.recent(at)
     if needed >= at:
         raise BundleError(
             f"{agent}: compaction with {model} starts at {at} tokens, but remind_before and "

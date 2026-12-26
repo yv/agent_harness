@@ -70,7 +70,8 @@ compaction:
   remind_before: 20000     # tokens before the trigger; 0 for no reminder
   keep_user_turns: all     # all | a number of tokens, newest first
   max_user_turn: 10000     # a longer one keeps its start and end (Q3)
-  keep_recent: 40000       # tokens of the latest messages kept as they are
+  keep_recent: 0.1         # latest messages kept as they are: a share of the limit, or a number of tokens
+  keep_recent_min: 20000   # at least this much, for a share
   history: true            # store what is removed, and say where after compacting
 ```
 
@@ -84,8 +85,14 @@ compaction:
 - The orchestrator takes a `compaction:` block of its own under `orchestrator:`. A key that is not set comes from the level above.
 - An agent can set `compact_at` to compact earlier than its model does, never later.
 - As everywhere in the bundle, an unknown key or a value that cannot work (`remind_before` + `keep_recent` ≥ `compact_at`) is an error on load.
-- `keep_recent: 40000` is a guess between Codex (20K) and today's 105K.
-- Where the defaults do not fit a small window, a tenth of `compact_at` is kept, the same share as 40K of 400K, and the reminder comes an eighth before.
+- `keep_recent` is a tenth of the limit, but at least 20K. A tenth alone would be 9K at 90K, a few tool results. Neither it nor `remind_before` is more than
+  a quarter of what is left after 15K for prompt, tools and summary (prompt and tools alone are about 5K); more than that, and the next compaction follows within a few calls.
+
+  | Limit | 400K | 250K | 160K | 90K | 60K | 30K |
+  |---|---|---|---|---|---|---|
+  | Kept | 40K | 25K | 20K | 18.8K | 11.3K | 3.8K |
+  | Reminder before | 20K | 20K | 20K | 18.8K | 11.3K | 3.8K |
+
 - Sizes include the reasoning that is sent back with the replies: as the provider counted it, else estimated.
 
 The texts are files, so that they are part of the bundle hash and can be compared in evals: `policy.md`, `reminder.md`, `summary.md`,
@@ -115,7 +122,11 @@ Rules for the edges:
   compaction waits for one call, unless the request would no longer fit the window.
 - **The reminder keeps its place** in the conversation until it is compacted away. Moving or removing it would invalidate the cache behind it.
 - **Tool calls and their results stay together** at the cut.
-- **Claude's reasoning in the messages that are kept is left out**, because it is only valid after the original conversation. Other models get theirs back.
+- **Claude's reasoning is kept only for an unchanged prefix.** It is valid only after exactly the conversation it was written in. The prefix that a compaction leaves
+  unchanged is the system prompt and the tools, so all reasoning from before it is left out, that in the latest messages included, and does not count for `keep_recent`.
+  Reasoning written afterwards stays. A longer prefix, such as the first steps, would keep the oldest reasoning, which helps least, and take its room for good.
+  The summary is written while all reasoning is still valid and readable, so `summary.md` asks for the conclusions that are found only there.
+- **Other models get the reasoning in the latest messages back.** Leaving it out everywhere would make room, but is not known to be accepted by every provider.
 - **A context overflow reported by the provider** compacts at once, without a reminder.
 - **If the summary call fails** or comes back empty, the turn goes on uncompacted and it is tried again ten messages later, as long as the window allows.
 - **User turns take at most a third of `compact_at`** together. Beyond that the first and the latest stay and the others are in the log;
@@ -243,7 +254,8 @@ The benchmarks we have will rarely reach a compaction, so the trigger is set ver
 - With a tight limit an agent can go round in circles: it checks its notes, is compacted, and checks again before it writes anything. One run did so for 53
   compactions, and OpenCode in two tasks. Whether "Check a statement about the code before you rely on it" in `resume.md` adds to this is not tested.
 - The log was never searched, in 215 compactions.
-- What the code does now has not been run as a whole: the last row used a reminder 5% before, the code has 12.5%, and it estimated the reasoning.
+- What the code does now has not been run as a whole: the last row kept 10%, with a reminder 5% before, the code has 12.5% for
+  both at 30K, and the run estimated the reasoning.
 - One run per task does not show small differences, and 30K says little about 400K. The old version could write its log here because the containers run as root.
 
 **Claude, found while reviewing this run, 2026-12-26.** Claude signs its reasoning together with the conversation before it, and

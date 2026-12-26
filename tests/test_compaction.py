@@ -282,6 +282,27 @@ async def test_signed_reasoning_from_before_a_compaction_is_not_sent_back(tmp_pa
     assert thoughts(later) == [first, "thought 1"]
 
 
+async def test_reasoning_that_is_left_out_makes_room_for_messages(tmp_path):
+    kept = {}
+    for model in ("anthropic/claude-sonnet-5.6", "deepseek/deepseek-v4.1-flash"):
+        directory = tmp_path / model.split("/")[0]
+        directory.mkdir()
+        s = Session(directory, [], small_bundle(remind_before=0, keep_recent=9_000))
+        replies = [s.read(395 + n, BASE if n < 4 else AT + 1) for n in range(5)]
+        for message in replies:
+            message.response_metadata["model_name"] = model
+            message.additional_kwargs |= {
+                "reasoning_content": "x" * 12_000,
+                "reasoning_details": [{"type": "reasoning.text", "signature": "s"}],
+            }
+        s.model.replies += [s.read(0, BASE), *replies, AIMessage("SUMMARY")]
+        s.model.replies += [reply(AIMessage("done"), BASE)]
+        await s.say("FIRST " + "z" * 40_000)
+        kept[model] = sum(m.type == "ai" for m in s.model.seen[-1])
+    claude, deepseek = kept.values()
+    assert claude > deepseek
+
+
 def test_count_of_reasoning():
     plain = AIMessage("x" * 400)
     base = count_tokens([plain])
@@ -402,7 +423,27 @@ def test_packaged_settings():
     # A model with a very small window still has something left to compact.
     small = settings.fitted(default.limit(32_000))
     assert small.remind_before + small.keep_recent < small.compact_at == 25_600
-    assert small.keep_recent == 2_560
+
+
+@pytest.mark.parametrize(
+    ("limit", "keep", "remind"),
+    [
+        (400_000, 40_000, 20_000),
+        (250_000, 25_000, 20_000),
+        (160_000, 20_000, 20_000),  # the least, where a tenth would be less
+        (90_000, 18_750, 18_750),
+        (60_000, 11_250, 11_250),  # a quarter of what prompt and summary leave
+        (30_000, 3_750, 3_750),
+        (10_000, 250, 250),
+    ],
+)
+def test_what_is_kept_fits_the_limit(limit, keep, remind):
+    settings = load_bundle().orchestrator_compaction
+    fitted = settings.fitted(limit)
+    assert (fitted.keep_recent, fitted.remind_before) == (keep, remind)
+    # A number of tokens is taken as it is, as long as it fits.
+    fixed = dataclasses.replace(settings, keep_recent=15_000).fitted(limit)
+    assert fixed.keep_recent == min(15_000, max(keep, remind))
 
 
 def test_window_from_models_yaml_reaches_the_model(monkeypatch):
@@ -429,7 +470,8 @@ def test_token_budget_leaves_out_cached_input():
         ("harness.yaml", "strategy: summarize", "strategy: forget", "unknown strategy 'forget'"),
         ("harness.yaml", "keep_user_turns: all", "keep_user_turns: some", "keep_user_turns"),
         ("harness.yaml", "history: true", "histroy: true", "missing 'history'"),
-        ("harness.yaml", "keep_recent: 40000", "keep_recent: 390000", "already need 410000"),
+        ("harness.yaml", "keep_recent: 0.1", "keep_recent: 390000", "already need 410000"),
+        ("harness.yaml", "keep_recent: 0.1", "keep_recent: 1.5", "a share below 1"),
         ("models.yaml", "max_fill: 0.8", "max_fill: 80", "max_fill"),
         ("models.yaml", "{window: 1000000}", "{windw: 1000000}", "unknown key(s) windw"),
         ("subagents/explorer/subagent.yaml", "strategy: report", "strategy: summarize", "yet"),

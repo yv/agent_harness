@@ -252,6 +252,10 @@ class CompactionMiddleware(SummarizationMiddleware):
             return False  # the caller still compacts if the request does not fit the window
         return call.tokens >= self.settings.compact_at
 
+    def _determine_cutoff_index(self, messages: list[AnyMessage]) -> int:
+        # What is not sent back takes no room, so more of the latest messages can stay.
+        return super()._determine_cutoff_index([_unbound(m) for m in messages])
+
     def _with_reminder(self, messages: list[AnyMessage], anchor: str | None) -> list[AnyMessage]:
         """The reminder keeps its place: moving it would invalidate the cache behind it."""
         if anchor is None:

@@ -4,6 +4,9 @@ will not see again.
 Carried over without you, so do not repeat it: the user's messages word for word, the todo list,
 and the names of the files that were changed with the file tools.
 
+Not carried over: your reasoning, that of the latest steps included. A conclusion that you only
+thought and never wrote down is lost unless you write it here.
+
 Write down, under these headings, and leave out a heading that has nothing under it:
 
 ## Goal

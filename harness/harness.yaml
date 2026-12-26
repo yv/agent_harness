@@ -42,8 +42,11 @@ compaction:
   # longer than max_user_turn keeps its start and end.
   keep_user_turns: all
   max_user_turn: 10000
-  # The latest messages that stay as they are.
-  keep_recent: 40000
+  # The latest messages that stay as they are: a share of the limit, but at least
+  # keep_recent_min tokens; or a number of tokens. This and remind_before are lowered where the
+  # limit is so small that prompt and summary would leave little room.
+  keep_recent: 0.1
+  keep_recent_min: 20000
   # Store what is removed where the agent can search it. It is told so after a compaction.
   history: true
 
