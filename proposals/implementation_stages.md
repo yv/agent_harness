@@ -3,7 +3,7 @@ title: Implementation stages for SPEC.md
 kind: plan
 status: active
 created: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 ---
 # Implementation stages for SPEC.md
 
@@ -103,6 +103,8 @@ As built (2026-12-25):
 - The todo list is back. deepagents had stopped adding it while the prompt still asked for it.
 - `web_search` and `web_fetch` use the Exa API and are offered to every agent, only if `EXA_API_KEY` is configured.
   The benchmark never offers them. Tested against a scripted service, not yet with a real key.
+- A turn no longer ends after 80 model calls (2026-12-26): every 80 calls the orchestrator is told to update its plan, delegate reading
+  and combine calls, and goes on. It ends at 400 calls, 4M tokens or, in an interactive session, $2, and `continue` starts the count anew. Tested with scripted models only.
 
 ## Stage 6: issue-resolution workflow [todo]
 

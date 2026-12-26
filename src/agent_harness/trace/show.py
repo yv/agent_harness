@@ -169,6 +169,7 @@ def show_session(reference: str, *, events: bool = False) -> int:
         if e["type"]
         in (
             "budget",
+            "check_in",
             "loop_guard",
             "contract_repair",
             "error",

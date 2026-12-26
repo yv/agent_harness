@@ -31,11 +31,15 @@ def choose_strategies(spec: SubagentSpec, held: set[str]) -> tuple[str, ...]:
 
 
 class ExplorerImpl:
+    writes = False
     submission = ExplorerSubmission
     submit_description = (
         "Submit your final report and end the task. Call it exactly once, when you have read "
         "the code that answers the question or when you are told to stop."
     )
+
+    def scope(self, ctx: HarnessContext, task: BaseModel) -> tuple[str, ...] | None:
+        return None
 
     def tools(self, ctx: HarnessContext, spec: SubagentSpec, tracker: RunTracker) -> list[BaseTool]:
         tools = []

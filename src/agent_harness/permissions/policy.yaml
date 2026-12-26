@@ -76,8 +76,10 @@ orchestrator:
     protected: refuse
     git_config: refuse
 
-# Shell profile of each subagent: none | read | scratch. A subagent that is not listed has
-# `none`. `scratch` applies only where the subagent works in a scratch copy of the workspace;
+# Shell profile of each subagent: none | read | files | scratch. A subagent that is not listed has
+# `none`. `files` also runs what writes or cannot be classified, in a sandbox where only the files
+# of the task can be written; without a sandbox it is `read`. `scratch` applies only where the subagent works in a scratch copy of the workspace;
 # in the user's workspace it falls back to `read`.
 subagents:
   explorer: none
+  worker: files

@@ -1,0 +1,28 @@
+name: worker
+# It writes code, so it gets the model of the orchestrator.
+model: [strong]
+input: WorkerTask
+output: WorkReport
+description: >-
+  Carries out one self-contained portion of a change: reads what it needs, edits the files you name
+  and runs a check. Any kind of change, such as a new module with its tests or moving code. It does
+  not see the conversation. Returns a summary, the files that changed and the outcome of the check.
+
+# The first ones are described by deepagents, the code search tools in tools/.
+tools: [read_file, write_file, edit_file, glob, grep, execute, outline, find_symbol, find_references]
+
+mcp: false
+
+budget:
+  max_steps: 40
+  max_tokens: 1000000   # without input read from the cache
+  max_cost_usd: 1.00
+compaction:
+  strategy: report
+  # Also remind it this many steps before max_steps.
+  remind_steps: 6
+loop_guard:
+  repeat_limit: 3
+
+# Longest summary handed back to the orchestrator.
+summary_max_chars: 1500

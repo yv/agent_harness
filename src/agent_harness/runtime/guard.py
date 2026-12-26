@@ -34,6 +34,8 @@ class RunTracker:
     loop_warned: bool = False
     stop_reason: str | None = None
     final_requested: bool = False
+    # Model calls made when the agent was last told to review its plan.
+    checked_in: int = 0
     repairs: int = 0
     submission: Any = None
     # Line spans tool output has shown, per file, and the spans read in full.
@@ -89,6 +91,7 @@ class GuardMiddleware(AgentMiddleware):
         compaction: For an agent with the strategy `report`: it is reminded before its step
             limit and before `compact_at`, and stopped at `compact_at` as by the budget.
         reminder: The text of that reminder.
+        stop_hint: Added to the notice that ends a run without `final_tool`.
         per_turn: Reset the tracker when a run starts (for an agent that lives across turns).
         mutating_tools: Tools that change something, besides `MUTATING_TOOLS`.
     """
@@ -109,6 +112,7 @@ class GuardMiddleware(AgentMiddleware):
         mutating_tools: frozenset[str] = frozenset(),
         compaction: Compaction | None = None,
         reminder: str = "",
+        stop_hint: str = "",
     ) -> None:
         super().__init__()
         self.tracker = tracker
@@ -125,6 +129,7 @@ class GuardMiddleware(AgentMiddleware):
         reports = compaction is not None and compaction.strategy == "report"
         self.compaction = compaction if reports else None
         self.reminder = reminder
+        self.stop_hint = stop_hint
 
     # Run start -------------------------------------------------------------------------
 
@@ -169,7 +174,8 @@ class GuardMiddleware(AgentMiddleware):
         # No tool calls in the reply ends the agent loop.
         if self.final_tool:
             return AIMessage(content="")
-        return AIMessage(content=f"Stopped before finishing: {tracker.stop_reason}.")
+        notice = f"Stopped before finishing: {tracker.stop_reason}."
+        return AIMessage(content=f"{notice} {self.stop_hint}".rstrip())
 
     def _context_full(self) -> str | None:
         if self.compaction is None or self.tracker.context < self.compaction.compact_at:
@@ -301,3 +307,42 @@ class GuardMiddleware(AgentMiddleware):
         if refused is not None:
             return refused
         return self._after_tool(request, await handler(request))
+
+
+class CheckInMiddleware(AgentMiddleware):
+    """Have an agent review its plan every `budget.check_in_every` model calls, and go on.
+
+    The note becomes part of the conversation, so that it keeps its place and the cache behind
+    it holds. Apart from `GuardMiddleware`, because the hook is one more graph step per call.
+    """
+
+    def __init__(
+        self,
+        tracker: RunTracker,
+        *,
+        budget: Budget,
+        text: str,
+        emit: Callable[..., None] | None = None,
+    ) -> None:
+        super().__init__()
+        self.tracker = tracker
+        self.budget = budget
+        self.text = text
+        self._emit = emit or (lambda *args, **kwargs: None)
+
+    def before_model(self, state, runtime):
+        tracker, every = self.tracker, self.budget.check_in_every
+        steps = tracker.usage.llm_calls
+        if not every or steps - tracker.checked_in < every:
+            return None
+        if tracker.stop_reason or tracker.over_budget(self.budget):
+            return None
+        tracker.checked_in = steps
+        self._emit("check_in", steps=steps, usage=tracker.usage)
+        # With this source the ACP server does not show it, neither live nor on a reload.
+        source = {"lc_source": "local_context"}
+        note = HumanMessage(render(self.text, steps=str(steps)), additional_kwargs=source)
+        return {"messages": [note]}
+
+    async def abefore_model(self, state, runtime):
+        return self.before_model(state, runtime)

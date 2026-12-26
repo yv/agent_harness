@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 from deepagents import create_deep_agent
-from deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend
+from deepagents.backends import CompositeBackend, FilesystemBackend
 from langchain.agents.middleware import TodoListMiddleware
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.graph.state import CompiledStateGraph
@@ -14,16 +14,17 @@ from langgraph.types import Checkpointer
 
 import agent_harness.subagents  # noqa: F401 - registers the subagent implementations
 from agent_harness.bundle import render
-from agent_harness.models import context_size, shell_env
+from agent_harness.models import context_size
 from agent_harness.permissions import Effect
 from agent_harness.runtime.compaction import CompactionMiddleware
 from agent_harness.runtime.context import HarnessContext
-from agent_harness.runtime.guard import GuardMiddleware, RunTracker
+from agent_harness.runtime.guard import CheckInMiddleware, GuardMiddleware, RunTracker
 from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
-from agent_harness.runtime.sandbox import PlainShellBackend, SandboxedShellBackend, can_try
-from agent_harness.runtime.subagent import delegation_tool
+from agent_harness.runtime.sandbox import can_try
+from agent_harness.runtime.shell import shell_backend
+from agent_harness.runtime.subagent import IMPLS, delegation_tool
 from agent_harness.runtime.web import web_tools
 from agent_harness.trace import AGENT_KEY, MODEL_KEY
 
@@ -37,19 +38,7 @@ MODES: dict[str, dict[str, Any]] = {
 }
 DEFAULT_MODE = "ask"
 ORCHESTRATOR = "orchestrator"
-
-
-def shell_backend(ctx: HarnessContext) -> LocalShellBackend:
-    """The orchestrator's files and shell, in the sandbox of the session if it has one."""
-    # Real paths, not a virtual root: the client opens files by the paths in tool calls,
-    # and relative paths (as in subagent evidence) resolve against the workspace.
-    env = shell_env() | ctx.processes.environment
-    if ctx.path:
-        env["PATH"] = ctx.path
-    options: dict[str, Any] = {"root_dir": str(ctx.cwd), "virtual_mode": False, "env": env}
-    if ctx.sandbox is None:
-        return PlainShellBackend(**options)
-    return SandboxedShellBackend(**options, sandbox=ctx.sandbox)
+STOP_HINT = "Send `continue` to go on from here; the limits then count anew."
 
 
 def build_orchestrator(
@@ -68,14 +57,20 @@ def build_orchestrator(
     bundle = ctx.bundle
     model_spec = ctx.models.spec(ORCHESTRATOR)
     tracker = RunTracker()
+    budget = bundle.orchestrator_budget
+    if ctx.permissions is not None:
+        # A run without a user, such as a benchmark: nobody could decide to spend more.
+        budget = replace(budget, max_cost_usd=None)
     mcp = ctx.capabilities.mcp_effects(bundle.orchestrator_uses)
+
+    writers = frozenset(name for name in bundle.subagents if IMPLS[name].writes)
 
     def emit(kind: str, **payload: Any) -> None:
         ctx.emit(kind, agent=ORCHESTRATOR, **payload)
 
     guard = GuardMiddleware(
         tracker,
-        budget=bundle.orchestrator_budget,
+        budget=budget,
         repeat_limit=bundle.orchestrator_repeat_limit,
         max_result_chars=bundle.tool_result_max_chars,
         price=bundle.prices.get(model_spec),
@@ -83,7 +78,9 @@ def build_orchestrator(
         hidden_tools=frozenset({"task"}),
         emit=emit,
         per_turn=True,
-        mutating_tools=frozenset(name for name, effect in mcp.items() if effect != Effect.READ),
+        stop_hint=STOP_HINT if ctx.permissions is None else "",
+        mutating_tools=writers
+        | frozenset(name for name, effect in mcp.items() if effect != Effect.READ),
     )
     if ctx.permissions is not None:
         if ctx.permissions == "liberal" and not ctx.sandboxed:
@@ -123,6 +120,7 @@ def build_orchestrator(
             lambda: gates[deciding()],
             ask_for_edits=lambda: MODES[deciding()]["ask_for_edits"],
             mcp=gate.mcp,
+            writers=writers,
         )
         permissions = PermissionMiddleware(
             lambda: gates[deciding()],
@@ -155,6 +153,12 @@ def build_orchestrator(
     middleware = [
         *([observer] if observer else []),
         guard,
+        CheckInMiddleware(
+            tracker,
+            budget=budget,
+            text=bundle.orchestrator_check_in,
+            emit=emit,
+        ),
         permissions,
         TodoListMiddleware(),
         # Takes the place of deepagents' own, which goes by the same name.
@@ -164,9 +168,7 @@ def build_orchestrator(
             settings=compaction,
             texts=bundle.compaction_texts,
             history_dir=ctx.history_dir,
-            stopping=lambda: bool(
-                tracker.stop_reason or tracker.over_budget(bundle.orchestrator_budget)
-            ),
+            stopping=lambda: bool(tracker.stop_reason or tracker.over_budget(budget)),
             emit=emit,
             compacted=observer.compacted if observer else None,
         ),

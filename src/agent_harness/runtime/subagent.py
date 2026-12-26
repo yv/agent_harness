@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import json
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Protocol
 
@@ -25,9 +27,10 @@ from pydantic import BaseModel
 from agent_harness.bundle import SubagentSpec, render
 from agent_harness.contracts import CONTRACTS, SubagentResult
 from agent_harness.models import context_size
-from agent_harness.permissions import EXECUTE
+from agent_harness.permissions import EXECUTE, Gate
 from agent_harness.runtime.context import HarnessContext, current_thread_id
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
+from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import AgentRun, ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware
 from agent_harness.runtime.web import web_tools
@@ -42,13 +45,20 @@ class Prepared:
 
     message: str
     notes: dict[str, Any] = field(default_factory=dict)
+    # What `finish` compares with; not in the trace.
+    before: Any = None
 
 
 class SubagentImpl(Protocol):
     """The code-side half of a subagent."""
 
+    # Whether it changes the workspace. Only one such run goes on at a time.
+    writes: bool
     submission: type[BaseModel]
     submit_description: str
+
+    def scope(self, ctx: HarnessContext, task: BaseModel) -> tuple[str, ...] | None:
+        """The real paths that a run on this task may write; None if it does not write."""
 
     def tools(self, ctx: HarnessContext, spec: SubagentSpec, tracker: RunTracker) -> list[BaseTool]:
         """Tools for one run. They report what they showed through the tracker."""
@@ -69,7 +79,8 @@ class SubagentImpl(Protocol):
         tracker: RunTracker,
         prepared: Prepared,
     ) -> SubagentResult:
-        """Build the result from `tracker.submission`, or a fallback when there is none."""
+        """Build the result from `tracker.submission`, or a fallback when there is none. Runs in
+        a thread, or is awaited if it is a coroutine function."""
 
 
 IMPLS: dict[str, SubagentImpl] = {}
@@ -77,6 +88,18 @@ IMPLS: dict[str, SubagentImpl] = {}
 
 def register(name: str, impl: SubagentImpl) -> None:
     IMPLS[name] = impl
+
+
+def subagent_gate(ctx: HarnessContext, name: str, writable: tuple[str, ...] | None) -> Gate:
+    """The permissions of a subagent. It is never asked for: its shell profile allows or refuses."""
+    return ctx.policy.subagent_gate(
+        name,
+        ctx.cwd,
+        liberal=ctx.permissions == "liberal",
+        credentials=ctx.credentials,
+        sandboxed=ctx.sandboxed,
+        writable=writable,
+    )
 
 
 def _submit_tool(impl: SubagentImpl, tracker: RunTracker) -> BaseTool:
@@ -135,7 +158,7 @@ async def run_subagent(
         handoff_id=handoff_id,
         tool_call_id=tool_call_id,
         description=spec.description,
-        task=str(getattr(task, "question", "")),
+        task=str(getattr(task, "question", None) or getattr(task, "goal", "")),
     )
     if observer is not None:
         await observer.subagent_started(run)
@@ -146,9 +169,12 @@ async def run_subagent(
         run = dataclasses.replace(run, context_size=context_size(model))
         if observer is not None:
             await observer.subagent_prompted(run, prepared.message)
+        budget = spec.budget
+        if ctx.permissions is not None:
+            budget = dataclasses.replace(budget, max_cost_usd=None)  # as for the orchestrator
         guard = GuardMiddleware(
             tracker,
-            budget=spec.budget,
+            budget=budget,
             repeat_limit=spec.repeat_limit,
             max_result_chars=ctx.bundle.tool_result_max_chars,
             price=ctx.bundle.prices.get(model_spec),
@@ -157,15 +183,8 @@ async def run_subagent(
             compaction=ctx.models.compaction(spec.name, spec.compaction, model),
             reminder=spec.compaction_texts.report,
         )
-        # A subagent is never asked for: its shell profile allows or refuses. Without a
-        # profile it has no shell at all.
-        gate = ctx.policy.subagent_gate(
-            name,
-            ctx.cwd,
-            liberal=ctx.permissions == "liberal",
-            credentials=ctx.credentials,
-            sandboxed=ctx.sandboxed,
-        )
+        # Without a shell profile it has no shell at all.
+        gate = subagent_gate(ctx, name, impl.scope(ctx, task))
         tools = impl.tools(ctx, spec, tracker)
         if gate.profile == "none":
             tools = [tool for tool in tools if tool.name != EXECUTE]
@@ -174,10 +193,14 @@ async def run_subagent(
         middleware = [guard, PermissionMiddleware(gate, emit=emit)]
         if observer is not None:
             middleware.insert(0, ObserverMiddleware(observer, run))
+        prompt = render(spec.prompt, cwd=str(ctx.cwd))
+        if spec.project_instructions:
+            rules = project_instructions(spec.project_instructions, ctx.cwd, gate)
+            prompt = "\n\n".join(part for part in (prompt, rules) if part)
         graph = create_agent(
             model,
             tools=[*tools, *web_tools(ctx, tracker, emit), _submit_tool(impl, tracker)],
-            system_prompt=render(spec.prompt, cwd=str(ctx.cwd)),
+            system_prompt=prompt,
             middleware=middleware,
             # A subagent run is one unit; its state is not checkpointed with the session.
             checkpointer=False,
@@ -200,7 +223,10 @@ async def run_subagent(
         if thread_id:
             run_config["metadata"]["thread_id"] = thread_id
         await graph.ainvoke({"messages": [HumanMessage(content=prepared.message)]}, run_config)
-        result = await asyncio.to_thread(impl.finish, ctx, spec, task, tracker, prepared)
+        if inspect.iscoroutinefunction(impl.finish):
+            result = await impl.finish(ctx, spec, task, tracker, prepared)
+        else:
+            result = await asyncio.to_thread(impl.finish, ctx, spec, task, tracker, prepared)
     except asyncio.CancelledError:
         if observer is not None:
             await observer.subagent_ended(run, None)
@@ -250,6 +276,8 @@ def render_handoff(result: SubagentResult) -> str:
     if result.stop_reason and result.status != "ok":
         lines[0] += f" ({result.stop_reason})"
     lines += ["", result.summary]
+    if result.details:
+        lines += ["", *result.details]
     if result.evidence:
         lines += ["", "Evidence:"]
         for item in result.evidence:
@@ -266,10 +294,13 @@ def delegation_tool(
 ) -> BaseTool:
     """The orchestrator's tool for one subagent. Its arguments are the subagent's task."""
     contract = CONTRACTS[spec.input]
+    # Calls of one step run at the same time; two that write take turns.
+    turn = asyncio.Lock() if IMPLS[spec.name].writes else nullcontext()
 
     async def delegate(tool_call_id: Annotated[str, InjectedToolCallId], **kwargs: Any) -> str:
         task = contract.model_validate(kwargs)
-        result = await run_subagent(ctx, spec.name, task, tool_call_id=tool_call_id)
+        async with turn:
+            result = await run_subagent(ctx, spec.name, task, tool_call_id=tool_call_id)
         if parent is not None:
             # A turn's budget covers what it delegated.
             tool_calls = parent.usage.tool_calls
