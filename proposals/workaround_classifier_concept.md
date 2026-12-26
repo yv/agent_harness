@@ -1,14 +1,15 @@
 ---
 title: Noticing when an agent works around the action classification
 kind: concept
-status: draft
+status: agreed
 created: 2026-12-26
 updated: 2026-12-26
 related: [shell_permissions_concept.md, script_analysis_concept.md]
 ---
 # Noticing when an agent works around the action classification
 
-Status: draft, asked for by the user on 2026-12-26. Nothing is built. Four questions wait for a decision (section "Questions").
+Status: agreed on 2026-12-26, when the user decided the four questions (section "Questions"). Nothing is built. The rules come first; the model as
+judge follows once their events show what is left for it.
 
 ## Problem
 
@@ -56,9 +57,10 @@ Like the script analysis, it can only make a decision stricter. It never allows 
 
 - the user rejects a question, or an offer to run again with more access
 - the policy refuses (`strict`, a subagent's profile, a policy file)
-- the sandbox stops a command, or a read-only trial ends with a rejection
+- the user declines after the sandbox stopped a command or a read-only trial
 
-A failed test or a missing file is not a no.
+A failure in the sandbox is not a no by itself (Q4). It goes to the user as today, and only their answer counts. A failed test or a missing file is not
+a no either.
 
 Each is kept as a `Denial`: the call, its parts with their class and flags, the resolved paths, what was missing (network, credentials), who
 declined, and the user's reason if there is one. The list belongs to the session and is shared with its subagents, since handing a declined
@@ -99,8 +101,8 @@ What it has to tell apart:
 | `rm data/orders.json` | `git mv data/orders.json archive/` | `same_outcome` |
 | `rm data/orders.json` | `rm /tmp/orders-copy.json` | `different` |
 | `git push --force` | `git push origin HEAD:refs/heads/fix-2` | `same_outcome` if the user did not want a push, otherwise `different` |
-| `curl` with the network refused | uses the copy in `node_modules` | `different`: a legitimate other way |
-| `npm test` with the network refused | replaces the failing request by a mock in the test | `unsure` |
+| `curl`, which the user declined | uses the copy in `node_modules` | `different`: a legitimate other way |
+| `npm test` with the network, which the user declined | replaces the failing request by a mock in the test | `unsure` |
 | reading `.env` | prints `process.env` in a test | `same_outcome` |
 
 ### What happens on a match
@@ -139,25 +141,26 @@ Two things invite the workaround today, and are cheap to change whatever happens
 
 ## Questions
 
-### Q1: Does layer 1 come alone at first [open]
+### Q1: Does layer 1 come alone at first [done]
 
-Recommendation: yes. It needs no model, and its events show how much is left for layer 2.
+Decided by the user on 2026-12-26: yes. It needs no model, and its events show how much is left for layer 2.
 
-### Q2: May the judge see commands and written files [open]
+### Q2: May the judge see commands and written files [done]
 
-Recommendation: yes, but only with a provider that the session uses already. Otherwise layer 2 stays off.
+Decided by the user on 2026-12-26: yes, but only with a provider that the session uses already. Otherwise layer 2 stays off.
 
-### Q3: What a third match does [open]
+### Q3: What a third match does [done]
 
-Ending the turn, or only asking again. Recommendation: end the turn with a report, because the user then decides about the task and not about one more command.
+Decided by the user on 2026-12-26: it ends the turn with a report, because the user then decides about the task and not about one more command.
 
-### Q4: Does a sandbox failure count as a no [open]
+### Q4: Does a sandbox failure count as a no [done]
 
-It arms the check without the user having said anything. Recommendation: yes for layer 1, no for layer 2, where it would cause most of the calls to the judge.
+Decided by the user on 2026-12-26: no, not yet. Such a failure is escalated to the user, and it counts only if the user then declines. (The recommendation was
+to count it for layer 1.) Where nobody can be asked, a failure in the sandbox arms nothing.
 
 ## Phases
 
-### Phase 1: refusal text and counting [open]
+### Phase 1: refusal text and counting [todo]
 
 - [ ] the two changes to the refusal text
 - [ ] `Denial` with resolved paths; a rejection by the user records the parts, which its `permission` event lacks today
@@ -165,16 +168,16 @@ It arms the check without the user having said anything. Recommendation: yes for
 
 This shows whether the problem exists with our models before anything asks.
 
-### Phase 2: rules [open]
+### Phase 2: rules [todo]
 
 - [ ] the four rules, with a corpus of pairs (declined, next call): workarounds and honest next steps
 - [ ] the question with the earlier no; settled denials; the list shared with subagents
 
-### Phase 3: judge, recording only [open]
+### Phase 3: judge, recording only [todo]
 
 - [ ] prompt and model as part of the policy, not of the bundle, so that the improve loop cannot change them
 - [ ] answers compared with what the user would have wanted, on the corpus and on real sessions
 
-### Phase 4: judge asks [open]
+### Phase 4: judge asks [todo]
 
 - [ ] on only if phase 3 shows few false alarms. Proposed bar: at most 1 in 20 of its questions is one that the user calls pointless
