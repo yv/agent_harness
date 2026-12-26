@@ -303,6 +303,23 @@ def test_opening_a_credential_file_to_others_is_asked_for():
     assert "`chmod 600 .env`" in verdict.rejection_text()
 
 
+def test_the_headline_says_why_without_repeating_the_command():
+    sources = CredentialSources(("/ws/.env",))
+    gate = default_policy().orchestrator_gate("ask", "/ws", credentials=sources)
+    for command, expected in {
+        "cat .env": "This command exposes credentials.",
+        "chmod 644 .env": "This command lets other users of this machine read `.env`.",
+        "grep -rn KEY . | head": (
+            "This search includes `.env`, so matching lines would show its values."
+        ),
+        # Which part of a longer line it is about.
+        "git status && rm -rf build": "`rm -rf build` is destructive.",
+    }.items():
+        assert gate.check(command).headline() == expected
+    reading = gate.check_call("read_file", {"file_path": "/ws/.env"})
+    assert reading.headline() == "Reading `/ws/.env` exposes credentials."
+
+
 def test_credentials_by_mode():
     policy = default_policy()
     expected = {"ask": "ask", "accept_edits": "ask", "auto": "ask"}

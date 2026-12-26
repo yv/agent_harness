@@ -224,7 +224,8 @@ async def test_a_command_that_writes_is_asked_for_and_then_runs_once(tmp_path):
     client, (result,), events, workspace = await session(tmp_path, [WRITE], ["approve"])
     (request,) = client.requests
     text = request.content[0].content.text
-    assert request.title.startswith("Execute: ") and request.tool_call_id == "c0"
+    assert request.title.startswith("Tried read-only first, and stopped: `python3")
+    assert request.title.endswith(f"Execute: `{WRITE}`") and request.tool_call_id == "c0"
     assert text.startswith("Tried read-only first, and stopped: `python3")
     assert "tried to write" in text and "cannot be classified" in text
     assert "wrote" in result.text and (workspace / "made").read_text() == "x"

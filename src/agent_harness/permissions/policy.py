@@ -314,6 +314,18 @@ class Verdict:
         """What the user is shown with a question."""
         return self.reason or "This command needs approval."
 
+    def headline(self) -> str:
+        """The same in one sentence that goes in front of the command, and does not repeat it."""
+        text = self.request_text()
+        if self.part is not None and self.part.exposure and self.part.exposure.included:
+            text = _included(self.part.exposure)
+        elif self.classification is not None:
+            whole = f"`{_shorten(self.classification.command)}` "
+            if text.startswith(whole):
+                text = f"This command {text.removeprefix(whole)}"
+        text = text[:1].upper() + text[1:]
+        return text if text.endswith(".") else f"{text}."
+
     def rejection_text(self) -> str | None:
         """What the model is told when the user says no: another way, if the policy knows one that
         does not show what the user protects, and otherwise to stop. None for a question that

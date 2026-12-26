@@ -134,7 +134,11 @@ async def test_a_blocked_test_runs_again_with_the_network_if_allowed(tmp_path):
         tmp_path, "network", [run("make test"), run("make test", "c2")], ["approve", "reject"]
     )
     first, second = client.requests
-    assert first.title == "Run again: `make test`" and first.tool_call_id == "c1"
+    assert first.title == (
+        "It failed in the sandbox. This command asks for the network. The command still cannot "
+        "read the credential files or write outside the workspace. Run again: `make test`"
+    )
+    assert first.tool_call_id == "c1"
     assert first.content[0].content.text == (
         "It failed in the sandbox. `make test` asks for the network. The command still cannot "
         "read the credential files or write outside the workspace."
@@ -184,7 +188,8 @@ async def test_a_command_that_may_not_repeat_goes_back_to_the_agent(tmp_path):
     assert "argument `access`" in failed.text and "hunter2" not in failed.text
     # The one question is about the agent's own request.
     (request,) = client.requests
-    assert request.title == "Execute: `make deploy`"
+    assert request.title.startswith("This command asks for the workspace's credential files")
+    assert request.title.endswith(" Execute: `make deploy`")
     assert "goes to the model provider" in request.content[0].content.text
     assert "hunter2" in done.text and runs == 2
 

@@ -131,7 +131,9 @@ async def test_auto_mode_still_asks_before_a_destructive_command(tmp_path):
         mode="auto",
     )
     assert (workspace / "made.txt").exists() and (workspace / "keep.txt").exists()
-    assert [r.title for r in client.requests] == ["Execute: `ls && rm keep.txt`"]
+    assert [r.title for r in client.requests] == [
+        "`rm keep.txt` is destructive. Execute: `ls && rm keep.txt`"
+    ]
     (request,) = events_of(trace, "permission_request")
     assert request["requested"][0]["action_requests"][0]["description"] == (
         "`rm keep.txt` is destructive"
@@ -150,10 +152,12 @@ async def test_several_commands_in_one_model_turn_get_one_question_each(tmp_path
     _model, client, workspace, trace = await session(
         tmp_path, [turn, AIMessage("done")], answers=["approve", "reject"]
     )
-    assert [r.title for r in client.requests] == [
-        "Execute: `touch a.txt`",
-        "Execute: `touch b.txt`",
-    ]
+    assert client.asked_about(
+        [
+            "Execute: `touch a.txt`",
+            "Execute: `touch b.txt`",
+        ]
+    )
     assert (workspace / "a.txt").exists() and not (workspace / "b.txt").exists()
     decisions = {e["command"]: (e["decision"], e["decided_by"]) for e in events_of(trace)}
     assert decisions == {
@@ -180,10 +184,12 @@ async def test_edits_are_asked_in_ask_mode_only_except_for_policy_files(tmp_path
     )
     assert (workspace / "notes.md").read_text() == "hi"
     assert guarded.read_text() == "x: 1\n"
-    assert [r.title for r in client.requests] == [
-        f"Write `{guarded}`",
-        "Execute: `echo 'x: 3' > policy.yaml`",
-    ]
+    assert client.asked_about(
+        [
+            f"Write `{guarded}`",
+            "Execute: `echo 'x: 3' > policy.yaml`",
+        ]
+    )
     reasons = [e["reason"] for e in events_of(trace) if e["decision"] == "reject"]
     assert "is a permission policy file" in reasons[0]
     assert "changes a permission policy file" in reasons[1]
@@ -205,7 +211,8 @@ async def test_request_shows_the_parts_and_offers_always_only_where_it_may(tmp_p
     ]
     model, client, _, _ = await session(tmp_path, replies, answers=["reject"] * 3)
     first, second, third = client.requests
-    assert first.title == "Execute: `ls && touch a.txt && hostname`"
+    assert first.title.startswith("`hostname` cannot be classified")
+    assert first.title.endswith(" Execute: `ls && touch a.txt && hostname`")
     assert first.content[0].content.text == (
         "`hostname` cannot be classified (hostname is not in the tables)\n\n"
         "- `ls`: read\n- `touch a.txt`: write **(asks)**\n- `hostname`: unknown **(asks)**"
@@ -247,12 +254,14 @@ async def test_always_allow_holds_for_the_command_name_and_class(tmp_path):
     _, client, workspace, trace = await session(
         tmp_path, replies, answers=["approve_always", "reject", "reject", "reject"]
     )
-    assert [r.title for r in client.requests] == [
-        "Execute: `git init -q . && touch a.txt`",
-        'Execute: `touch "$X.txt"`',
-        "Execute: `mkdir d`",
-        "Execute: `touch /etc/x`",
-    ]
+    assert client.asked_about(
+        [
+            "Execute: `git init -q . && touch a.txt`",
+            'Execute: `touch "$X.txt"`',
+            "Execute: `mkdir d`",
+            "Execute: `touch /etc/x`",
+        ]
+    )
     assert (workspace / "b.txt").exists()
     requests = [e["decisions"][0] for e in events_of(trace, "permission_request")]
     assert requests[0]["remembered"] == ["git init", "touch"]
@@ -294,7 +303,7 @@ async def test_always_allow_does_not_cover_another_subcommand_or_target(
         answers=["approve_always", *["reject"] * len(others)],
     )
     assert client.options[0]["approve_always"] == f"Always allow `{name}` in this session"
-    assert [r.title for r in client.requests] == [f"Execute: `{c}`" for c in [first, *others]]
+    assert client.asked_about([f"Execute: `{c}`" for c in [first, *others]])
     assert ["ran" in r.text for r in tool_results(model)] == [True, True, *[False] * len(others)]
 
 
@@ -314,11 +323,13 @@ async def test_always_allow_an_edit_does_not_cover_policy_files_or_delete(tmp_pa
     _, client, _, _ = await session(
         tmp_path, replies, answers=["approve_always", "reject", "reject"], policy=policy
     )
-    assert [r.title for r in client.requests] == [
-        f"Write `{workspace / 'a.md'}`",
-        f"Write `{guarded}`",
-        f"Delete `{workspace / 'a.md'}`",
-    ]
+    assert client.asked_about(
+        [
+            f"Write `{workspace / 'a.md'}`",
+            f"Write `{guarded}`",
+            f"Delete `{workspace / 'a.md'}`",
+        ]
+    )
     assert "approve_always" not in client.options[1] and "approve_always" not in client.options[2]
     assert (workspace / "b.md").exists() and (workspace / "a.md").exists()
     assert guarded.read_text() == "x: 1\n"
@@ -340,7 +351,7 @@ async def test_file_tools_on_a_credential_are_asked_like_cat(tmp_path):
     model, client, _, trace = await session(
         tmp_path, replies, answers=["reject", "reject"], mode="auto"
     )
-    assert [r.title for r in client.requests] == [f"Read `{workspace / '.env'}`", "grep `.`"]
+    assert client.asked_about([f"Read `{workspace / '.env'}`", "grep `.`"])
     assert "hunter2" not in str(model.seen)
     assert [m.status for m in tool_results(model)] == ["error"] * 2 + ["success"] * 3
     assert [e["tool"] for e in events_of(trace)] == ["read_file", "grep"]

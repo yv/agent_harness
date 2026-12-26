@@ -653,7 +653,7 @@ every mode, on policy files too. It is now decided like `rm`.
 As built (2026-12-25): `HarnessServer` handles the requests itself in place of the stock ACP layer.
 
 - The reason and the list of parts with their classes are in the request's content; the title is still the
-  command. Tested with a recording client only: whether Verre shows the content has to be looked at.
+  command. Verre does not show the content (seen on 2026-12-26), so the title now has the reason too, see below.
 - "Always allow `touch`, `hostname` in this session" is offered when every part that needs the question is
   `write` or `unknown` and has a name. Never for `destructive`, `secret`, a policy file, `delete`, or a line with
   `eval` or `bash -c`. It is remembered with its class: `touch` allowed as `write` does not cover
@@ -671,6 +671,9 @@ As built (2026-12-25): `HarnessServer` handles the requests itself in place of t
 - [ ] [review] A change of the mode reaches the running turn (2026-12-26). It used to wait for the next prompt, while the
   request was built with the new mode: it then gave no reason and offered "always allow `execute`". Now the mode is taken
   over with each answer of the model, and all calls of that answer are asked about and run in it. An open request stays.
+- [ ] [review] The title of a request starts with the reason (2026-12-26): "This search includes `.env`, so matching lines
+  would show its values. Execute: `grep ...`". Verre shows the title alone, so the reason in the content did not reach the
+  user. The command is never shortened. An edit that the mode asks about has no reason and keeps its title.
 - [x] names for "always allow" that say what the command does
 
 Changed on 2026-12-25. For a program that is not in the tables the name was the program and the next word, or the program alone if an option

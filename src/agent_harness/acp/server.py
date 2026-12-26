@@ -435,7 +435,7 @@ class HarnessServer(AgentServerACP):
         chosen = await self._request(
             session_id,
             request_id,
-            _request_title(tool, args),
+            _with_reason(_request_title(tool, args), verdict, before),
             args,
             _request_content(verdict, before),
             _always_label(verdict, keys) if rememberable else None,
@@ -516,12 +516,13 @@ class HarnessServer(AgentServerACP):
             if keys and question.wants <= self._granted(session_id, keys):
                 return True
             args = call.get("args") or {}
+            failed = "It failed in the sandbox."
             chosen = await self._request(
                 session_id,
                 call["id"],
-                f"Run again: `{args.get('command', '')}`",
+                _with_reason(f"Run again: `{args.get('command', '')}`", question, failed),
                 args,
-                _request_content(question, "It failed in the sandbox."),
+                _request_content(question, failed),
                 _always_label(question, ()) if keys else None,
             )
             if chosen == "approve_always":
@@ -564,6 +565,14 @@ def _request_title(tool: str, args: dict[str, Any]) -> str:
     path = args.get("file_path") or args.get("path") or "."
     verb = {"write_file": "Write", "edit_file": "Edit", "delete": "Delete", "read_file": "Read"}
     return f"{verb.get(tool, tool)} `{path}`"
+
+
+def _with_reason(title: str, verdict: Verdict | None, before: str = "") -> str:
+    """The title with the reason in front. Clients may show the title and not the content (Verre
+    does). The call itself is never shortened: the user approves what is written there."""
+    if verdict is None:
+        return title  # an edit, where the mode asks: there is no other reason
+    return f"{before} {verdict.headline()} {title}".strip()
 
 
 def _request_content(
