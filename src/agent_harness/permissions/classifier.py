@@ -869,19 +869,22 @@ class _Walker:
         self.flags.update(*(p.flags for p in inner))
         self.exposures += [p.exposure for p in inner if p.exposure]
 
-    def _list(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+    def _list(self, node: SgNode, st: _State, parts: list[Part]) -> int:
+        """Returns where the parts of the last command start."""
         children = node.children()
         named = [c for c in children if c.is_named()]
         operator = next((c.kind() for c in children if c.kind() in ("&&", "||")), "&&")
         if len(named) != 2:
             self._sequence(children, st, parts)
-            return
+            return len(parts)
         before = st.dirs
         self._statement(named[0], st, parts)
         if operator == "||" and st.dirs != before:
             # The right side runs when the left failed, a `cd` in it included.
             st.dirs = _union(before, st.dirs)
+        last = len(parts)
         self._statement(named[1], st, parts)
+        return last
 
     def _loop(self, body: list[SgNode], st: _State, parts: list[Part]) -> None:
         before = st.dirs
@@ -1194,6 +1197,10 @@ class _Walker:
                 continue
             if child.kind() in _REDIRECT_KINDS:
                 output = self._redirect(child, st, parts, inputs) or output
+            elif child.kind() == "list":
+                # The grammar puts the redirect of `a && b > f` around the list, but it belongs
+                # to `b` alone: what `a` prints is shown.
+                start = self._list(child, st, parts)
             else:
                 stage = self._statement(child, st, parts)
         return self._settle(parts, start, stage, output, inputs, st)
