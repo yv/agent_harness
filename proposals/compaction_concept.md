@@ -329,8 +329,9 @@ Changed after this run, not measured: the reminder, `summary.md` and `resume.md`
 a solution that worked, and the texts pushed that way: "Do not wrap up early", and always asking for a next action. The policy in the system prompt is not a likely cause,
 because B had it too. The extra time and cost of A come from this one task: without it A cost $0.49 and took 85 minutes, B $0.61 and 89.
 
-Found on the way. The first and the last are fixed since, with scripted models only; the other two are not specific to compaction
-and are fixed in PR 17, tried with DeepSeek and Claude:
+Found on the way. The first and the last are fixed since; the other two are not specific to compaction and are fixed in PR 17.
+With both PRs merged, the review task was repeated with Claude at 30K: 80 calls (the step limit), 13 compactions, no refused request, the rule still followed
+after the twelfth, $1.75. A compaction of a step with very much reasoning has only been tested with scripted models:
 
 - **Compactions that free almost nothing.** 5 of 26 left more than 50K, three of them more than 90K, and the next one followed after 2 to 18 calls. When the cut falls on a tool result,
   langchain moves it back to the call that belongs to it, whatever its size. In `regex-chess` that call had 60K tokens of reasoning and stayed through three
