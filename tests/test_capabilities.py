@@ -387,10 +387,12 @@ async def test_the_orchestrator_uses_a_skill_and_asks_before_a_tool_that_writes(
     assert "Say hello twice." in results["c1"]
     # Asked once: the second note was covered by "always". Reading is not asked for.
     assert "2 notes: one, two" in results["c4"]
-    assert [r.title for r in client.requests] == [
-        "Call `mcp__notes__add_note`",
-        "Call `mcp__notes__clear_notes`",
-    ]
+    assert client.asked_about(
+        [
+            "Call `mcp__notes__add_note`",
+            "Call `mcp__notes__clear_notes`",
+        ]
+    )
     assert "approve_always" not in client.options[1]
     assert "rejected" in results["c5"].lower()
 

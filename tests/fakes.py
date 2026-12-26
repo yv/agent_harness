@@ -72,6 +72,11 @@ class FakeClient:
             raise AssertionError(f"unexpected permission request: {tool_call.title}")
         return RequestPermissionResponse(outcome=AllowedOutcome(optionId=self.answers.pop(0)))
 
+    def asked_about(self, calls: list[str]) -> bool:
+        """Whether the requests were about these calls. Their titles may start with a reason."""
+        titles = [r.title for r in self.requests]
+        return len(titles) == len(calls) and all(map(str.endswith, titles, calls))
+
     async def session_update(self, session_id, update, **kwargs):
         self.updates.append((session_id, update))
 
