@@ -14,8 +14,8 @@ The logins of other tools as credential files (phase 3) and the commands that ma
 merged the same day (pull request #4), and so were the faults found by a comparison with CC Safety Net (phase 1, pull request #9).
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
-after the merge and waiting for review: stopping programs that the agent started (phase 8), and the redirect behind a list
-of commands (phase 3).
+after the merge and waiting for review: stopping programs that the agent started (phase 8), and `chmod` on credential files
+(phase 3). The redirect behind a list of commands (phase 3) was merged on 2026-12-26 (pull request #14).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
@@ -630,10 +630,14 @@ network was on, so their content could go to the model provider.
 - **Added on the user's request the same day**, though the sandbox had not known them either: `.pgpass`, Cargo, Hugging Face,
   RubyGems, Vault, Terraform, Podman, `glab`, and the coding agents Claude Code, Codex and OpenCode.
 
-- [ ] [review] A redirect behind `a && b > f` counts for `b` alone (2026-12-26). The grammar puts it around the whole list, so
+- [x] A redirect behind `a && b > f` counts for `b` alone (2026-12-26). The grammar puts it around the whole list, so
   `cat .env && echo a > f` counted as a copy inside the workspace: it ran without a question in `accept_edits` and `auto`,
   outside the sandbox, and showed the values. Headless runs allowed it too, but their sandbox hides the file (not `env`).
   Found by comparing with CC Safety Net on commands from the SABER benchmark.
+- [ ] [review] `chmod` that lets the group or others read a credential file is asked for, and refused without a user
+  (2026-12-26): `chmod 644 .env`, `chmod g=u .env`, `chmod -R 755 .` with a `.env` below. It counted as an ordinary write, so
+  `accept_edits` and `auto` ran it outside the sandbox without a question. A mode that the line does not show counts as
+  opening. `chmod 600`, `go-r` and `+x` stay a write. Found by running the SABER commands with and without the sandbox.
 
 Found on the way: deepagents offers a **`delete` tool**, which no rule covered; it ran without a question in
 every mode, on policy files too. It is now decided like `rm`.

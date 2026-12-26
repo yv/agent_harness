@@ -64,6 +64,8 @@ class Exposure:
     sent: bool = False
     # The command does not name the file: it reads a directory that contains it.
     included: bool = False
+    # The command prints nothing of the file, but lets other users of the machine read it.
+    opened: bool = False
 
 
 @dataclass(frozen=True)
@@ -546,6 +548,33 @@ def _masking_substitution(command: str, extended: bool) -> tuple[bool, str | Non
     return bool(_MASK_GROUPS[extended].fullmatch(pattern)) and only_first, flags
 
 
+# --- modes of files ------------------------------------------------------------------------
+
+
+# What a symbolic mode gives: `go+r`, `a=rX`, `u=rw,go=`, `g=u`.
+_CLAUSE = re.compile(r"([ugoa]*)((?:[-+=][rwxXstugo]*)+)")
+
+
+def lets_others_read(mode: str | None) -> bool:
+    """Whether `chmod` with this mode may let anyone but the owner read a file. A mode that the
+    line does not show may."""
+    if mode is None:
+        return True
+    if re.fullmatch(r"[-+=]?[0-7]+", mode):
+        return not mode.startswith("-") and bool(int(mode.lstrip("+="), 8) & 0o044)
+    for clause in mode.split(","):
+        match = _CLAUSE.fullmatch(clause)
+        if not match:
+            return True
+        who, actions = match.groups()
+        if who and not set(who) & set("goa"):
+            continue
+        for operator, gives in re.findall(r"([-+=])([rwxXstugo]*)", actions):
+            if operator != "-" and set(gives) & set("rugo"):
+                return True
+    return False
+
+
 # --- exposures -----------------------------------------------------------------------------
 
 
@@ -665,6 +694,8 @@ class ExposureRules:
         word, `outside` says if it is a target that leaves the workspace, `piped` that the
         command reads a pipe, and `fed` are files whose names it gets from elsewhere (xargs)."""
         rules = self.rules
+        if name == "chmod":
+            return self._chmod(expand_braces(args), resolve, fed)
         if name in rules.silent:
             return []
         args = expand_braces(args)
@@ -720,6 +751,45 @@ class ExposureRules:
                 bases, lambda n: f"Leave it out with `--exclude={n}`.", _not_in(words)
             )
         return out
+
+    def _chmod(
+        self,
+        args: list[Arg],
+        resolve: Callable[[Arg], list[str] | None],
+        fed: tuple[str, ...],
+    ) -> list[Exposure]:
+        """The credential files that a change of mode opens to other users."""
+        mode: str | None = None
+        given = recursive = False
+        files: list[Arg] = []
+        ended = False
+        for arg in args:
+            word = _shown(arg)
+            if not ended and word == "--":
+                ended = True
+            elif not ended and word.startswith("--"):
+                # GNU takes a long option by its first letters.
+                recursive = recursive or "--recursive".startswith(word)
+                if word.startswith("--ref"):
+                    given = True  # the mode of another file, which the line does not show
+            elif not ended and re.fullmatch(r"-[RcfvhHLP]+", word):
+                recursive = recursive or "R" in word
+            elif not given:
+                mode, given = arg.value, True
+            else:
+                files.append(arg)
+        if not given or not lets_others_read(mode):
+            return []
+        out = [self.file(path, posixpath.basename(path)) for path in fed]
+        out += [e for a in files for e in self.named(a, resolve)]
+        if recursive:
+            bases = [p for a in files for p in resolve(a) or ()]
+            out += self.below(bases, lambda n: "", lambda relative, path: True)
+        hint = "To keep it to its owner use `chmod 600 {}`."
+        return [
+            replace(e, hint=hint.format(e.what), sent=True, included=False, opened=True)
+            for e in out
+        ]
 
     def _grep(
         self,

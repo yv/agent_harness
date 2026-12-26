@@ -110,7 +110,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | commands of a plugin that only look something up at the service (`gh pr view`, `hf models info`) | run | run | run |
 | those that change something there, or are not listed (`gh pr merge`, `gh pr view --web`) | ask | ask | ask |
 | other commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
-| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) | ask | ask | ask |
+| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`) | ask | ask | ask |
 
 A request says which part of the command it is about. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and
