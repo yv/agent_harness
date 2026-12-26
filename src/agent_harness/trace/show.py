@@ -166,7 +166,18 @@ def show_session(reference: str, *, events: bool = False) -> int:
     notable = [
         e
         for e in log
-        if e["type"] in ("budget", "loop_guard", "contract_repair", "error", "cancel")
+        if e["type"]
+        in (
+            "budget",
+            "loop_guard",
+            "contract_repair",
+            "error",
+            "cancel",
+            "report_reminder",
+            "compaction_reminder",
+            "compaction",
+            "compaction_failed",
+        )
         # A command the policy allowed without a marker is the ordinary case.
         or (
             e["type"] == "permission"
@@ -179,7 +190,8 @@ def show_session(reference: str, *, events: bool = False) -> int:
             detail = {
                 k: v
                 for k, v in event.items()
-                if k not in ("seq", "ts", "type", "agent", "handoff_id", "usage", "parts")
+                if k
+                not in ("seq", "ts", "type", "agent", "handoff_id", "usage", "parts", "message")
             }
             print(
                 f"  #{event['seq']:<4} {event['type']:16} {event.get('agent') or '':12} {json.dumps(detail)[:140]}"

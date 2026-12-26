@@ -70,6 +70,8 @@ class HarnessContext:
     cwd: Path
     recorder: TraceRecorder | None = None
     handoff_dir: Path = field(default_factory=lambda: state_dir() / "handoffs")
+    # What was removed from conversations when they were compacted, one file per session.
+    history_dir: Path = field(default_factory=lambda: state_dir() / "history")
     # The permission policy. Interactive sessions may carry the user's additions; headless
     # runs and eval use the packaged one, so that results stay comparable.
     policy: Policy = field(default_factory=default_policy)

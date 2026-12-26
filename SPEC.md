@@ -111,7 +111,7 @@ Python code holds mechanisms; the bundle holds policy and text.
 harness/
   harness.yaml               manifest: bundle schema version, orchestrator, subagent list,
                              workflow list, middleware parameters, global budgets
-  models.yaml                sets of models by tag; price table
+  models.yaml                sets of models by tag; when to compact; price table
   orchestrator/prompt.md
   subagents/<name>/subagent.yaml    description shown to the orchestrator, model tags, tool list,
                                     input/output contract names, default strategy, budgets
@@ -344,7 +344,14 @@ These are implemented as one `GuardMiddleware` around a per-run `RunTracker`, pl
 runner for the contract and handoff rows and the trace recorder for the last. The orchestrator's
 tracker resets each user turn, and a turn's token and cost budget includes what it delegated.
 
-deepagents' own summarization, filesystem and human-in-the-loop middleware are kept for the
+The token limit leaves out input that the provider read from its cache.
+
+`CompactionMiddleware` replaces deepagents' summarization for the orchestrator, on top of the same
+code: the limit per model comes from `context` in `models.yaml`, the strategy from `compaction` in
+`harness.yaml`. A subagent with the strategy `report` is reminded and stopped by the guard instead.
+Reasoning and open points: `proposals/compaction_concept.md`.
+
+deepagents' own filesystem and human-in-the-loop middleware are kept for the
 orchestrator. The todo list is LangChain's `TodoListMiddleware`, which deepagents no longer adds.
 
 ### 5.7 Workspaces and execution
@@ -449,7 +456,7 @@ run, eval and replay also take --bundle, --profile and --role-model ROLE=MODEL.
   and `handoff_id` is set for everything inside a subagent run. Types: `user_message`, `llm_call`
   (request, full response, model, usage with cost, latency), `tool_call` (arguments, full
   untruncated result, error, latency), `handoff_in` (the task), `prepared` (strategy and pre-pass
-  output), `handoff_out` (the full `SubagentResult`), `permission`, `budget`, `loop_guard`,
+  output), `handoff_out` (the full `SubagentResult`), `permission`, `budget`, `loop_guard`, `compaction`,
   `contract_repair`, `tool_cost` (a paid request of a tool), `cancel`, `turn_end`, `error`. An `llm_call` whose request extends the
   conversation already logged for that agent run records only the new messages plus
   `prefix_of: <seq>` and `prefix_len`, which keeps long loops from growing quadratically on disk.

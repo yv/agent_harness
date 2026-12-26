@@ -15,6 +15,7 @@ import agent_harness.subagents  # noqa: F401 - registers the subagent implementa
 from agent_harness.bundle import render
 from agent_harness.models import context_size, shell_env
 from agent_harness.permissions import Effect
+from agent_harness.runtime.compaction import CompactionMiddleware
 from agent_harness.runtime.context import HarnessContext
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
 from agent_harness.runtime.instructions import project_instructions
@@ -115,21 +116,44 @@ def build_orchestrator(
         default=shell_backend(ctx),
         # Full subagent results, readable by the orchestrator, kept out of the workspace.
         routes={"/handoffs/": FilesystemBackend(root_dir=str(ctx.handoff_dir), virtual_mode=True)},
+        # Where deepagents stores what it takes out of a request. Its default is the root of
+        # the file system.
+        artifacts_root=str(ctx.history_dir),
     )
     model = ctx.models.resolve(ORCHESTRATOR, lenient=True)
     prompt = render(bundle.orchestrator_prompt, cwd=str(ctx.cwd))
     rules = project_instructions(bundle.project_instructions, ctx.cwd, gate)
+    compaction = ctx.models.compaction(ORCHESTRATOR, bundle.orchestrator_compaction, model)
+    parts = [prompt, bundle.compaction_texts.policy if compaction.strategy != "off" else "", rules]
+    observer = None
+    if ctx.observer is not None:
+        observer = ObserverMiddleware(
+            ctx.observer, agent=ORCHESTRATOR, context_size=context_size(model)
+        )
     # The guard before the permissions: a refused command counts for the loop guard like any
     # failed call. deepagents adds no todo list of its own.
-    middleware = [guard, permissions, TodoListMiddleware()]
-    if ctx.observer is not None:
-        middleware.insert(
-            0,
-            ObserverMiddleware(ctx.observer, agent=ORCHESTRATOR, context_size=context_size(model)),
-        )
+    middleware = [
+        *([observer] if observer else []),
+        guard,
+        permissions,
+        TodoListMiddleware(),
+        # Takes the place of deepagents' own, which goes by the same name.
+        CompactionMiddleware(
+            model,
+            backend=backend,
+            settings=compaction,
+            texts=bundle.compaction_texts,
+            history_dir=ctx.history_dir,
+            stopping=lambda: bool(
+                tracker.stop_reason or tracker.over_budget(bundle.orchestrator_budget)
+            ),
+            emit=emit,
+            compacted=observer.compacted if observer else None,
+        ),
+    ]
     graph = create_deep_agent(
         model=model,
-        system_prompt=f"{prompt}\n\n{rules}" if rules else prompt,
+        system_prompt="\n\n".join(part for part in parts if part),
         tools=[
             *(delegation_tool(ctx, spec, tracker) for spec in bundle.subagents.values()),
             *web_tools(ctx, tracker, emit),

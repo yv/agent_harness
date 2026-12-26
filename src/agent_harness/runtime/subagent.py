@@ -154,6 +154,8 @@ async def run_subagent(
             price=ctx.bundle.prices.get(model_spec),
             final_tool=SUBMIT_TOOL,
             emit=emit,
+            compaction=ctx.models.compaction(spec.name, spec.compaction, model),
+            reminder=spec.compaction_texts.report,
         )
         # A subagent is never asked for: its shell profile allows or refuses. Without a
         # profile it has no shell at all.

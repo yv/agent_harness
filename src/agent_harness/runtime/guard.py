@@ -14,7 +14,7 @@ from typing import Any
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from agent_harness.bundle import Budget, Price
+from agent_harness.bundle import Budget, Compaction, Price, render
 from agent_harness.contracts import Usage
 from agent_harness.models import usage_from_message
 
@@ -39,6 +39,10 @@ class RunTracker:
     # Line spans tool output has shown, per file, and the spans read in full.
     seen: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     reads: list[Span] = field(default_factory=list)
+    # The size of the last request with its reply, and where and how the agent was told that
+    # the end is near.
+    context: int = 0
+    reminder: tuple[int, str] | None = None
 
     def reset(self) -> None:
         self.__init__()
@@ -55,7 +59,7 @@ class RunTracker:
     def over_budget(self, budget: Budget) -> str | None:
         if self.usage.llm_calls >= budget.max_steps:
             return f"step limit of {budget.max_steps} reached"
-        if budget.max_tokens is not None and self.usage.tokens >= budget.max_tokens:
+        if budget.max_tokens is not None and self.usage.uncached_tokens >= budget.max_tokens:
             return f"token limit of {budget.max_tokens} reached"
         if budget.max_cost_usd is not None and self.usage.cost_usd >= budget.max_cost_usd:
             return f"cost limit of ${budget.max_cost_usd:.2f} reached"
@@ -82,6 +86,9 @@ class GuardMiddleware(AgentMiddleware):
         final_tool: Name of the tool that submits the result of a subagent.
         hidden_tools: Tools never offered to the model and refused if called.
         emit: Receives guard events (`budget`, `loop_guard`, `contract_repair`).
+        compaction: For an agent with the strategy `report`: it is reminded before its step
+            limit and before `compact_at`, and stopped at `compact_at` as by the budget.
+        reminder: The text of that reminder.
         per_turn: Reset the tracker when a run starts (for an agent that lives across turns).
         mutating_tools: Tools that change something, besides `MUTATING_TOOLS`.
     """
@@ -100,6 +107,8 @@ class GuardMiddleware(AgentMiddleware):
         per_turn: bool = False,
         max_repairs: int = 1,
         mutating_tools: frozenset[str] = frozenset(),
+        compaction: Compaction | None = None,
+        reminder: str = "",
     ) -> None:
         super().__init__()
         self.tracker = tracker
@@ -113,6 +122,9 @@ class GuardMiddleware(AgentMiddleware):
         self.per_turn = per_turn
         self.max_repairs = max_repairs
         self.mutating_tools = MUTATING_TOOLS | mutating_tools
+        reports = compaction is not None and compaction.strategy == "report"
+        self.compaction = compaction if reports else None
+        self.reminder = reminder
 
     # Run start -------------------------------------------------------------------------
 
@@ -133,7 +145,7 @@ class GuardMiddleware(AgentMiddleware):
             # validation, which must get its repair attempt.)
             return AIMessage(content="")
         if tracker.stop_reason is None:
-            reason = tracker.over_budget(self.budget)
+            reason = tracker.over_budget(self.budget) or self._context_full()
             if reason:
                 tracker.stop_reason = f"budget: {reason}"
                 self._emit("budget", reason=reason, usage=tracker.usage)
@@ -141,6 +153,7 @@ class GuardMiddleware(AgentMiddleware):
             request = request.override(
                 tools=[t for t in request.tools if _tool_name(t) not in self.hidden_tools]
             )
+        request = self._with_reminder(request)
         if tracker.stop_reason is None:
             return request
         if self.final_tool and not tracker.final_requested:
@@ -158,10 +171,41 @@ class GuardMiddleware(AgentMiddleware):
             return AIMessage(content="")
         return AIMessage(content=f"Stopped before finishing: {tracker.stop_reason}.")
 
+    def _context_full(self) -> str | None:
+        if self.compaction is None or self.tracker.context < self.compaction.compact_at:
+            return None
+        return f"context limit of {self.compaction.compact_at} tokens reached"
+
+    def _with_reminder(self, request):
+        """Tell the agent once that the end is near. The note keeps its place in the later
+        calls, because moving it would invalidate the cache behind it."""
+        settings, tracker = self.compaction, self.tracker
+        if settings is None:
+            return request
+        if tracker.reminder is None and tracker.stop_reason is None:
+            steps = self.budget.max_steps - tracker.usage.llm_calls
+            if tracker.usage.llm_calls and steps <= settings.remind_steps:
+                left = f"You have {steps} steps left" if steps > 1 else "You have one step left"
+            elif tracker.context and tracker.context >= (
+                settings.compact_at - settings.remind_before
+            ):
+                left = "Your context is nearly full"
+            else:
+                return request
+            tracker.reminder = (len(request.messages), render(self.reminder, left=left))
+            self._emit("report_reminder", reason=left, context=tracker.context)
+        if tracker.reminder is None:
+            return request
+        index, text = tracker.reminder
+        messages = [*request.messages[:index], HumanMessage(text), *request.messages[index:]]
+        return request.override(messages=messages)
+
     def _after_model(self, response) -> None:
         for message in getattr(response, "result", None) or []:
             if isinstance(message, AIMessage):
-                self.tracker.usage.add(usage_from_message(message, self.price))
+                usage = usage_from_message(message, self.price)
+                self.tracker.usage.add(usage)
+                self.tracker.context = usage.tokens
                 break
 
     def wrap_model_call(self, request, handler):
