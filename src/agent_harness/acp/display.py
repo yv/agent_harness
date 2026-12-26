@@ -43,6 +43,16 @@ def _short(text: str, length: int = _TITLE_CHARS) -> str:
     return text if len(text) <= length else text[: length - 1].rstrip() + "…"
 
 
+_KINDS = {
+    "web_search": "fetch",
+    "web_fetch": "fetch",
+    "read_file": "read",
+    "write_file": "edit",
+    "edit_file": "edit",
+    "execute": "execute",
+}
+
+
 def call_title(name: str, args: dict[str, Any]) -> str:
     """A tool call in one line: its name and the argument that says most, which comes first."""
     if name == "write_todos":
@@ -53,6 +63,8 @@ def call_title(name: str, args: dict[str, Any]) -> str:
         return _short(f"Read {args.get('url', '')}")
     if name == "read_span":
         return _short(f"Read `{args.get('path')}:{args.get('start', 1)}-{args.get('end') or ''}`")
+    if args.get("goal"):
+        return f"{name} `{_short(str(args['goal']))}`"
     first = next((v for v in args.values() if isinstance(v, (str, int)) and v != ""), None)
     return name if first is None else f"{name} `{_short(str(first))}`"
 
@@ -212,7 +224,7 @@ class SessionDisplay:
                     session_update="tool_call",
                     tool_call_id=call["id"],
                     title=title,
-                    kind="fetch" if call["name"].startswith("web_") else "search",
+                    kind=_KINDS.get(call["name"], "search"),
                     status="in_progress",
                     raw_input=args,
                 ),

@@ -283,6 +283,7 @@ refuse, the same in every mode:
 |---|---|---|
 | `none` | no `execute` tool at all | — |
 | `read` | `read` | everything else |
+| `files` | in a sandbox: `read`; what writes or is `unknown`, where only the files of the task can be written (`worker_subagent_concept.md`) | `destructive`, remote, flagged; without a sandbox everything but `read` |
 | `scratch` | `read`; `write` and runners; `destructive` whose targets are all literal paths inside the scratch workspace (`rm -rf build`) | `unknown`; anything touching a path outside the scratch workspace; git commands that rewrite history or contact a remote |
 
 - The flag `secret` is refused in every profile.

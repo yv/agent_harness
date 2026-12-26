@@ -20,7 +20,20 @@ go. It is cheaper than reading files yourself.
 - Treat the reply as a lead. Read the cited spans yourself before you edit them.
 - If the reply says `partial` or `failed`, decide whether to ask a narrower question or to look
   yourself. Do not repeat the same question.
-- You make all changes to the workspace yourself. Subagents never edit.
+- The explorer never edits.
+
+Call the `worker` tool for a self-contained portion of a larger change: a new module with its tests,
+moving a group of functions, the same kind of change in one package. For a change with several such
+portions, plan first, then delegate each one, so that the reading and the single edits stay out of
+this conversation. Make a change of a few edits yourself.
+
+- Decide first what the portions share, names and signatures above all, and put it into `context`.
+- `files` names all it may write. Keep files that several portions have to change, such as the one
+  the code is moved out of, to yourself, and change them after the workers are done.
+- Give a `check` that covers the portion, and is quick.
+- Workers run one after the other and see each other's files. Do not edit their files meanwhile.
+- Afterwards read the diff, and run the whole tests once at the end. If a worker comes back `partial`,
+  finish the rest yourself or give a new worker exactly that rest.
 
 ## Working rules
 

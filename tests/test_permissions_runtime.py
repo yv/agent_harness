@@ -689,3 +689,13 @@ async def test_subagent_cannot_read_a_credential_with_its_search_tools(tmp_path)
     refused = [m for m in model.seen[-1] if m.type == "tool"][:2]
     assert all(m.status == "error" and "exposes credentials" in m.text for m in refused)
     assert [e["decision"] for e in events_of(trace)] == ["refuse", "refuse"]
+
+
+async def test_a_relative_path_is_a_file_of_the_workspace(tmp_path):
+    # deepagents alone would write to `/sub/a.txt`.
+    _, _, workspace, _ = await headless(
+        tmp_path,
+        [call("write_file", file_path="sub/a.txt", content="x"), AIMessage(content="done")],
+        "strict",
+    )
+    assert (workspace / "sub" / "a.txt").read_text() == "x"

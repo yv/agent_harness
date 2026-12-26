@@ -1,17 +1,18 @@
 ---
 title: A subagent that edits
 kind: concept
-status: draft
+status: active
 created: 2026-12-27
 updated: 2026-12-27
 related: [implementation_stages.md, shell_permissions_concept.md, compaction_concept.md]
 ---
 # A subagent that edits
 
-Status: draft, nothing is built. Asked for on 2026-12-27, after a refactoring run spent most of its calls on reading single spans and making
-single edits: is a subagent missing that takes over self-contained portions, and can the orchestrator run general subagents? The questions below wait for the user.
+Status: phase 1 is built and waits for review; tested with scripted models and the Linux sandbox, not yet with a real model or on macOS. Asked for on
+2026-12-27, after a refactoring run spent most of its calls on reading single spans and making single edits: is a subagent missing that takes over
+self-contained portions, and can the orchestrator run general subagents? Decided the same day: build it, and ask once per worker in the mode `ask`.
 
-## Where things stand
+## Where things stood
 
 - The orchestrator can delegate only to `explorer`, which reads and answers a question.
 - It cannot start a general subagent. `deepagents` brings a tool `task` for that; it is hidden and refused, because it goes past our typed tasks, budgets and results.
@@ -60,8 +61,8 @@ Task:
 Result: status, summary, files changed (from the runtime, not from the model), outcome of `check` as the runtime ran it, new or changed signatures, open questions.
 
 - **Tools**: the explorer's read tools, `write_file`, `edit_file`, `execute`. No delegation of its own.
-- **Limits**: 40 calls, with a reminder before the end. A run that does not finish returns `partial` with what is left, and its edits stay.
-- **Same file**: two workers run side by side only if their `files` do not overlap; otherwise one waits.
+- **Limits**: 40 calls, with a reminder six before the end. A run that does not finish returns `partial` with what is left, and its edits stay.
+- **Same file**: one worker at a time in phase 1. Later two run side by side if their `files` do not overlap.
 - **The orchestrator** decides the interfaces first, delegates the portions, makes the changes in shared files itself, reads the diff and runs the whole test suite.
 
 The run above would have become: the orchestrator looks over the file and fixes four signatures; four workers each write a module and its tests; the orchestrator
@@ -72,11 +73,13 @@ count what a worker wrote; `summarize` for subagents (phase 4 of `compaction_con
 
 ## Questions
 
-### Q1: Build the worker? [open]
+### Q1: Build the worker? [done]
 
-Recommended: yes, as option C.
+Decided 2026-12-27: yes, as option C.
 
-### Q2: What about permissions in the mode `ask`? [open]
+### Q2: What about permissions in the mode `ask`? [done]
+
+Decided 2026-12-27: ask once per worker, as recommended.
 
 A subagent never asks the user, so its edits would pass unseen in the mode where every edit is asked for. Recommended: in `ask` the call to the worker is asked for once, with its goal and
 `files`, and holds for those. In `accept_edits` and `auto` it is not asked for. In its shell it may read, and run what the sandbox contains; anything the user would be asked about is refused and
@@ -84,12 +87,27 @@ comes back as an open question. Without a sandbox it only reads there. The alter
 
 ### Q3: Which model? [open]
 
+Built with `strong`, as recommended; `model` in `harness/subagents/worker/subagent.yaml` changes it.
+
 Recommended: `strong`, since it writes code. In the default set all tags are the same model. The alternative is `weak`, with the orchestrator checking more.
 
-## Phase 1: worker, one at a time [todo]
+## Phase 1: worker, one at a time [review]
 
-- [ ] contracts, tools, write limits, permissions as decided in Q2
-- [ ] prompt of the orchestrator: when to delegate a portion, and that shared files stay with it
+- [x] contracts, tools, write limits, permissions as decided in Q2
+- [x] prompt of the orchestrator: when to delegate a portion, and that shared files stay with it
+- [x] files that a worker changed are in the message after a compaction
+- [ ] [todo] run the sandbox tests on macOS
+
+As built, where it differs from the text above or was not settled there:
+
+- The check runs in the worker's sandbox. A build that writes elsewhere fails, unless its directory is among `files`.
+- `rm` and the like are refused, so a worker cannot delete a file. It says so, and the orchestrator does it.
+- On Linux the sandbox cannot make a new file that is named singly in `files`; `write_file` can, and so can the shell inside a directory that is named.
+- The worker gets the project's `AGENTS.md`; the explorer still does not.
+- A user can allow the worker for the whole session with the usual "always allow", which then covers any files.
+- A stored run of a worker cannot be replayed with `harness replay`, because it would edit the files again.
+- Found on the way and fixed for all agents: `deepagents` took a relative path in a file tool as one from the root of the file system (`src/a.py` as `/src/a.py`),
+  while the policy had checked the file in the workspace.
 
 ## Phase 2: does it help? [todo]
 

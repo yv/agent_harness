@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from agent_harness.contracts import CONTRACTS
+from agent_harness.tools.files import FILE_TOOLS
 from agent_harness.tools.web import WEB_TOOLS
 
 DEFAULT_BUNDLE = Path(__file__).resolve().parents[3] / "harness"
@@ -193,6 +194,8 @@ class SubagentSpec:
     compaction: Compaction
     compaction_texts: CompactionTexts
     uses: Uses = Uses()
+    # Around the project's `AGENTS.md`; empty for a subagent that does not get it.
+    project_instructions: str = ""
 
 
 @dataclass(frozen=True)
@@ -507,7 +510,7 @@ def _load_subagent(
 
     tools = tuple(spec.take("tools", list))
     for tool in tools:
-        if tool not in tool_descriptions:
+        if tool not in tool_descriptions and tool not in FILE_TOOLS:
             raise BundleError(f"{where}: tool '{tool}' has no description file tools/{tool}.md")
 
     strategies = {
@@ -538,6 +541,7 @@ def _load_subagent(
             "set 'report' or 'off'"
         )
 
+    rules_file = directory / "project_instructions.md"
     result = SubagentSpec(
         name=name,
         description=spec.take("description", str).strip(),
@@ -555,6 +559,7 @@ def _load_subagent(
         compaction=compaction,
         compaction_texts=_compaction_texts(directory / "compaction", root / "compaction"),
         uses=_uses(spec, defaults),
+        project_instructions=_read(rules_file) if rules_file.is_file() else "",
     )
     spec.done()
     return result

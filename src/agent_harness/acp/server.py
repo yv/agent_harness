@@ -60,6 +60,7 @@ from agent_harness.runtime.context import current_thread_id
 from agent_harness.runtime.orchestrator import ORCHESTRATOR
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.sandbox import Sandbox
+from agent_harness.runtime.subagent import IMPLS
 from agent_harness.runtime.terminal import terminal_path
 from agent_harness.tools.web import WEB_TOOLS
 from agent_harness.trace import TraceRecorder, git_commit, plain, state_dir
@@ -562,6 +563,10 @@ def _request_title(tool: str, args: dict[str, Any]) -> str:
         return f"Execute: `{args.get('command', '')}`"
     if tool.startswith("mcp__"):
         return f"Call `{tool}`"
+    if tool in IMPLS:
+        files = ", ".join(f"`{name}`" for name in args.get("files") or [])
+        check = f", check with `{args['check']}`" if args.get("check") else ""
+        return f"Let `{tool}` edit {files}{check}: {args.get('goal', '')}"
     path = args.get("file_path") or args.get("path") or "."
     verb = {"write_file": "Write", "edit_file": "Edit", "delete": "Delete", "read_file": "Read"}
     return f"{verb.get(tool, tool)} `{path}`"

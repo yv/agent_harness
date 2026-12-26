@@ -190,8 +190,8 @@ Design and reasons: `proposals/skills_mcp_concept.md`.
 
 - A subagent sees its typed task and nothing else: no orchestrator history, no other subagent's
   trajectory (deepagents `isolated` mode).
-- Read-only subagents may run in parallel. Nothing but the orchestrator's apply step writes to the
-  user's workspace.
+- Read-only subagents may run in parallel. Only the orchestrator and the `worker` write to the user's
+  workspace, the worker only the files that its task names, and one worker at a time.
 - What returns to the orchestrator is small and carries evidence pointers (`path:line`), because
   summaries lose information and the orchestrator must be able to check them.
 - Budgets (steps, tokens, cost) are enforced by the runtime, and exhausting one returns a `partial`
@@ -218,6 +218,7 @@ class SubagentResult[P]:
 | Subagent | Task (input) | Payload (output) |
 |---|---|---|
 | `explorer` | `ExplorerTask{question, kind: locate\|explain\|impact\|edit_localization, paths[], symbols[], stacktrace, max_locations}` | `ExplorationReport{answer, locations[Evidence + role: definition\|usage\|edit_site\|test\|config\|other, rank], confidence, strategies_used, not_found[], dropped_locations[]}` |
+| `worker` | `WorkerTask{goal, context, files[], check}` | `WorkReport{files_changed, check{command, passed, output}, interfaces[], not_done[]}` |
 | `reproducer` | `ReproTask{issue, hints}` | `ReproResult{test_path, test_source, command, fails_before: bool, failure_excerpt, template_notes}` |
 | `fixer` | `FixTask{issue, locations with line-numbered code, constraints, n_candidates}` | `PatchCandidates{candidates[{id, edits, rationale}]}` |
 | `ranker` | `RankTask{issue, candidates, repro, test_results}` | `Ranking{order, per_candidate{applies, repro_flipped, regressions}, chosen, reason}` |
@@ -291,6 +292,11 @@ pre-pass in code that runs before the model's first step and seeds its context:
 - **E6** If the budget runs out, the report is built from locations read so far (`status: partial`).
 
 ### 5.4 Other subagents
+
+- **worker** (built) — carries out a self-contained portion of a change of any kind. File tools, shell, `outline`,
+  `find_symbol`, `find_references`. The permission gate holds its file tools to `files`, the sandbox its shell
+  (profile `files`). `files_changed` and the outcome of `check` come from the runtime. In `ask` mode the user is
+  asked once, for the delegation. Reasons: `proposals/worker_subagent_concept.md`.
 
 - **reproducer** — ReAct loop over read tools, `write_scratch_file` and `run_command` in a scratch
   copy. First establishes how tests are written and run in this repository (MASAI's test template
@@ -661,7 +667,7 @@ T1–T4.
 | Orchestrator stack | — | Built with `create_deep_agent`, so deepagents' default middleware and any per-provider profile it applies are part of behaviour but not of the bundle hash | Known gap; pin `deepagents` exactly, or assemble the stack ourselves |
 | Project rules | — | `AGENTS.md` files (`CLAUDE.md` where a directory has none) from the repository's root down to the workspace, in the orchestrator's system prompt; the text around them is in the bundle | Addition, awaiting review |
 | Web access | — | `web_search` and `web_fetch` through Exa for every agent, offered only with `EXA_API_KEY`; never in `harness eval` | Addition, awaiting review |
-| Subagents (5.4), workflow (5.5) | Reproducer, fixer, ranker, reviewer, runner; `resolve_issue` | Explorer only | Owed (stage 6) |
+| Subagents (5.4), workflow (5.5) | Reproducer, fixer, ranker, reviewer, runner; `resolve_issue` | Explorer, and `worker`, which was not in the spec | Owed (stage 6) |
 | Workspace (X1, X2) | Through the client when offered | Local filesystem and shell; unsaved editor buffers are not seen | Owed (stage 8) |
 | Permissions (6) | Allow-always keyed by tool and normalized argument | Built, awaiting review: a policy by class of command, credentials, keys by command and subcommand, a process sandbox (`proposals/shell_permissions_concept.md`) | Subagent requests on child sessions replaced by fixed profiles; sandbox tested on macOS and the benchmark host |
 | Trace export (T5), redaction (T7) | ATIF and OpenTelemetry exporters | Not started | Owed (stage 7) |

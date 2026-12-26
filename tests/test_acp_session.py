@@ -96,6 +96,7 @@ async def test_prompt_delegates_through_typed_tool_and_records_trace(tmp_path):
     assert meta["models"] == {
         "explorer": "instance:explorer",
         "orchestrator": "instance:orchestrator",
+        "worker": bundle.profile(None).model_for("worker"),
     }
     events = events_of(directory)
     kinds = [e["type"] for e in events]

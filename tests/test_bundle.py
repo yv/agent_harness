@@ -105,10 +105,18 @@ def test_an_agent_gets_the_first_of_its_tags_that_is_filled(copy, explore, expec
     (copy / "models.yaml").write_text(MODELS.format(explore=explore))
     bundle = load_bundle(copy)
     assert bundle.subagents["explorer"].model == ("explore", "weak")
-    assert bundle.profile(None).roles == {"orchestrator": "openrouter:a/big", "explorer": expected}
+    assert bundle.profile(None).roles == {
+        "orchestrator": "openrouter:a/big",
+        "explorer": expected,
+        "worker": "openrouter:a/big",
+    }
     # A variant falls back within itself, never to the default set.
     eu = bundle.profile("eu")
-    assert eu.roles == {"orchestrator": "other:b/big", "explorer": "other:b/small"}
+    assert eu.roles == {
+        "orchestrator": "other:b/big",
+        "explorer": "other:b/small",
+        "worker": "other:b/big",
+    }
     assert eu.label == "eu: big + small"
 
 

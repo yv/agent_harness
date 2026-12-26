@@ -8,6 +8,7 @@ model turn for all calls that need it, in the form the ACP layer shows.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from functools import cache
@@ -34,6 +35,11 @@ from agent_harness.permissions import (
 from agent_harness.runtime.sandbox import ShellAccess, shell_access
 from agent_harness.runtime.trial import Trial
 
+# Where deepagents' file tools have the path.
+_PATH_ARGUMENT = {
+    **dict.fromkeys(("read_file", *FILE_WRITE_TOOLS), "file_path"),
+    **dict.fromkeys(("ls", "glob", "grep"), "path"),
+}
 _APPROVE = ["approve", "reject"]
 # The tools of the orchestrator that a question can be about. `read_file` and `grep` only
 # when they would show a credential.
@@ -66,29 +72,37 @@ class SessionMode(Protocol):
 
 
 def execute_interrupts(
-    gate: Callable[[], Gate], *, ask_for_edits: Callable[[], bool], mcp: Iterable[str] = ()
+    gate: Callable[[], Gate],
+    *,
+    ask_for_edits: Callable[[], bool],
+    mcp: Iterable[str] = (),
+    writers: Iterable[str] = (),
 ) -> dict[str, Any]:
     """The `interrupt_on` table of an interactive orchestrator.
 
     A call is asked for when the policy says `ask`, and a file edit in the mode that asks
     for edits. Both are looked up for each call, as the mode can change during a turn.
+    `writers` are the subagents that edit: delegating to one is asked for like an edit, once, and
+    its own edits are not.
     """
+    edits = FILE_WRITE_TOOLS | frozenset(writers)
 
     def ask(request) -> bool:
         verdict = _check(gate(), request.tool_call)
         if verdict is not None and verdict.decision == Decision.ASK:
             # One that can be tried first is asked about by the middleware, if it has to be.
             return not verdict.trial
-        return ask_for_edits() and request.tool_call["name"] in FILE_WRITE_TOOLS
+        return ask_for_edits() and request.tool_call["name"] in edits
 
     def describe(tool_call, state, runtime) -> str:
         verdict = _check(gate(), tool_call)
         if verdict is not None and verdict.decision == Decision.ASK:
             return verdict.request_text()
-        return f"{tool_call['name']} `{_path(tool_call)}`"
+        goal = (tool_call.get("args") or {}).get("goal")
+        return f"{tool_call['name']} `{_path(tool_call) or goal or ''}`"
 
     entry = {"allowed_decisions": _APPROVE, "when": ask, "description": describe}
-    return {tool: dict(entry) for tool in (*_ASKED_TOOLS, *mcp)}
+    return {tool: dict(entry) for tool in (*_ASKED_TOOLS, *mcp, *writers)}
 
 
 class Approver(Protocol):
@@ -135,6 +149,11 @@ def _offer_access(tool: Any) -> Any:
     if not isinstance(tool.args_schema, type):
         return tool
     return tool.model_copy(update={"args_schema": _with_access(tool.args_schema)})
+
+
+def confined(gate: Gate, *, hardened: bool = False) -> ShellAccess:
+    """The sandbox for a subagent that writes: only the files of its task."""
+    return ShellAccess(only=gate.writable, localhost=True, hide_logins=True, hardened=hardened)
 
 
 class PermissionMiddleware(AgentMiddleware):
@@ -224,6 +243,8 @@ class PermissionMiddleware(AgentMiddleware):
         if result is None:
             return ShellAccess()
         scripts = only_scripts(result)
+        if self.gate.setting is None and self.gate.writable is not None:
+            return confined(self.gate, hardened=scripts)
         unnamed = any(p.unnamed_file for p in result.parts)
         if verdict.code:
             access = self._granted(verdict)
@@ -249,6 +270,18 @@ class PermissionMiddleware(AgentMiddleware):
             # What the analysis of a script missed cannot change the project.
             read_only=scripts and plain_read and not any(p.needs_writing for p in result.parts),
         )
+
+    def _in_workspace(self, request):
+        """The call with an absolute path. deepagents' file tools take `src/a.py` as `/src/a.py`,
+        while the policy, and everybody else, takes it as a file of the workspace."""
+        call = request.tool_call
+        args = call.get("args") or {}
+        name = _PATH_ARGUMENT.get(call["name"])
+        path = args.get(name) if name else None
+        if not isinstance(path, str) or not path or path.startswith(("/", "~")):
+            return request
+        path = os.path.normpath(os.path.join(self.gate.workspace, path))
+        return request.override(tool_call={**call, "args": {**args, name: path}})
 
     @staticmethod
     def _without_access(request):
@@ -326,6 +359,7 @@ class PermissionMiddleware(AgentMiddleware):
         )
 
     def wrap_tool_call(self, request, handler):
+        request = self._in_workspace(request)
         verdict = _check(self.gate, request.tool_call)
         if verdict is not None and verdict.trial:
             return self._refuse(request, verdict)  # nobody was asked, and nobody can be here
@@ -336,6 +370,7 @@ class PermissionMiddleware(AgentMiddleware):
             return handler(self._without_access(request))
 
     async def awrap_tool_call(self, request, handler):
+        request = self._in_workspace(request)
         verdict = _check(self.gate, request.tool_call)
         if verdict is not None and verdict.trial:
             result = await self._try(request, verdict, handler)

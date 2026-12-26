@@ -2,7 +2,8 @@
 
 A research coding agent that speaks the Agent Client Protocol (ACP). An orchestrator model
 delegates code exploration to a read-only `explorer` subagent on a cheaper model, which works
-with ast-grep and ripgrep tools and returns a typed, evidence-backed result. Every model and
+with ast-grep and ripgrep tools and returns a typed, evidence-backed result, and self-contained portions
+of a change to a `worker` that can write only the files it is given. Every model and
 tool call is recorded locally with its cost, and the explorer can be benchmarked on its own.
 
 **Shell commands are understood and confined.** The harness parses each command line and works out what every part of
@@ -70,7 +71,7 @@ orchestrator or in a `subagent.yaml`, for one:
   messages word for word (one above 10K tokens keeps its start and end), the todo list, the names of the changed files, and a
   summary that the model writes. The latest messages stay as they are: a tenth of the limit, but at least 20K
   tokens where there is room (40K of 400K, 25K of 250K, 19K of 90K).
-- `report` (explorer): it is told four steps before its limit, or 20K tokens before the context limit, to hand in its report.
+- `report` (explorer, worker): it is told four steps (worker: six) before its limit, or 20K tokens before the context limit, to hand in its report.
 - `off`: nothing, until a request no longer fits the window.
 
 What was removed is stored as text in `~/.local/state/agent-harness/history/`. The agent learns the path of its file after the
@@ -81,11 +82,28 @@ The token limit of a turn (`max_tokens` under `budget`) does not count input tha
 
 ## Long tasks
 
-After every 80 model calls in a turn the orchestrator is told to update its todo list, to give reading to the explorer and to
-combine calls, and then goes on. A turn ends early only at 400 calls, 4M tokens, $2, or when the agent repeats the same call.
+After every 80 model calls in a turn the orchestrator is told to update its todo list, to give portions to the worker and reading to
+the explorer, to combine calls, and then goes on. A turn ends early only at 400 calls, 4M tokens, $2, or when the agent repeats the same call.
 It then says which limit it was; send `continue` to go on with the limits counted anew. The cost limit holds only in a session
 with a user: `harness run`, and so a benchmark, ends at calls or tokens. The numbers are under `budget` in
 `harness/harness.yaml`, the text is `harness/orchestrator/check_in.md`.
+
+## The worker
+
+For a larger change the orchestrator can hand a self-contained portion to the `worker` subagent: a goal in free text, the files it
+may write, and a command that checks the result. It gets the project's `AGENTS.md`, up to 40 model calls, and works on your files
+directly. Workers run one after the other. The result names the files that changed and the outcome of the check; the harness finds out
+both itself.
+
+- In `ask` mode you are asked once per worker, with its files, check and goal. Its edits in these files are then not asked for. In the
+  other modes there is no question.
+- The file tools and the sandbox refuse to write anything else in the project, `.git` included. Its shell has no network, and a
+  command you would be asked about, such as `rm`, is refused. That holds for the check too: one that writes elsewhere, like a build,
+  needs that directory among the files.
+- Without a sandbox its shell only reads, and the orchestrator runs the check.
+
+The settings are in `harness/subagents/worker/`. To do without it, take it out of `subagents` in `harness/harness.yaml` and out of
+`harness/orchestrator/prompt.md`.
 
 ## Quickstart: run in Verre
 
@@ -333,6 +351,7 @@ grouped by cause, and each task's full trace.
 | `src/agent_harness/runtime/` | Orchestrator, subagent runner, budget and loop guard, compaction, sandbox for shell commands |
 | `src/agent_harness/capabilities/` | The user's skills and MCP servers |
 | `src/agent_harness/subagents/explorer/` | Explorer: strategy selection, pre-passes, evidence check |
+| `src/agent_harness/subagents/worker/` | Worker: which files it may write, which ones changed, the check |
 | `src/agent_harness/tools/code_search.py` | The eight search tools |
 | `src/agent_harness/tools/web.py` | Web search and page reading through Exa |
 | `src/agent_harness/acp/` | ACP server, on top of `deepagents-acp` |

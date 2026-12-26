@@ -10,6 +10,12 @@ def no_login_shell(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def a_key_for_agents_that_are_not_scripted(monkeypatch):
+    """A session starts only with a key for every agent, also for those a test does not use."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "not-a-key")
+
+
+@pytest.fixture(autouse=True)
 def no_user_capabilities(monkeypatch, tmp_path_factory):
     """Nor do they see that person's skills and MCP servers. Returns the empty home instead."""
     home = tmp_path_factory.mktemp("home")

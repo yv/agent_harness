@@ -25,6 +25,7 @@ from agent_harness.runtime import (
     session_sandbox,
     workspace_credentials,
 )
+from agent_harness.runtime.subagent import IMPLS
 from agent_harness.trace import TraceRecorder, git_commit, state_dir
 from agent_harness.trace.show import read_events, total_usage
 
@@ -133,6 +134,9 @@ async def replay_command(bundle: Bundle, args: Any, role_models: dict[str, str])
     name = recorded.get("subagent", "explorer")
     if name not in bundle.subagents:
         print(f"harness: this bundle has no subagent '{name}'", file=sys.stderr)
+        return 2
+    if IMPLS[name].writes:
+        print(f"harness: '{name}' edits files, so its runs cannot be replayed", file=sys.stderr)
         return 2
     cwd = Path(args.cwd or recorded.get("cwd") or ".").expanduser().resolve()
     if not cwd.is_dir():

@@ -64,6 +64,8 @@ class SubagentResult(Contract):
     subagent: str
     status: Literal["ok", "partial", "failed"]
     summary: str
+    # Lines that the orchestrator reads after the summary, written by the runtime.
+    details: list[str] = Field(default_factory=list)
     evidence: list[Evidence] = Field(default_factory=list)
     open_questions: list[str] = Field(default_factory=list)
     payload: dict[str, Any] | None = None
@@ -157,6 +159,80 @@ class ExplorerSubmission(Contract):
     )
 
 
+# Worker -----------------------------------------------------------------------------------
+
+
+class WorkerTask(Contract):
+    """One self-contained portion of a change."""
+
+    goal: str = Field(
+        min_length=8,
+        description=(
+            "What to achieve, self-contained: the worker sees nothing of this conversation. Any "
+            "kind of change."
+        ),
+    )
+    context: str = Field(
+        default="",
+        description=(
+            "What the worker has to know: decisions already made, names and signatures that "
+            "other code relies on, spans to start from as path:start-end."
+        ),
+    )
+    files: list[str] = Field(
+        min_length=1,
+        description=(
+            "The files it may write, new ones included, relative to the workspace. A directory "
+            "stands for everything in it. All else is read-only to it, also for the check: add "
+            "the directory that a build writes to."
+        ),
+    )
+    check: str | None = Field(
+        default=None,
+        description=(
+            "A shell command that passes when the portion is done, such as the tests for it. "
+            "It runs without a network."
+        ),
+    )
+
+
+class CheckRun(Contract):
+    command: str
+    passed: bool | None = Field(default=None, description="None if the check could not be run")
+    output: str = Field(default="", description="The end of its output, or why it was not run")
+
+
+class WorkReport(Contract):
+    files_changed: dict[str, Literal["new", "changed", "deleted"]] = Field(default_factory=dict)
+    check: CheckRun | None = None
+    interfaces: list[str] = Field(default_factory=list)
+    not_done: list[str] = Field(default_factory=list)
+
+
+class WorkerSubmission(Contract):
+    """Arguments of the worker's `submit_report` tool."""
+
+    summary: str = Field(description="What was done and what the caller has to know to go on")
+    interfaces: list[str] = Field(
+        default_factory=list,
+        description="Signatures added or changed that code elsewhere will use, with their module",
+    )
+    not_done: list[str] = Field(
+        default_factory=list, description="Parts of the goal that are not done"
+    )
+    open_questions: list[str] = Field(
+        default_factory=list, description="What the caller has to decide or change elsewhere"
+    )
+
+
 CONTRACTS: dict[str, type[Contract]] = {
-    cls.__name__: cls for cls in (ExplorerTask, ExplorationReport, ExplorerSubmission)
+    cls.__name__: cls
+    for cls in (
+        ExplorerTask,
+        ExplorationReport,
+        ExplorerSubmission,
+        WorkerTask,
+        WorkReport,
+        WorkerSubmission,
+    )
 }

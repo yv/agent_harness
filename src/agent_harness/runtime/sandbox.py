@@ -123,10 +123,14 @@ class Limits:
     localhost: bool = False
     # Whether the workspace cannot be written either.
     read_only_workspace: bool = False
+    # The only files and directories of the workspace that can be written, if not all of it.
+    only: tuple[str, ...] | None = None
 
     @property
     def writable(self) -> tuple[str, ...]:
-        return (self.tmp,) if self.read_only_workspace else (self.workspace, self.tmp)
+        if self.read_only_workspace:
+            return (self.tmp,)
+        return (*(self.only if self.only is not None else (self.workspace,)), self.tmp)
 
 
 class Sandbox(Protocol):
@@ -145,11 +149,13 @@ class Sandbox(Protocol):
         localhost: bool = False,
         read_only: bool = False,
         hide_logins: bool = False,
+        only: tuple[str, ...] | None = None,
     ) -> str:
         """The command line that runs `command` inside. The options lift limits for this one
         command: `readable` for these files, the network, servers on this machine, and with
         `interactive` those and writing to /tmp. `read_only` closes the workspace for writing,
-        `hide_logins` the logins of other tools for reading."""
+        `hide_logins` the logins of other tools for reading, and `only` leaves these paths of the
+        workspace writable and no others."""
 
 
 def _environment(limits: Limits, tmp: str) -> list[str]:
@@ -186,6 +192,14 @@ def _lifted(limits: Limits, network: bool, interactive: bool, localhost: bool) -
         shared_tmp=limits.shared_tmp or interactive,
         localhost=limits.localhost or interactive or localhost,
     )
+
+
+def _narrowed(limits: Limits, only: tuple[str, ...] | None) -> Limits:
+    if only is None:
+        return limits
+    git = f"{limits.workspace}/.git"
+    others = tuple(p for p in limits.read_only if p != git and not p.startswith(git + "/"))
+    return replace(limits, only=only, read_only=(*others, git), pinned=())
 
 
 def _names(services: tuple[str, ...]) -> str:
@@ -264,9 +278,11 @@ class Seatbelt:
         localhost: bool = False,
         read_only: bool = False,
         hide_logins: bool = False,
+        only: tuple[str, ...] | None = None,
     ) -> str:
         limits = _lifted(self.limits, network, interactive, localhost)
         limits = replace(limits, read_only_workspace=read_only, hide_logins=hide_logins)
+        limits = _narrowed(limits, only)
         return shlex.join(
             [
                 *_environment(limits, limits.tmp),
@@ -366,12 +382,16 @@ class Bubblewrap:
             out += ["--tmpfs", "/run/user"]
         # `/tmp` inside is the directory of the run. The workspace may itself be below /tmp.
         shared = "/tmp" if limits.shared_tmp else limits.tmp
-        workspace = "--ro-bind" if limits.read_only_workspace else "--bind"
+        closed = limits.read_only_workspace or limits.only is not None
+        workspace = "--ro-bind" if closed else "--bind"
         out += ["--bind", shared, "/tmp", workspace, limits.workspace, limits.workspace]
         if limits.shared_tmp:
             out += ["--bind", limits.tmp, limits.tmp]
             if os.path.isdir("/tmp/.X11-unix"):
                 out += ["--tmpfs", "/tmp/.X11-unix"]  # the display accepts key strokes
+        for path in () if limits.read_only_workspace else limits.only or ():
+            if os.path.exists(path):  # a file that is not there cannot be made in the sandbox
+                out += ["--bind", path, path]
         for path in () if limits.read_only_workspace else limits.pinned:
             out += ["--bind", path, path]  # a mount point cannot be moved
         for path in limits.read_only:
@@ -402,9 +422,11 @@ class Bubblewrap:
         localhost: bool = False,
         read_only: bool = False,
         hide_logins: bool = False,
+        only: tuple[str, ...] | None = None,
     ) -> str:
         limits = _lifted(self.limits, network, interactive, localhost)
         limits = replace(limits, read_only_workspace=read_only, hide_logins=hide_logins)
+        limits = _narrowed(limits, only)
         return shlex.join(
             [
                 *_environment(limits, limits.tmp if limits.shared_tmp else "/tmp"),
@@ -571,6 +593,8 @@ class ShellAccess:
     read_only: bool = False
     # Inside, for a script that reads files its text does not name: without `Limits.logins`.
     hide_logins: bool = False
+    # Inside, for a subagent: the only paths of the workspace that can be written.
+    only: tuple[str, ...] | None = None
     # Read-only, and stopped at the first thing that is denied. The outcome is put here.
     trial: Trial | None = None
 
@@ -735,6 +759,7 @@ class SandboxedShellBackend(LocalShellBackend):
             localhost=access.localhost,
             read_only=access.read_only,
             hide_logins=access.hide_logins,
+            only=access.only,
         )
         # `bwrap` cannot keep a file from being made. Git does not make this one in a `.git`
         # directory, so one that is new came from the command.
@@ -776,6 +801,8 @@ class SandboxedShellBackend(LocalShellBackend):
             return response
         on_mac = self.sandbox.name == Seatbelt.name
         where = "the workspace, /tmp and " if access.interactive else "the workspace and "
+        if access.only is not None:
+            where = "the files of the task and "
         note = (
             f"This command ran in a sandbox: it can write only to "
             f"{'' if access.read_only else where}$TMPDIR, "

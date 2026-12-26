@@ -22,7 +22,7 @@ orchestrator:
   mcp: true
 
 # Subagents the orchestrator can delegate to; each has a directory under subagents/.
-subagents: [explorer]
+subagents: [explorer, worker]
 
 # The same settings for all subagents. One subagent can differ: `skills` and `mcp` in its
 # subagent.yaml take precedence. Subagents only get MCP tools that are declared read-only.

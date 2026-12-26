@@ -467,9 +467,16 @@ def recorded_state(
     for call in _calls(messages):
         if call["name"] in ("write_file", "edit_file", "delete") and call["id"] in done:
             changed[str(call["args"].get("file_path") or call["args"].get("path"))] = None
+    for message in messages:
+        if isinstance(message, ToolMessage):
+            # Those that a subagent changed, as the harness lists them in its result.
+            listed = re.search(r"^Files changed:\n((?:- .+\n)+)", _text(message), re.MULTILINE)
+            if listed and re.search(r"^Full result: /handoffs/", _text(message), re.MULTILINE):
+                for line in listed[1].splitlines():
+                    changed[line[2:].rsplit(" (", 1)[0]] = None
     if changed:
         sections.append(
-            "Files changed with the file tools (the shell may have changed others):\n"
+            "Files changed with the file tools or by a subagent (the shell may have changed others):\n"
             + "\n".join(f"- {path}" for path in changed)
         )
 
@@ -484,7 +491,10 @@ def recorded_state(
             + ", ".join(skills)
         )
 
-    questions = {call["id"]: call["args"].get("question") for call in _calls(removed)}
+    questions = {
+        call["id"]: call["args"].get("question") or call["args"].get("goal")
+        for call in _calls(removed)
+    }
     reports = []
     for message in removed:
         if isinstance(message, ToolMessage):
@@ -522,7 +532,17 @@ def log_text(messages: Sequence[AnyMessage], known: Sequence[AnyMessage], start:
 
 def _subject(call: dict[str, Any]) -> str:
     args = call.get("args") or {}
-    for key in ("file_path", "path", "command", "pattern", "question", "query", "url", "name"):
+    for key in (
+        "file_path",
+        "path",
+        "command",
+        "pattern",
+        "question",
+        "goal",
+        "query",
+        "url",
+        "name",
+    ):
         if args.get(key):
             return " ".join(str(args[key]).split())[:160]
     return ""

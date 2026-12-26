@@ -70,7 +70,7 @@ POLICY_PATH = Path(__file__).with_name("policy.yaml")
 
 INTERACTIVE = ("ask", "accept_edits", "auto")
 HEADLESS = ("strict", "liberal")
-PROFILES = ("none", "read", "scratch")
+PROFILES = ("none", "read", "files", "scratch")
 # Effects on this machine, those at a service elsewhere, and the flags.
 ROWS = (
     *(e.value for e in Effect),
@@ -200,6 +200,7 @@ class Policy:
         scratch_workspace: bool = False,
         credentials: CredentialSources = NO_CREDENTIALS,
         sandboxed: bool = False,
+        writable: tuple[str, ...] | None = None,
     ) -> Gate:
         profile = self.profile(subagent, scratch_workspace=scratch_workspace)
         return Gate(
@@ -208,6 +209,7 @@ class Policy:
             profile=profile,
             liberal=liberal,
             credentials=credentials,
+            writable=writable,
             sandboxed=sandboxed,
         )
 
@@ -484,7 +486,8 @@ class Gate:
     home: str = field(default_factory=lambda: str(Path.home()))
     # The credential files that exist, for reads that do not name them.
     credentials: CredentialSources = NO_CREDENTIALS
-    # In a sandboxed run without a user, the only directories the file tools may write to.
+    # In a sandboxed run without a user, the only directories the file tools may write to; for a
+    # subagent that writes, the files of its task.
     # The sandbox holds the shell, but the file tools run outside it.
     writable: tuple[str, ...] | None = None
     # An interactive session with a sandbox: code that the mode runs without a question runs
@@ -926,10 +929,10 @@ class Gate:
         target = os.path.realpath(self._absolute(path))
         if any(target == d or target.startswith(d.rstrip("/") + "/") for d in self.writable):
             return None
-        return Verdict(
-            Decision.REFUSE,
-            reason=f"`{path}` is outside the workspace, and this run can only write inside it.",
-        )
+        reason = f"`{path}` is outside the workspace, and this run can only write inside it."
+        if self.setting is None:
+            reason = f"`{path}` is not among the files that this task may write."
+        return Verdict(Decision.REFUSE, reason=reason)
 
     def protects(self, path: str) -> bool:
         target = Path(path).expanduser()
@@ -1030,6 +1033,9 @@ class Gate:
             return False
         if part.effect == Effect.READ:
             return True
+        if self.profile == "files":
+            # Code runs, because the sandbox holds it to the files of the task.
+            return self.sandboxed and part.effect in (Effect.WRITE, Effect.UNKNOWN)
         if self.profile != "scratch":
             return False
         if part.effect == Effect.WRITE:
