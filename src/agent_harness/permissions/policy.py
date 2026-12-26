@@ -432,6 +432,8 @@ def _describe(part: Part) -> str:
     if GIT_CONFIG in part.flags:
         return f"`{text}` {_GIT_REASON}"
     if part.exposure is not None:
+        if part.exposure.opened:
+            return f"`{text}` lets other users of this machine read `{part.exposure.what}`"
         if part.exposure.included:
             # The file first: the command may be long, and does not show it.
             return f"{_included(part.exposure)}: `{text}`"

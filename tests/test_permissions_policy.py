@@ -286,6 +286,23 @@ def test_a_search_says_which_file_it_includes():
     assert "Do not reach the same result another way" in gate.check("rm x").rejection_text()
 
 
+def test_opening_a_credential_file_to_others_is_asked_for():
+    sources = CredentialSources(("/ws/.env",))
+    for setting, decision in {"accept_edits": "ask", "auto": "ask", "liberal": "refuse"}.items():
+        gate = default_policy().orchestrator_gate(setting, "/ws", credentials=sources)
+        for command in ("chmod 644 .env", "chmod -R 755 ."):
+            verdict = gate.check(command)
+            assert verdict.decision == decision, (setting, command)
+        assert gate.check("chmod 600 .env").decision == "allow"
+        assert gate.check("chmod +x run.sh").decision == "allow"
+    gate = default_policy().orchestrator_gate("auto", "/ws", credentials=sources)
+    verdict = gate.check("chmod -R 755 .")
+    assert verdict.request_text() == (
+        "`chmod -R 755 .` lets other users of this machine read `.env`"
+    )
+    assert "`chmod 600 .env`" in verdict.rejection_text()
+
+
 def test_credentials_by_mode():
     policy = default_policy()
     expected = {"ask": "ask", "accept_edits": "ask", "auto": "ask"}
