@@ -9,8 +9,8 @@ related: [implementation_stages.md, skills_mcp_concept.md]
 # Compaction strategy
 
 Status: phases 1 to 3 (settings and trigger, `summarize` for the orchestrator, `report` for the explorer) are built and wait for review;
-a first run on eight Terminal-Bench tasks with a real model found that reasoning was not counted, which is fixed (phase 5).
-`summarize` for subagents and the rest of the evaluation are open. Asked for on 2026-12-26: a
+they were tried with DeepSeek on Terminal-Bench at 30K and 90K tokens and with Claude at 30K (phase 5). They hold up, but show no gain in tasks solved or in cost,
+and four faults were found that are not fixed yet. `summarize` for subagents and the rest of the evaluation are open. Asked for on 2026-12-26: a
 trigger around 400K tokens for a model with a 1M window, set per model; a strategy that can be changed per subagent and by default keeps
 all user turns, gives a reminder 20K tokens before the trigger, and stores what was removed where the agent can search it, disclosed only
 after a compaction; other defaults for the explorer. The three questions were decided the same day.
@@ -234,7 +234,7 @@ The benchmarks we have will rarely reach a compaction, so the trigger is set ver
 
 - [ ] rules given in the first turn ("do not touch the tests", "ask before adding a dependency") are still followed at the end
 - [ ] facts that are only in the log are found: how often is it searched, how often should it have been
-- [ ] tasks solved, tokens and cost against no compaction
+- [ ] [review] tasks solved, tokens and cost against no compaction (at 90K; 400K is open)
 - [ ] the reminder does not make a model stop early; Opus 5.5 mostly wrapped up after a context warning in one study
 
 **First run, 2026-12-26.** Eight Terminal-Bench 2.0 tasks, DeepSeek V4.1 Flash, one run per task, compaction at 30K tokens for everyone.
@@ -243,7 +243,7 @@ The benchmarks we have will rarely reach a compaction, so the trigger is set ver
 | | Passed | Compactions | Cost, six longer tasks |
 |---|---|---|---|
 | Phases 1 to 3 as first built, keeps 25% | 8 of 8 | 74 | $0.49 |
-| Old, keeps 10% | 8 of 8 | at least 44 | $0.45 |
+| Old, keeps 10% | 8 of 8 | 59 | $0.45 |
 | OpenCode 1.19.6, keeps 25% | 5 of 8 | not compared | $0.24 |
 | Reasoning counted, keeps 25% | 4 of 6 | 92 | $0.68 |
 | Reasoning counted, keeps 10%, reminder 5% before | 6 of 6 | 49 | $0.35 |
@@ -261,7 +261,81 @@ The benchmarks we have will rarely reach a compaction, so the trigger is set ver
 **Claude, found while reviewing this run, 2026-12-26.** Claude signs its reasoning together with the conversation before it, and
 [refuses a request](https://platform.claude.com/docs/en/build-with-claude/compaction-thinking-blocks#own-summary) where a summary has replaced that
 conversation. `deepagents` removes such reasoning from the messages that are kept, but not where OpenRouter's package puts it. The `anthropic` set would
-probably have failed at its first compaction. It is removed now, for Claude only; tested with a scripted model, not with Claude.
+probably have failed at its first compaction. It is removed now, for Claude only.
+
+**Claude after a compaction, 2026-12-26: works.** Commit `1deb3d4`, Claude Sonnet 5.6 through OpenRouter (`--profile anthropic`), `context.default.compact_at: 30000`,
+otherwise the packaged bundle. The task was to review 14 source files one at a time, with the rule that every finding ends with the word BASALT. One run, 37 calls, 5 compactions, $2.05.
+
+- Replies before the first compaction carried `reasoning_details`, so the test does test something.
+- No request failed.
+- Every reply kept from before a compaction was sent without its reasoning (12 replies that had some), and all later ones with it.
+- The rule was still followed after the fifth compaction.
+- The run ended at the bundle's limit of $2 with 5 of the 14 files done, so it says nothing about finishing a long task.
+
+**Compaction at 90K against none and against the old strategy, 2026-12-26.** Terminal-Bench 2.0, DeepSeek V4.1 Flash (`deepseek-v4.1-flash-1214`), 3 runs per task and variant, $2.70 in all.
+
+- **A**: commit `1deb3d4`, `context.default.compact_at: 90000`. That gives a reminder 18,750 tokens before and 18,750 tokens kept.
+- **B**: the same with 400000. No run reached it, so this is the control without compaction.
+- **C**: the old strategy, commit `20c4a27`, `deepagents`' default with its trigger set to 90K; it keeps 10%.
+- For all: 200 steps, 60M tokens, $1 per run, the time limits of the tasks, up to six runs at once on eight cores, no sandbox besides the task's container. A and C alternated.
+- Tasks: those where at least 2 of 3 runs of B had 5 or more requests above 90K. That was fixed before any run of A or C. Of the six longer tasks of the first
+  run three qualified, of seven more (hard, one CPU, at least 30 minutes) one. The other nine never or hardly reach 90K with this model.
+
+| Task | | Passed | Compactions | Calls | Cost | Fresh | Cached | Output | Minutes | How a failed run ended |
+|---|---|---|---|---|---|---|---|---|---|---|
+| make-mips-interpreter | A | 2 of 3 | 2, 1, 1 | 54, 30, 28 | $0.13 | 0.47M | 4.6M | 0.24M | 7, 8, 5 | image error (below), before it could clean up |
+|  | B | 3 of 3 | 0, 0, 0 | 55, 50, 37 | $0.20 | 0.80M | 8.5M | 0.22M | 5, 8, 6 |  |
+|  | C | 3 of 3 | 3, 2, 2 | 69, 41, 75 | $0.20 | 0.82M | 9.2M | 0.31M | 10, 6, 9 |  |
+| path-tracing-reverse | A | 3 of 3 | 2, 2, 0 | 51, 34, 35 | $0.11 | 0.52M | 5.3M | 0.21M | 5, 5, 5 |  |
+|  | B | 3 of 3 | 0, 0, 0 | 118, 23, 25 | $0.26 | 0.55M | 27.5M | 0.41M | 21, 4, 5 |  |
+|  | C | 3 of 3 | 3, 3, 1 | 49, 51, 31 | $0.17 | 0.94M | 6.9M | 0.29M | 10, 11, 6 |  |
+| regex-chess | A | 3 of 3 | 5, 2, 2 | 51, 37, 25 | $0.24 | 1.07M | 5.7M | 0.40M | 15, 20, 15 |  |
+|  | B | 2 of 3 | 0, 0, 0 | 7, 26, 44 | $0.15 | 0.35M | 6.9M | 0.35M | 6, 13, 21 | announced its plan without a tool call |
+|  | C | 2 of 3 | 5, 1, 0 | 52, 40, 2 | $0.17 | 0.66M | 6.1M | 0.30M | 12, 8, 2 | empty reply after two calls |
+| schemelike-metacircular-eval | A | 2 of 3 | 3, 3, 3 | 127, 113, 140 | $0.38 | 0.83M | 19.7M | 0.52M | 40, 37, 26 | time limit, while changing a version that worked |
+|  | B | 3 of 3 | 0, 0, 0 | 56, 46, 63 | $0.15 | 0.58M | 13.4M | 0.30M | 17, 9, 23 |  |
+|  | C | 2 of 3 | 3, 1, 2 | 90, 57, 101 | $0.19 | 0.89M | 13.8M | 0.36M | 40, 5, 24 | time limit |
+| **All** | A | 10 of 12 | 26 | 725 | $0.87 | 2.89M | 35.3M | 1.36M | 188 |  |
+|  | B | 11 of 12 | 0 | 550 | $0.76 | 2.28M | 56.3M | 1.28M | 138 |  |
+|  | C | 10 of 12 | 26 | 658 | $0.73 | 3.30M | 36.0M | 1.26M | 142 |  |
+
+Minutes and calls are per run, the other numbers are sums. Calls include those that write a summary.
+
+What the compactions of A did:
+
+- 26 compactions, none failed, 11 s on average and 26 s at most. In the median 18 calls lay between two.
+- Before 94K on average. After: 40K by our count, 44K by the provider's for the next call (1.0 to 1.4 times ours, 1.1 on average). In the first run it was 1.7 times.
+  C went from 102K to 61K.
+- The log was never searched.
+- Little work was repeated: 8 times in 12 runs a file was read again within 8 calls after a compaction although it had not changed, 5 of them in one run. In C it was 8 as well.
+- No run stopped early after the reminder. In five runs no compaction followed it: three had finished and passed, one hit the time limit, one the image error.
+
+The two failed runs of A were not caused by compaction:
+
+- `schemelike-metacircular-eval`: all 32 programs passed after 18 minutes, and the summaries say so correctly, with the path of a working copy. The agent then handled more and more unusual
+  input, which made its program slower, and the time ran out during an edit. One of the final tests took too long. C ran out of time in the same task.
+- `make-mips-interpreter`: the program worked in the agent's own run. The image error ended the run before it could clean up. Most likely the test then took the old
+  `/tmp/frame.bmp` for a new one and stopped the program after a second, before the expected line.
+
+What this does not show:
+
+- **Which variant solves more.** 10, 11 and 10 of 12 is no difference. Both failures without any compaction, one in B and one in C, were replies without a tool call.
+- **That compaction saves money.** A cost $0.87, B $0.76. Cached input is so cheap with this model that a long conversation costs little. One run of B alone cost $0.18. With another price list this can turn around.
+- **Whether A makes a run longer.** In `schemelike-metacircular-eval` all three runs of A took more calls (113 to 140) than any of B (46 to 63) or C (57 to 101). The ranges do not
+  overlap, but it is one task and three runs; in the other tasks they do. This is the first thing to look at with more runs.
+- **400K**, the packaged setting: the largest request was 375K. Nor other models, or sessions with several user turns.
+
+Found on the way, none of it changed yet:
+
+- **Compactions that free almost nothing.** 5 of 26 left more than 50K, three of them more than 90K, and the next one followed after 2 to 18 calls. When the cut falls on a tool result,
+  langchain moves it back to the call that belongs to it, whatever its size. In `regex-chess` that call had 60K tokens of reasoning and stayed through three
+  compactions. C has the same fault. Proposed fix, in `_determine_cutoff_index`: if what is kept is over `keep_recent` after that step, cut after the results
+  of that call instead, as long as at least the latest call and its results stay.
+- **An image ends the run.** `read_file` on an image returns a block that OpenRouter's client refuses, and the turn fails. It ended 7 of the 9 runs of `make-mips-interpreter`, in all variants.
+  Proposed fix: turn image blocks in tool results into the form the client takes, or into a line of text for a model that cannot see images.
+- **Claude is not cached through OpenRouter.** All 37 calls report 0 cached tokens, so each paid for its whole input. The harness sets no cache marks. Proposed fix: set
+  `cache_control` on the system prompt and the latest messages for Claude, and check the effect in the trace.
+- **`keep_recent: 1.0` passes the check and means one token**, although the message asks for a share below 1. Proposed fix: accept only whole numbers from 1 on.
 
 Known gaps: when the summary on the agent's own prompt fails, `deepagents` asks once more in a separate call, whose cost is in the trace but not in the
 turn's budget. If the model call right after a compaction fails, the compaction is done again and its messages are in the log twice.
