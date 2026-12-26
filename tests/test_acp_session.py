@@ -181,6 +181,16 @@ async def test_turn_budget_stops_the_orchestrator_and_resets_next_turn(tmp_path)
     assert not orchestrator.replies
 
 
+async def test_the_cost_limit_ends_an_interactive_turn():
+    budget = Budget(max_steps=9, max_cost_usd=0)
+    bundle = dataclasses.replace(load_bundle(), orchestrator_budget=budget)
+    model = ScriptedModel(replies=[])
+    server = HarnessServer(bundle, models={"orchestrator": model, "explorer": model})
+    client, session_id = await connect(server)
+    await server.prompt(text("hi"), session_id)
+    assert "cost limit of $0.00 reached. Send `continue`" in client.text()
+
+
 def notes(messages):
     return [i for i, m in enumerate(messages) if "This is a check-in" in m.text]
 

@@ -83,7 +83,8 @@ The token limit of a turn (`max_tokens` under `budget`) does not count input tha
 
 After every 80 model calls in a turn the orchestrator is told to update its todo list, to give reading to the explorer and to
 combine calls, and then goes on. A turn ends early only at 400 calls, 4M tokens, $2, or when the agent repeats the same call.
-It then says which limit it was; send `continue` to go on with the limits counted anew. The numbers are under `budget` in
+It then says which limit it was; send `continue` to go on with the limits counted anew. The cost limit holds only in a session
+with a user: `harness run`, and so a benchmark, ends at calls or tokens. The numbers are under `budget` in
 `harness/harness.yaml`, the text is `harness/orchestrator/check_in.md`.
 
 ## Quickstart: run in Verre

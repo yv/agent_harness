@@ -8,6 +8,7 @@ orchestrator:
   # and input, without the input that the provider read from its cache.
   # Every `check_in_every` model calls the agent is told to update its plan, to delegate and to
   # combine calls, and goes on (orchestrator/check_in.md); 0 for never. `max_steps` ends the turn.
+  # `max_cost_usd` holds only in a session with a user, not for `harness run` or a benchmark.
   budget:
     check_in_every: 80
     max_steps: 400

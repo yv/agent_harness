@@ -378,10 +378,10 @@ async def test_the_shell_does_not_get_the_harness_keys(tmp_path, monkeypatch):
 # --- runs without a user -----------------------------------------------------------------
 
 
-async def headless(tmp_path, replies, permissions):
+async def headless(tmp_path, replies, permissions, bundle=None):
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
-    bundle = load_bundle()
+    bundle = bundle or load_bundle()
     model = ScriptedModel(replies=list(replies))
     recorder = TraceRecorder(tmp_path / "sessions")
     ctx = HarnessContext(
@@ -400,6 +400,24 @@ async def headless(tmp_path, replies, permissions):
     final, session_id = await run_orchestrator(ctx, "go")
     recorder.close()
     return model, final, workspace, tmp_path / "sessions" / session_id
+
+
+async def test_the_cost_limit_does_not_end_a_run_without_a_user(tmp_path):
+    def replies():
+        return [call("ls", path=str(tmp_path)), AIMessage(content="done")]
+
+    # Reached before the first call, so that nothing depends on a price.
+    bundle = load_bundle()
+    budget = dataclasses.replace(bundle.orchestrator_budget, max_cost_usd=0)
+    bundle = dataclasses.replace(bundle, orchestrator_budget=budget)
+    _, final, _, _ = await headless(tmp_path, replies(), "strict", bundle)
+    assert final == "done"
+
+    # The other limits hold, and no user is told to go on.
+    budget = dataclasses.replace(budget, max_steps=1)
+    bundle = dataclasses.replace(bundle, orchestrator_budget=budget)
+    _, final, _, _ = await headless(tmp_path, replies(), "strict", bundle)
+    assert final == "Stopped before finishing: budget: step limit of 1 reached."
 
 
 async def test_strict_refusal_goes_back_to_the_model_which_takes_another_step(tmp_path):

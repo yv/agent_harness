@@ -69,6 +69,10 @@ def build_orchestrator(
     bundle = ctx.bundle
     model_spec = ctx.models.spec(ORCHESTRATOR)
     tracker = RunTracker()
+    budget = bundle.orchestrator_budget
+    if ctx.permissions is not None:
+        # A run without a user, such as a benchmark: nobody could decide to spend more.
+        budget = replace(budget, max_cost_usd=None)
     mcp = ctx.capabilities.mcp_effects(bundle.orchestrator_uses)
 
     def emit(kind: str, **payload: Any) -> None:
@@ -76,7 +80,7 @@ def build_orchestrator(
 
     guard = GuardMiddleware(
         tracker,
-        budget=bundle.orchestrator_budget,
+        budget=budget,
         repeat_limit=bundle.orchestrator_repeat_limit,
         max_result_chars=bundle.tool_result_max_chars,
         price=bundle.prices.get(model_spec),
@@ -159,7 +163,7 @@ def build_orchestrator(
         guard,
         CheckInMiddleware(
             tracker,
-            budget=bundle.orchestrator_budget,
+            budget=budget,
             text=bundle.orchestrator_check_in,
             emit=emit,
         ),
@@ -172,9 +176,7 @@ def build_orchestrator(
             settings=compaction,
             texts=bundle.compaction_texts,
             history_dir=ctx.history_dir,
-            stopping=lambda: bool(
-                tracker.stop_reason or tracker.over_budget(bundle.orchestrator_budget)
-            ),
+            stopping=lambda: bool(tracker.stop_reason or tracker.over_budget(budget)),
             emit=emit,
             compacted=observer.compacted if observer else None,
         ),

@@ -345,7 +345,8 @@ These are implemented as one `GuardMiddleware` around a per-run `RunTracker`, pl
 runner for the contract and handoff rows and the trace recorder for the last. The orchestrator's
 tracker resets each user turn, and a turn's token and cost budget includes what it delegated.
 
-The token limit leaves out input that the provider read from its cache.
+The token limit leaves out input that the provider read from its cache. The orchestrator's cost
+limit holds only in interactive sessions; a headless run is bounded by calls and tokens.
 
 `CompactionMiddleware` replaces deepagents' summarization for the orchestrator, on top of the same
 code: the limit per model comes from `context` in `models.yaml`, the strategy from `compaction` in
