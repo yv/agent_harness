@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import dotenv_values
-from langchain.chat_models import init_chat_model
+from langchain.chat_models import init_chat_model as init_any_model
 from langchain_core.language_models import BaseChatModel
 
 from agent_harness.bundle import Bundle, Compaction, Price, Profile
@@ -84,6 +84,17 @@ class UnavailableModel(BaseChatModel):
 
     def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any):
         raise RuntimeError(self.reason)
+
+
+def init_chat_model(spec: str) -> BaseChatModel:
+    """The chat model for `provider:model`: langchain's, or our own class for OpenRouter."""
+    provider, _, name = spec.partition(":")
+    if provider != "openrouter":
+        return init_any_model(spec)
+    # Imported only here, as langchain does: the provider packages take a while to load.
+    from agent_harness.models.openrouter import OpenRouter
+
+    return OpenRouter(model=name)
 
 
 class ModelSet:
