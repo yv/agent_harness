@@ -138,7 +138,9 @@ class Compaction:
         remind, recent = self.remind_before, self.keep_recent
         if remind + recent >= at:
             # A model with a small window that models.yaml says nothing about.
-            remind, recent = min(remind, at // 8), min(recent, at // 4)
+            # It keeps the share that the defaults keep of 400K: with a quarter, prompt and
+            # summary left so little room that the next compaction followed within a few calls.
+            remind, recent = min(remind, at // 8), min(recent, at // 10)
         return replace(self, compact_at=at, remind_before=remind, keep_recent=recent)
 
 

@@ -18,7 +18,7 @@ from agent_harness.bundle import DEFAULT_BUNDLE, Budget, BundleError, ContextRul
 from agent_harness.contracts import Usage
 from agent_harness.models import ModelSet
 from agent_harness.runtime import HarnessContext
-from agent_harness.runtime.compaction import log_text, recorded_state, user_turns
+from agent_harness.runtime.compaction import count_tokens, log_text, recorded_state, user_turns
 from agent_harness.runtime.subagent import run_subagent
 from agent_harness.trace import TraceRecorder
 
@@ -239,6 +239,40 @@ async def test_off_and_without_history(tmp_path):
     assert "history/" not in note and "{{" not in note and s.logs() == []
 
 
+async def test_reasoning_counts_for_what_is_kept(tmp_path):
+    """Replies with little content and much reasoning, which the provider gets back."""
+    s = Session(tmp_path, [], small_bundle(remind_before=0, keep_recent=9_000))
+    replies = [s.read(395 + n, BASE if n < 4 else AT + 1) for n in range(5)]
+    for number, message in enumerate(replies):
+        message.additional_kwargs["reasoning_content"] = f"thought {number} " + "x" * 20_000
+    s.model.replies += [*replies, AIMessage(content="SUMMARY"), reply(AIMessage("done"), BASE)]
+    await s.say("FIRST")
+    kept = [m for m in s.model.seen[-1] if m.type == "ai"]
+    # 5K tokens of reasoning each: one fits, and the result before it stays with its call.
+    # Without counting it, all five would fit.
+    thoughts = [m.additional_kwargs["reasoning_content"][:9] for m in kept]
+    assert thoughts == ["thought 3", "thought 4"]
+    (event,) = s.events("compaction")
+    assert event["tokens_after"] > 10_000
+
+
+def test_count_of_reasoning():
+    plain = AIMessage("x" * 400)
+    base = count_tokens([plain])
+    thought = {"reasoning_content": "y" * 4000, "reasoning_details": [{"text": "y" * 4000}]}
+    message = AIMessage("x" * 400, additional_kwargs=thought)
+    assert count_tokens([message]) == base + 1000  # once, although it is there twice
+    # What the provider counted goes before the estimate.
+    message.usage_metadata = {
+        "input_tokens": 1, "output_tokens": 1500, "total_tokens": 1501,
+        "output_token_details": {"reasoning": 1400},
+    }  # fmt: skip
+    assert count_tokens([message]) == base + 1400
+    # Reasoning that is not sent back does not count.
+    plain.usage_metadata = message.usage_metadata
+    assert count_tokens([plain]) == base
+
+
 def test_long_and_many_user_turns_are_shortened():
     long = "A" * 100 + "B" * 100_000 + "C" * 100
     text = user_turns([HumanMessage(long)], limit=100_000, max_turn=100, logged=True)
@@ -342,6 +376,7 @@ def test_packaged_settings():
     # A model with a very small window still has something left to compact.
     small = settings.fitted(default.limit(32_000))
     assert small.remind_before + small.keep_recent < small.compact_at == 25_600
+    assert small.keep_recent == 2_560
 
 
 def test_window_from_models_yaml_reaches_the_model(monkeypatch):

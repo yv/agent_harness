@@ -9,7 +9,8 @@ related: [implementation_stages.md, skills_mcp_concept.md]
 # Compaction strategy
 
 Status: phases 1 to 3 (settings and trigger, `summarize` for the orchestrator, `report` for the explorer) are built and wait for review;
-tested with scripted models only. `summarize` for subagents and the evaluation with real models are open. Asked for on 2026-12-26: a
+a first run on eight Terminal-Bench tasks with a real model found that reasoning was not counted, which is fixed (phase 5).
+`summarize` for subagents and the rest of the evaluation are open. Asked for on 2026-12-26: a
 trigger around 400K tokens for a model with a 1M window, set per model; a strategy that can be changed per subagent and by default keeps
 all user turns, gives a reminder 20K tokens before the trigger, and stores what was removed where the agent can search it, disclosed only
 after a compaction; other defaults for the explorer. The three questions were decided the same day.
@@ -84,6 +85,8 @@ compaction:
 - An agent can set `compact_at` to compact earlier than its model does, never later.
 - As everywhere in the bundle, an unknown key or a value that cannot work (`remind_before` + `keep_recent` ≥ `compact_at`) is an error on load.
 - `keep_recent: 40000` is a guess between Codex (20K) and today's 105K.
+- Where the defaults do not fit a small window, a tenth of `compact_at` is kept, the same share as 40K of 400K, and the reminder comes an eighth before.
+- Sizes include the reasoning that is sent back with the replies: as the provider counted it, else estimated.
 
 The texts are files, so that they are part of the bundle hash and can be compared in evals: `policy.md`, `reminder.md`, `summary.md`,
 `resume.md`, `history.md` and, for `report`, `report.md`, all in `harness/compaction/`. A subagent directory may hold its own version of each.
@@ -213,7 +216,7 @@ half of `compact_at`.
 
 - [ ] `search_history`, offered after the first compaction; built with the first subagent that needs it
 
-## Phase 5: does it hold? [todo]
+## Phase 5: does it hold? [doing]
 
 The benchmarks we have will rarely reach a compaction, so the trigger is set very low for these runs (30K to 50K).
 
@@ -221,6 +224,25 @@ The benchmarks we have will rarely reach a compaction, so the trigger is set ver
 - [ ] facts that are only in the log are found: how often is it searched, how often should it have been
 - [ ] tasks solved, tokens and cost against no compaction
 - [ ] the reminder does not make a model stop early; Opus 5.5 mostly wrapped up after a context warning in one study
+
+**First run, 2026-12-26.** Eight Terminal-Bench 2.0 tasks, DeepSeek V4.1 Flash, one run per task, compaction at 30K tokens for everyone.
+"Old" is `deepagents`' default at the same trigger. The two last rows ran only the six longer tasks.
+
+| | Passed | Compactions | Cost, six longer tasks |
+|---|---|---|---|
+| Phases 1 to 3 as first built, keeps 25% | 8 of 8 | 74 | $0.49 |
+| Old, keeps 10% | 8 of 8 | at least 44 | $0.45 |
+| OpenCode 1.19.6, keeps 25% | 5 of 8 | not compared | $0.24 |
+| Reasoning counted, keeps 25% | 4 of 6 | 92 | $0.68 |
+| Reasoning counted, keeps 10%, reminder 5% before | 6 of 6 | 49 | $0.35 |
+
+- Reasoning was not counted in what is kept. After a compaction the request had 32K tokens on average where the trace said 18K, and 42 of 74 were
+  still at or above the trigger, so that the next compaction often followed three calls later. Now counted. The runs above estimated it from the length of
+  the text, which was still too low; the number of the provider is used since, and has not been run.
+- With a tight limit an agent can go round in circles: it checks its notes, is compacted, and checks again before it writes anything. One run did so for 53
+  compactions, and OpenCode in two tasks. Whether "Check a statement about the code before you rely on it" in `resume.md` adds to this is not tested.
+- The log was never searched, in 215 compactions.
+- One run per task does not show small differences, and 30K says little about 400K. The old version could write its log here because the containers run as root.
 
 Known gaps: when the summary on the agent's own prompt fails, `deepagents` asks once more in a separate call, whose cost is in the trace but not in the
 turn's budget. If the model call right after a compaction fails, the compaction is done again and its messages are in the log twice.

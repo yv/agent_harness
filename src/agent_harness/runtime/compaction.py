@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, NotRequired
 
@@ -67,6 +68,23 @@ class _State(SummarizationState):
     _compaction_failed_at: Annotated[NotRequired[int | None], PrivateStateAttr]
 
 
+def count_tokens(messages: Sequence[AnyMessage], **options: Any) -> int:
+    """As `count_tokens_approximately`, and the reasoning that is sent back with the replies.
+
+    OpenRouter's package keeps reasoning beside the content, where that function does not look.
+    """
+    return count_tokens_approximately(messages, **options) + sum(map(_reasoning_tokens, messages))
+
+
+def _reasoning_tokens(message: AnyMessage) -> int:
+    kept = message.additional_kwargs
+    if not kept.get("reasoning_content") and not kept.get("reasoning_details"):
+        return 0  # none, or part of the content and counted there
+    usage = getattr(message, "usage_metadata", None) or {}
+    reported = (usage.get("output_token_details") or {}).get("reasoning")
+    return reported or len(str(kept.get("reasoning_content") or "")) // CHARS_PER_TOKEN
+
+
 class SummaryFailed(RuntimeError):
     """No usable summary was written."""
 
@@ -110,6 +128,12 @@ class CompactionMiddleware(SummarizationMiddleware):
             keep=("tokens", settings.keep_recent),
             summary_prompt=prompt + "\n\n<messages>\n{messages}\n</messages>",
             trim_tokens_to_summarize=None,
+            # A counter of our own turns off the one that langchain fits to the model: 3.3
+            # is its number for Claude.
+            token_counter=partial(
+                count_tokens,
+                chars_per_token=3.3 if model._llm_type.startswith("anthropic-chat") else 4.0,
+            ),
         )
         self._media_prefix = str(history_dir / "media")
         self.settings = settings
