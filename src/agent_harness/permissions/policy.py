@@ -315,9 +315,13 @@ class Verdict:
         return self.reason or "This command needs approval."
 
     def rejection_text(self) -> str | None:
-        """What the model is told when the user says no, if the policy knows another way."""
-        if self.part is None or self.part.exposure is None:
+        """What the model is told when the user says no: another way, if the policy knows one that
+        does not show what the user protects, and otherwise to stop. None for a question that
+        says nothing about the call, which the standard text answers."""
+        if self.part is None:
             return None
+        if self.part.exposure is None:
+            return f"none given. The call was not executed; do not repeat it unless the user asks. {STOP}"
         return (
             "none given. The call was not executed; do not repeat it as it is. The permission "
             f"check had asked because: {self.reason}. If you still need the rest of it: "
@@ -327,8 +331,8 @@ class Verdict:
     def refusal_text(self) -> str:
         """The tool result the model gets instead of the command's output."""
         text = f"Not run: {self.reason}"
-        hint = _hint(self.part) if self.part else None
-        return f"{text} {hint}" if hint else text
+        hint = (_hint(self.part) if self.part else None) or STOP
+        return f"{text}{'' if text.endswith('.') else '.'} {hint}"
 
     def event(self) -> dict[str, Any]:
         """The fields of the `permission` trace event."""
@@ -345,6 +349,7 @@ class Verdict:
                     "rule": p.rule,
                     "flags": sorted(p.flags),
                     "confined": p.confined,
+                    **({"touches": list(p.touches)} if p.touches else {}),
                     **({"remote": p.remote.effect.value} if p.remote else {}),
                     **({"exposes": p.exposure.what} if p.exposure else {}),
                 }
@@ -360,9 +365,21 @@ class Verdict:
         return out
 
 
+# Where the policy knows no accepted way. An agent that is only told "no" looks for another way to
+# the same result (proposals/workaround_classifier_concept.md).
+STOP = (
+    "If the task needs this, stop and report what you wanted to do and why. "
+    "Do not reach the same result another way."
+)
+
+_SCRIPT_HINT = (
+    "Inline code runs here only if its text shows that it just reads, or writes files that it "
+    f"names. {STOP}"
+)
+
 _HINTS = (
-    ("inline code", "Put the code in a file in the workspace and run the file."),
-    ("standard input", "Put the code in a file in the workspace and run the file."),
+    ("inline code", _SCRIPT_HINT),
+    ("standard input", _SCRIPT_HINT),
     ("outside the workspace", "Only paths inside the workspace can be written or deleted."),
     ("is not literal", "Write the path out literally, without variables or substitutions."),
     ("may hide an option", "Write the arguments out literally, without variables."),

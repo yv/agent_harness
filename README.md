@@ -260,7 +260,7 @@ uv run harness run --subagent explorer --kind edit_localization "..." --cwd path
 uv run harness trace list
 uv run harness trace show <session-id-prefix> --events
 uv run harness trace replay <handoff-id>        # rerun a subagent on a recorded task
-uv run harness trace permissions                # what the shell policy does with recorded commands
+uv run harness trace permissions                # what the shell policy does with recorded commands, and what followed a declined one
 ```
 
 `harness run` without `--subagent` runs the orchestrator. Nobody can be asked, so a

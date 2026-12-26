@@ -85,7 +85,7 @@ def test_refusal_says_what_would_be_accepted():
     text = gate.check("python -c 'import socket'").refusal_text()
     assert text.startswith("Not run: `python -c 'import socket'` cannot be classified")
     assert "refused in a `strict` run" in text
-    assert "Put the code in a file in the workspace" in text
+    assert "Put the code in a file" not in text and "stop and report" in text
     assert "Only paths inside the workspace" in gate.check("touch /etc/x").refusal_text()
     assert "command the policy knows" in gate.check("pkill node").refusal_text()
 
@@ -283,7 +283,7 @@ def test_a_search_says_which_file_it_includes():
     # A file that is named, and a question that is not about credentials.
     assert gate.check("cat .env").request_text() == "`cat .env` exposes credentials"
     assert "`cut -d= -f1 .env`" in gate.check("cat .env").rejection_text()
-    assert gate.check("rm x").rejection_text() is None
+    assert "Do not reach the same result another way" in gate.check("rm x").rejection_text()
 
 
 def test_credentials_by_mode():

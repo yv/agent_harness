@@ -100,6 +100,9 @@ class Part:
     # What it does at a service elsewhere, for a program that a plugin describes. `effect` is the
     # strictest of that and of what it does here.
     remote: RemoteUse | None = None
+    # The absolute paths that it writes to or deletes, as far as its text names them. A move
+    # touches both ends.
+    touches: tuple[str, ...] = ()
 
     @property
     def rows(self) -> tuple[str, ...]:
@@ -664,6 +667,8 @@ class _Walker:
         self.flags: set[str] = set()
         self.rules = ExposureRules(self.tables.credentials, config.credentials, config.home)
         self.masked: set[str] = set()
+        # The paths that the part being classified writes to or deletes.
+        self.touched: dict[str, None] = {}
         # Set while one simple command is classified, read when its part is built.
         self.exposures: list[Exposure] = []
         self.stage = _Stage(Effect.READ)
@@ -866,6 +871,7 @@ class _Walker:
 
     def _take_over(self, inner: list[Part]) -> None:
         """Carry the flags of an inner command line over to the command that runs it."""
+        self.touched |= dict.fromkeys(path for p in inner for path in p.touches)
         self.flags.update(*(p.flags for p in inner))
         self.exposures += [p.exposure for p in inner if p.exposure]
 
@@ -1294,10 +1300,16 @@ class _Walker:
             return "kept" if standard and arg.value == "/dev/null" else None
         where = self._locate([arg], st)
         self._note_protected([arg], st)
-        flags = self._take_flags()
+        flags, touches = self._take_flags(), self._take_touched()
         if where == "inside":
             part = Part(
-                text, Effect.WRITE, "redirect to a file", flags, confined=True, key="> FILE"
+                text,
+                Effect.WRITE,
+                "redirect to a file",
+                flags,
+                confined=True,
+                key="> FILE",
+                touches=touches,
             )
             self._add(parts, st, part)
         elif where == "temp":
@@ -1308,13 +1320,21 @@ class _Walker:
                 flags,
                 confined=False,
                 key="> FILE",
+                touches=touches,
             )
             self._add(parts, st, part)
         elif where == "outside":
             self._add(
                 parts,
                 st,
-                Part(text, Effect.DESTRUCTIVE, "redirect outside the workspace", flags, False),
+                Part(
+                    text,
+                    Effect.DESTRUCTIVE,
+                    "redirect outside the workspace",
+                    flags,
+                    confined=False,
+                    touches=touches,
+                ),
             )
         else:
             self._add(
@@ -1357,6 +1377,7 @@ class _Walker:
         """Remember that a write or delete target is, contains or may match a protected path."""
         for arg in args:
             for path in self._resolve(arg, st) or ():
+                self.touched[path] = None
                 if is_git_config(path, glob=arg.glob):
                     self.flags.add(GIT_CONFIG)
                 for guarded in self.protected:
@@ -1364,6 +1385,11 @@ class _Walker:
                     hit = hit or path.startswith(guarded + "/")
                     if hit or (arg.glob and fnmatch.fnmatchcase(guarded, path)):
                         self.flags.add(PROTECTED)
+
+    def _take_touched(self) -> tuple[str, ...]:
+        touched = tuple(self.touched)
+        self.touched.clear()
+        return touched
 
     def _take_flags(self) -> frozenset[str]:
         flags = frozenset(self.flags)
@@ -1433,6 +1459,7 @@ class _Walker:
         name_arg = self._arg(inner[0], st) if len(inner) == 1 else Arg(name_node.text(), None)
         args = [self._arg(n, st) for n in arg_nodes]
         self.flags.clear()
+        self.touched.clear()
         self.exposures = []
         self.stage = _Stage(Effect.UNKNOWN)
         self.key, self.once = None, False
@@ -1443,7 +1470,13 @@ class _Walker:
         stage = replace(self.stage, effect=part.effect)
         self._absorb(parts, start, replace(stage, mask=None, swallows=stage.silent))
         flags = self._take_flags()
-        part = replace(part, flags=part.flags | flags, key=self.key, once=self.once)
+        part = replace(
+            part,
+            flags=part.flags | flags,
+            key=self.key,
+            once=self.once,
+            touches=self._take_touched(),
+        )
         if self.exposures:
             if part.effect != Effect.READ:
                 self.exposures = [replace(e, sent=True) for e in self.exposures]

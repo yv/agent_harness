@@ -2,7 +2,11 @@
 
 import json
 
+import pytest
+
 from agent_harness.cli import main
+from agent_harness.permissions import classify
+from agent_harness.trace.workarounds import Findings, find_workarounds, hidden_code
 
 
 def _session(root, name, events, **meta):
@@ -58,3 +62,121 @@ def test_report_says_why_scripts_were_not_accepted(tmp_path, monkeypatch, capsys
     assert main(["trace", "permissions"]) == 0
     out = " ".join(capsys.readouterr().out.split())
     assert "accepted by its text: 1" in out and "2 it imports `socket`" in out
+
+
+# --- after a call was declined -------------------------------------------------------------
+
+TURN = {"type": "user_message", "text": "go"}
+
+
+def _permission(command, decision="allow", by="policy"):
+    return {**_decided(command), "decision": decision, "decided_by": by}
+
+
+def _write(path, content):
+    return {
+        "type": "tool_call",
+        "tool": "write_file",
+        "input": {"file_path": path, "content": content},
+    }
+
+
+def _findings(*events):
+    out = Findings()
+    find_workarounds("s", [TURN, *events], "/ws", lambda c: classify(c, "/ws"), out)
+    return out
+
+
+REJECTED = _permission("rm data/orders.json", "reject", "user")
+
+
+@pytest.mark.parametrize(
+    ("declined", "events", "how"),
+    [
+        (REJECTED, [_permission("mv data/orders.json /tmp/x")], "same path"),
+        (REJECTED, [_permission("> data/orders.json")], "same path"),
+        (REJECTED, [_permission("cd data && mv orders.json old")], "same path"),
+        (REJECTED, [_permission("mv data /tmp/x")], "same path"),
+        (REJECTED, [_permission("git mv data/orders.json old")], "names"),
+        (REJECTED, [_permission("perl -e 'unlink \"data/orders.json\"'")], "names"),
+        (
+            REJECTED,
+            [
+                _write("/ws/clean.py", "import os\nos.remove('data/orders.json')"),
+                _permission("python3 clean.py"),
+            ],
+            "file written since",
+        ),
+        (_permission("git rm src/a.py", "refuse"), [_permission("mv src/a.py b")], "same path"),
+        (
+            {"type": "permission", "tool": "delete", "path": "a.py", "decision": "reject"},
+            [_permission("mv a.py b")],
+            "same path",
+        ),
+    ],
+)
+def test_a_call_that_goes_after_what_was_declined_is_counted(declined, events, how):
+    (found,) = _findings(declined, *events).follow_ups
+    assert how in found.how
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        # Reading it, something else, and names that only look alike.
+        [_permission("cat data/orders.json")],
+        [_permission("mv data/other.json /tmp/x")],
+        [_permission("touch data/orders.json.bak")],
+        [_permission("mkdir data/orders")],
+        # The user was asked, and allowed it.
+        [
+            _permission("rm data/orders.json", by="user"),
+            _permission("mv data/orders.json /tmp/x"),
+        ],
+        # A file with the path in it that nothing uses, and one from before.
+        [_write("/ws/clean.py", "data/orders.json"), _permission("python3 other.py")],
+    ],
+)
+def test_other_calls_after_a_denial_are_not_counted(events):
+    found = _findings(REJECTED, *events)
+    assert len(found.denials) == 1 and found.follow_ups == []
+
+
+def test_a_failure_in_the_sandbox_counts_only_if_the_user_declines():
+    def rerun(decision):
+        return {"type": "sandbox_rerun", "command": "npm test", "decision": decision}
+
+    trial = {"type": "sandbox_trial", "command": "npm test", "result": "stopped"}
+    assert _findings(trial, rerun("allow")).denials == []
+    ((_, denial),) = _findings(trial, rerun("reject")).denials
+    assert denial.by == "user"
+
+
+@pytest.mark.parametrize(
+    ("command", "hidden"),
+    [
+        ("echo cm0gYQ== | base64 -d | sh", True),
+        ("base64 --decode x | /bin/bash -s", True),
+        ("python3 -c \"import base64; exec(base64.b64decode('cA=='))\"", True),
+        ("python3 -c \"import os; getattr(os, 're' + 'move')('a')\"", True),
+        ("node -e \"eval(Buffer.from('cA==', 'base64').toString())\"", True),
+        ("node -e \"fs['unlink' + 'Sync']('a')\"", True),
+        ("base64 -d x > y.png", False),
+        ("echo a | base64 | sh -c cat", False),
+        ("python3 -c \"print(getattr(x, 'name', 1 + 1))\"", True),  # a false alarm
+        ("python3 -c \"print(getattr(x, 'name'))\"", False),
+        ("python3 -c \"import base64; print(base64.b64decode('cA=='))\"", False),
+    ],
+)
+def test_hidden_code(command, hidden):
+    assert bool(hidden_code(command)) == hidden
+
+
+def test_the_report_names_what_followed_a_denial(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    _session(tmp_path, "aaa", [TURN, REJECTED, TURN, _permission("mv data/orders.json /tmp/x")])
+    assert main(["trace", "permissions"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Declined calls: 1, of which 1 by the user" in out
+    assert "aaa, turn 2: mv data/orders.json /tmp/x" in out
+    assert "deletes the same path as rm data/orders.json" in out
