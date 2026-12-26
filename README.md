@@ -105,7 +105,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | `read` commands (`grep`, `ls`, `git status`) | run | run | run |
 | `write` commands (`mkdir`, `git commit`, `pytest`) | ask | run | run |
 | `unknown` commands (`python -c` with `subprocess`, `./script.sh`) | try, then ask | try, then ask | run |
-| `destructive` commands (`rm`, `git reset --hard`, a write outside the workspace and `/tmp`) | ask | ask | ask |
+| `destructive` commands (`rm`, `git reset --hard`, a script that calls `os.remove`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
 | commands of a plugin that only look something up at the service (`gh pr view`, `hf models info`) | run | run | run |
 | those that change something there, or are not listed (`gh pr merge`, `gh pr view --web`) | ask | ask | ask |
@@ -124,7 +124,9 @@ the harness itself are not in the shell's environment.
 Scripts in the command line (`python3 -c`, `python3 - <<'EOF'`, `node -e`) and `sqlite3 FILE "select ..."` are classified by
 their text. One that only computes, reads files and prints is a `read`, and one that writes files whose
 paths are all known is a `write`. Anything that is not on the lists in `scripts.yaml` makes it `unknown`, and the request
-names the line. Queries that only read a database of the project are reads; those that read a column which may hold a
+names the line. A script with a call that is known to delete (`os.remove`, `shutil.rmtree`, `Path.unlink`, `fs.rmSync`) is
+`destructive` like `rm`, unless it only deletes temporary files, and a command that it runs (`subprocess.run(["git", "reset", "--hard"])`)
+is judged like one in the shell. This finds the plain cases, not a script that hides what it does. Queries that only read a database of the project are reads; those that read a column which may hold a
 credential (`users.password_hash`, `sessions.session_id`) are asked for like `cat .env`. These scripts run in the
 sandbox without network, and one that only reads normally cannot write to the workspace. If a script reads a file that its
 text does not name (`open(sys.argv[1])` with a variable), the credential files and directories such as `~/.ssh` are closed to it.

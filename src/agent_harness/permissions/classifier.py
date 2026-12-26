@@ -42,6 +42,7 @@ from agent_harness.permissions.plugins import merge, packaged_plugins
 from agent_harness.permissions.remote import RemoteProgram, RemoteUse, together
 from agent_harness.permissions.scripts import (
     Look,
+    Script,
     ScriptRules,
     Text,
     analyse,
@@ -1563,6 +1564,10 @@ class _Walker:
                     self.key = None
                     return Part(text, Effect.UNKNOWN, f"sets {arg.value}")
         if stdin_args and (name in tables.shells or name in tables.interpreters):
+            if name in tables.interpreters:
+                part = self._interpreter(name, tables.interpreters[name], args, st, text)
+                if part.effect == Effect.DESTRUCTIVE:
+                    return part
             return Part(text, Effect.UNKNOWN, f"{name} with arguments the line does not show")
         if name == "cd":
             return self._cd(args, st, text)
@@ -1969,10 +1974,7 @@ class _Walker:
 
         if look is None:
             return Part(text, Effect.UNKNOWN, rule)
-        if name == "node" and any(a.may_expand_to_option or a.is_option for a in args):
-            return unknown("an argument may be an option")
-        if st.dirs is None:
-            return unknown("the directory is not known")
+        where = name if self.stdin else rule.removesuffix(": inline code")
         argv: list[str | None] = []
         for arg in args:
             # How many words another one becomes is not known, so neither are those after it.
@@ -1985,6 +1987,13 @@ class _Walker:
             self.config.scripts,
             lambda module: any(look.is_project_module(d, module) for d in st.dirs or ()),
         )
+        harm = self._harm(script, where, st, text)
+        if harm is not None:
+            return harm
+        if name == "node" and any(a.may_expand_to_option or a.is_option for a in args):
+            return unknown("an argument may be an option")
+        if st.dirs is None:
+            return unknown("the directory is not known")
         if script.reasons:
             return unknown(str(script.reasons[0]))
         if name != "node":
@@ -1998,7 +2007,6 @@ class _Walker:
             problem = self._queries(script.databases, script.queries, st)
         if problem is not None:
             return unknown(problem)
-        where = name if self.stdin else rule.removesuffix(": inline code")
         effect, shown, confined = Effect.READ, f"{where}: a script that only reads", None
         writes = [self._path_arg(t) for t in script.writes]
         writes = [w for w in writes if w.value is None or not self._is_null_target(w.value)]
@@ -2022,6 +2030,37 @@ class _Walker:
             needs_writing=self._need_writing(script.databases, st),
             unnamed_file=self.unnamed_file,
         )
+
+    def _harm(self, script: Script, where: str, st: _State, text: str) -> Part | None:
+        """What a script is known to delete, or to run that the shell would be asked about. None
+        says nothing about the script."""
+        inside = st.copy()
+        if script.moves:
+            inside.dirs = None
+        found: list[Part] = []
+        for deletion in script.deletions:
+            label = f"{where}: line {deletion.line}: it calls `{deletion.function}`"
+            target = [self._path_arg(deletion.path)]
+            confined, effect, label = self._targets(
+                target, inside, Effect.DESTRUCTIVE, label, False
+            )
+            if effect == Effect.DESTRUCTIVE:
+                found.append(Part(text, effect, label, confined=confined))
+        for command in script.commands:
+            harmful = [
+                p
+                for p in self._inner(command.text, inside)
+                if p.effect == Effect.DESTRUCTIVE
+                or p.flags
+                or (p.remote is not None and p.remote.effect != Effect.READ)
+            ]
+            if harmful:
+                self._take_over(harmful)
+                worst = max(harmful, key=lambda p: p.severity)
+                label = f"{where}: line {command.line}: it runs `{worst.text}`"
+                effect = strictest(Effect.UNKNOWN, *(p.effect for p in harmful))
+                found.append(Part(text, effect, label, confined=False, remote=_together(harmful)))
+        return max(found, key=lambda p: p.severity, default=None)
 
     @staticmethod
     def _path_arg(path: Text) -> Arg:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cache
@@ -79,6 +80,23 @@ class Reason:
 
 
 @dataclass(frozen=True)
+class Deletion:
+    """A call that deletes a file or empties it."""
+
+    line: int
+    function: str
+    path: Text
+
+
+@dataclass(frozen=True)
+class Command:
+    """A command that the script runs, as a line for the shell."""
+
+    line: int
+    text: str
+
+
+@dataclass(frozen=True)
 class Script:
     # Why the script is not accepted; empty if it is.
     reasons: tuple[Reason, ...] = ()
@@ -92,6 +110,12 @@ class Script:
     imports: tuple[Text, ...] = ()
     # Modules that are looked for in the script's directory first.
     modules: tuple[str, ...] = ()
+    # What it is known to delete and to run, whether or not it is accepted. This can only make
+    # the class stricter, so nothing depends on it being complete.
+    deletions: tuple[Deletion, ...] = ()
+    commands: tuple[Command, ...] = ()
+    # It changes its directory, so that a relative path can be anywhere.
+    moves: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,6 +144,9 @@ class ScriptRules:
                 "builtins": frozenset(python["builtins"]),
                 "modules": {k: frozenset(v) for k, v in python["modules"].items()},
                 "members": frozenset(python["members"]),
+                "deletes": frozenset(python["deletes"]),
+                "deleting_methods": frozenset(python["deleting_methods"]),
+                "runs": frozenset(python["runs"]),
             },
             javascript={
                 "globals": {k: v if v is True else frozenset(v) for k, v in js["globals"].items()},
@@ -128,6 +155,9 @@ class ScriptRules:
                 "process": frozenset(js["process"]),
                 "methods": frozenset(js["methods"]),
                 "hidden": frozenset(js["hidden"]),
+                "deletes": frozenset(js["deletes"]),
+                "deletes_if_recursive": frozenset(js["deletes_if_recursive"]),
+                "runs": frozenset(js["runs"]),
             },
             databases=DatabaseRules(
                 pragmas=frozenset(databases["pragmas"]),
@@ -188,6 +218,32 @@ def combine(parts: list[list[Text]]) -> list[Text] | None:
             return None
         out = [a + b for a in out for b in values]
     return out
+
+
+def shell_lines(line: int, commands: list[Text], directories: list[Text] | None) -> list[Command]:
+    """Command lines as the classifier reads them, with `${x}` for what is not known.
+    `directories` is where they run, None for the directory of the script."""
+    out = []
+    for command in commands:
+        text = "".join("${x}" if p is None else p for p in command.pieces)
+        for directory in [None] if directories is None else directories:
+            prefix = "" if directory is None else f"cd {shell_word(directory)} && "
+            out.append(Command(line, prefix + text))
+    return out
+
+
+def shell_word(text: Text) -> str:
+    return "".join('"${x}"' if p is None else shlex.quote(p) for p in text.pieces if p != "")
+
+
+def shell_words(words: list[list[Text]]) -> list[Text]:
+    """The command lines that a list of arguments can be, from the values of each of them."""
+    quoted = [[known(shell_word(v) or "''") for v in values] for values in words]
+    joined = combine([part for word in quoted for part in (word, [known(" ")])][:-1])
+    if joined is None:  # too many; those that vary are not known then
+        words = [w if len(w) == 1 else [UNKNOWN] for w in words]
+        joined = [known(" ".join(shell_word(w[0]) or "''" for w in words))]
+    return joined
 
 
 def analyse(

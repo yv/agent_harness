@@ -3,12 +3,13 @@ title: Static analysis of ad-hoc Python and Node scripts
 kind: concept
 status: active
 created: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 related: [shell_permissions_concept.md]
 ---
 # Static analysis of ad-hoc Python and Node scripts
 
-Status: agreed on 2026-12-25 and built and merged the same day (PR #6). Phases 1 to 3 are done; of phase 4 the measurement on new traces is left. The user
+Status: agreed on 2026-12-25 and built and merged the same day (PR #6). Phases 1 to 3 are done; of phase 4 the measurement on new traces is left. Phase 5 (scripts that delete are
+`destructive`) was asked for on 2026-12-26, is built and waits for review. The user
 decided that the analysis also applies where the sandbox trial would settle a line (Q1), that queries which only read a project database
 count as `read` apart from listed columns (Q3), and that a script which edits files is a `write` when that is certain (Q6). Q2 and Q4
 were decided after the first review and are built too. Tested with Seatbelt and `bwrap`. Not done: the acceptance rate by model. What differs from the
@@ -26,7 +27,8 @@ sessions all 58 command lines with such a script were `unknown`, and all of them
 
 Parse the script and accept it as `read` only if **everything** in it is on a short list of modules, functions, methods and
 syntax that can compute, read files and print. Anything else stays `unknown`, with the reason ("the script imports
-`node:http`"). There is no list of dangerous things: a list of allowed ones is short, because real scripts use little.
+`node:http`"). What decides that a script may run is never a list of dangerous things: a list of allowed ones is short, because real scripts use little.
+(Since phase 5 there is a short list of deleting functions too. It only makes the class stricter.)
 
 The verdict is one more input to the existing classifier, not a second permission system. An accepted script still runs
 in the sandbox, without network, and one that only reads cannot write to the workspace there either (other `read` commands can), so a
@@ -259,6 +261,7 @@ to open database file"), so a line that reads one runs in the ordinary sandbox, 
 |---|---|
 | only listed operations | `read` |
 | also writes files, and every target is known and in the workspace or `/tmp` | `write` (Q6) |
+| calls a function that deletes, or runs a command that the shell would ask about (phase 5) | `destructive`, or the class and flags of that command |
 | also imports code of the project by a literal path | `write`, like `python FILE`: contained as in phase 7, without network and `.env` |
 | anything else | `unknown`, with the first reason and its line |
 
@@ -401,6 +404,27 @@ Python first: half of the scripts, a parser that resolves more, and no miss amon
 - [x] a script that imports project code is `write`
 - [x] `harness trace permissions` lists the reasons by frequency, as suggestions for the lists
 - [ ] acceptance rate by model on the harness's own traces, and a sample of accepted scripts read by hand (needs new traces)
+
+### Phase 5: scripts that delete [review]
+
+Asked for by the user on 2026-12-26. In `auto`, `rm data/orders.json` was asked for, and `python3 -c "import os; os.remove('data/orders.json')"`
+ran: the analysis gave the reason "it uses `os.remove`", but the class was `unknown`, which `auto` allows. The aim is to
+ask in the obvious cases, not to catch every one.
+
+- [ ] [review] a list of functions that delete, for Python and Node (`deletes` in `scripts.yaml`). It follows the shell: `rm` and `truncate`
+  are `destructive`, `mv`, `rmdir` and overwriting a file are not
+- [ ] [review] targets as for `rm`: temporary files alone do not count, `tempfile` and `mkdtempSync` included; a target that is not known does
+- [ ] [review] commands in `subprocess`, `os.system` and `child_process` go through the shell classifier. What is `destructive`
+  there, shows a credential, changes git configuration or changes something with a login counts for the script
+- [ ] [review] the refusal does not advise to put the code in a file, as it does for other inline code
+- [ ] questions per session that this adds (needs new traces, with phase 4)
+
+**It only raises the class**, so a gap leaves a script where it was. The decisions about the commands in the test corpora and in the recorded
+session did not change, and 9,600 Python and JavaScript files went through the analysis without an error.
+
+Not seen: a name put together at run time (`getattr(os, "re" + "move")`), a script in a file (`python3 clean.py`), a script in which the
+shell expands something (`python3 -c "... '$F' ..."`), `perl -e` and `ruby -e`, `delete from` in a query (`unknown` in the shell too), and
+`os.exec*` and `os.spawn*`. A script that deletes a file it made itself in the workspace is asked for.
 
 ### Scripts in files [parked]
 
