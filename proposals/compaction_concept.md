@@ -10,7 +10,7 @@ related: [implementation_stages.md, skills_mcp_concept.md]
 
 Status: phases 1 to 3 (settings and trigger, `summarize` for the orchestrator, `report` for the explorer) are built and wait for review;
 they were tried with DeepSeek on Terminal-Bench at 30K and 90K tokens and with Claude at 30K (phase 5). They hold up, but show no gain in tasks solved or in cost,
-and four faults were found that are not fixed yet. `summarize` for subagents and the rest of the evaluation are open. Asked for on 2026-12-26: a
+and of four faults that were found two are fixed. `summarize` for subagents and the rest of the evaluation are open. Asked for on 2026-12-26: a
 trigger around 400K tokens for a model with a 1M window, set per model; a strategy that can be changed per subagent and by default keeps
 all user turns, gives a reminder 20K tokens before the trigger, and stores what was removed where the agent can search it, disclosed only
 after a compaction; other defaults for the explorer. The three questions were decided the same day.
@@ -325,17 +325,21 @@ What this does not show:
   overlap, but it is one task and three runs; in the other tasks they do. This is the first thing to look at with more runs.
 - **400K**, the packaged setting: the largest request was 375K. Nor other models, or sessions with several user turns.
 
-Found on the way, none of it changed yet:
+Changed after this run, not measured: the reminder, `summary.md` and `resume.md` now say to finish when the request is met. A run of `schemelike-metacircular-eval` went on improving
+a solution that worked, and the texts pushed that way: "Do not wrap up early", and always asking for a next action. The policy in the system prompt is not a likely cause,
+because B had it too. The extra time and cost of A come from this one task: without it A cost $0.49 and took 85 minutes, B $0.61 and 89.
+
+Found on the way. The first and the last are fixed since, with scripted models only; the other two are open and not specific to compaction:
 
 - **Compactions that free almost nothing.** 5 of 26 left more than 50K, three of them more than 90K, and the next one followed after 2 to 18 calls. When the cut falls on a tool result,
   langchain moves it back to the call that belongs to it, whatever its size. In `regex-chess` that call had 60K tokens of reasoning and stayed through three
-  compactions. C has the same fault. Proposed fix, in `_determine_cutoff_index`: if what is kept is over `keep_recent` after that step, cut after the results
-  of that call instead, as long as at least the latest call and its results stay.
+  compactions. C has the same fault. Fixed in `_determine_cutoff_index`: if what is kept is more than 1.5 times `keep_recent` after that step, the cut
+  goes behind the results of that call instead. The latest call and its results always stay.
 - **An image ends the run.** `read_file` on an image returns a block that OpenRouter's client refuses, and the turn fails. It ended 7 of the 9 runs of `make-mips-interpreter`, in all variants.
   Proposed fix: turn image blocks in tool results into the form the client takes, or into a line of text for a model that cannot see images.
 - **Claude is not cached through OpenRouter.** All 37 calls report 0 cached tokens, so each paid for its whole input. The harness sets no cache marks. Proposed fix: set
   `cache_control` on the system prompt and the latest messages for Claude, and check the effect in the trace.
-- **`keep_recent: 1.0` passes the check and means one token**, although the message asks for a share below 1. Proposed fix: accept only whole numbers from 1 on.
+- **`keep_recent: 1.0` passes the check and means one token**, although the message asks for a share below 1. Fixed: it is refused.
 
 Known gaps: when the summary on the agent's own prompt fails, `deepagents` asks once more in a separate call, whose cost is in the trace but not in the
 turn's budget. If the model call right after a compaction fails, the compaction is done again and its messages are in the log twice.

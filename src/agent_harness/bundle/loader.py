@@ -341,7 +341,7 @@ def _compaction(section: _Section, default: Compaction | None) -> Compaction:
     elif not isinstance(turns, int) or turns < 1:
         raise BundleError(f"{section.where}: 'keep_user_turns' must be 'all' or a number of tokens")
     recent = section.take("keep_recent", (int, float), known("keep_recent"))
-    if recent <= 0 or (recent > 1 and not isinstance(recent, int)):
+    if recent <= 0 or (recent >= 1 and not isinstance(recent, int)):
         raise BundleError(
             f"{section.where}: 'keep_recent' must be a number of tokens, or a share below 1"
         )

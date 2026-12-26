@@ -41,6 +41,8 @@ RETRY_AFTER = 10
 CHARS_PER_TOKEN = 4
 # The user turns take at most this share of the trigger, or compacting would not make room.
 USER_TURNS_SHARE = 3
+# How far the latest messages may go over `keep_recent`, so that a call stays with its results.
+KEEP_TOLERANCE = 1.5
 
 
 @dataclass
@@ -254,7 +256,20 @@ class CompactionMiddleware(SummarizationMiddleware):
 
     def _determine_cutoff_index(self, messages: list[AnyMessage]) -> int:
         # What is not sent back takes no room, so more of the latest messages can stay.
-        return super()._determine_cutoff_index([_unbound(m) for m in messages])
+        messages = [_unbound(m) for m in messages]
+        cut = super()._determine_cutoff_index(messages)
+        if cut <= 0:
+            return cut
+        # A cut between a call and its result is moved back to the call, however long that is.
+        # If it holds far more than what is to stay, cut behind its results instead. The latest
+        # call and its results always stay.
+        starts = [i for i, m in enumerate(messages) if not isinstance(m, ToolMessage)]
+        most = self.settings.keep_recent * KEEP_TOLERANCE
+        for start in (i for i in starts if i > cut):
+            if self.token_counter(messages[cut:]) <= most:
+                break
+            cut = start
+        return cut
 
     def _with_reminder(self, messages: list[AnyMessage], anchor: str | None) -> list[AnyMessage]:
         """The reminder keeps its place: moving it would invalidate the cache behind it."""

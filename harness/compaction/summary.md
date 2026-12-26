@@ -26,7 +26,7 @@ What was tried, and how it failed.
 What is done and verified, what is done but not verified, what is half done.
 
 ## Next step
-The single next action.
+The single next action. If the request is met and checked, write that only the final answer is left.
 
 Keep apart what you checked and what you assume. Do not invent anything, and do not add steps that
 nobody asked for. If there is an earlier summary above, take over what still holds.

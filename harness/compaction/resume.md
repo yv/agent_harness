@@ -1,6 +1,7 @@
 <harness_note>
 The older part of this conversation was replaced by this message. Continue the task where it stands;
-do not start over, and do not greet the user or tell them about this.
+do not start over, and do not greet the user or tell them about this. If the notes say that the request
+is met and checked, give the final answer; do not look for more to improve.
 
 {{history}}
 

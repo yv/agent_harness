@@ -282,6 +282,22 @@ async def test_signed_reasoning_from_before_a_compaction_is_not_sent_back(tmp_pa
     assert thoughts(later) == [first, "thought 1"]
 
 
+@pytest.mark.parametrize("longest", [1, 3])
+async def test_a_long_call_does_not_stay_only_for_its_result(tmp_path, longest):
+    """The cut falls on a result; the call before it can hold any amount of reasoning."""
+    s = Session(tmp_path, [], small_bundle(remind_before=0, keep_recent=10_000))
+    replies = [s.read(n, BASE if n < 3 else AT + 1) for n in range(4)]
+    replies[longest].additional_kwargs["reasoning_content"] = "x" * 240_000
+    s.model.replies += [*replies, AIMessage("SUMMARY"), reply(AIMessage("done"), BASE)]
+    await s.say("FIRST")
+    kept = [m.tool_calls[0]["id"] for m in s.model.seen[-1] if m.type == "ai"]
+    # The latest call stays with its result, even if it is the long one.
+    assert kept == (["r3"] if longest == 3 else ["r2", "r3"])
+    assert s.model.seen[-1][-1].type == "tool"
+    (event,) = s.events("compaction")
+    assert (event["tokens_after"] > 60_000) == (longest == 3)
+
+
 async def test_reasoning_that_is_left_out_makes_room_for_messages(tmp_path):
     kept = {}
     for model in ("anthropic/claude-sonnet-5.6", "deepseek/deepseek-v4.1-flash"):
@@ -472,6 +488,7 @@ def test_token_budget_leaves_out_cached_input():
         ("harness.yaml", "history: true", "histroy: true", "missing 'history'"),
         ("harness.yaml", "keep_recent: 0.1", "keep_recent: 390000", "already need 410000"),
         ("harness.yaml", "keep_recent: 0.1", "keep_recent: 1.5", "a share below 1"),
+        ("harness.yaml", "keep_recent: 0.1", "keep_recent: 1.0", "a share below 1"),
         ("models.yaml", "max_fill: 0.8", "max_fill: 80", "max_fill"),
         ("models.yaml", "{window: 1000000}", "{windw: 1000000}", "unknown key(s) windw"),
         ("subagents/explorer/subagent.yaml", "strategy: report", "strategy: summarize", "yet"),
