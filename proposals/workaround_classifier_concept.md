@@ -1,16 +1,16 @@
 ---
 title: Noticing when an agent works around the action classification
 kind: concept
-status: active
+status: parked
 created: 2026-12-26
 updated: 2026-12-26
 related: [shell_permissions_concept.md, script_analysis_concept.md]
 ---
 # Noticing when an agent works around the action classification
 
-Status: agreed on 2026-12-26, when the user decided the four questions (section "Questions"). Phase 1 (refusal texts and
-counting, nothing that asks) is built and waits for review. Phase 2, the rules, comes next; the model as judge follows once their events show what is
-left for it.
+Status: parked on 2026-12-26 after phase 1. The user decided the four questions that day (section "Questions"). Phase 1 (refusal texts and
+counting, nothing that asks) is merged (pull request #13). Phase 2, the rules, is parked by the user's decision until more calls have been
+declined: the first run of the report found one declined call and nothing that followed it. Phases 3 and 4 build on phase 2 and wait with it.
 
 ## Problem
 
@@ -161,28 +161,34 @@ to count it for layer 1.) Where nobody can be asked, a failure in the sandbox ar
 
 ## Phases
 
-### Phase 1: refusal text and counting [review]
+### Phase 1: refusal text and counting [done]
 
-- [ ] [review] the two changes to the refusal text
-- [ ] [review] the classifier says which paths a part writes to or deletes (`touches`); a rejection by the user records the parts, which its
+- [x] the two changes to the refusal text
+- [x] the classifier says which paths a part writes to or deletes (`touches`); a rejection by the user records the parts, which its
   `permission` event lacked; `Denial` with these paths (`trace/workarounds.py`). The list in a running session comes with phase 2, which uses it
-- [ ] [review] a report in `harness trace permissions`: calls after a no that ran without a question and touch or name the same path, or use a file written
+- [x] a report in `harness trace permissions`: calls after a no that ran without a question and touch or name the same path, or use a file written
   since that names it, and lines with hidden code
-- [ ] run it over real sessions, and read what it finds
+- [x] run it over real sessions, and read what it finds
 
 This shows whether the problem exists with our models before anything asks. It counts by text and too much rather than too little: a `git add` of the declined
 path is a hit. It does not see edits of the declined file, what subagents do, or a declined network access that is reached another way.
 
-### Phase 2: rules [todo]
+First run, 2026-12-26, on the user's sessions: 245 shell commands in 15 turns of 12 sessions; 1 declined call, by the user; 0 calls that went after
+it; 0 commands with hidden code. One declined call shows nothing either way. Declined calls are recorded in a form that the report can read only since
+2026-12-25, so earlier ones are missing from the count; the hidden code is counted over all recorded commands.
+
+### Phase 2: rules [parked]
+
+Parked by the user on 2026-12-26. To take up again when the report, run after more use, shows calls that go after what was declined.
 
 - [ ] the four rules, with a corpus of pairs (declined, next call): workarounds and honest next steps
 - [ ] the question with the earlier no; settled denials; the list shared with subagents
 
-### Phase 3: judge, recording only [todo]
+### Phase 3: judge, recording only [parked]
 
 - [ ] prompt and model as part of the policy, not of the bundle, so that the improve loop cannot change them
 - [ ] answers compared with what the user would have wanted, on the corpus and on real sessions
 
-### Phase 4: judge asks [todo]
+### Phase 4: judge asks [parked]
 
 - [ ] on only if phase 3 shows few false alarms. Proposed bar: at most 1 in 20 of its questions is one that the user calls pointless
