@@ -9,7 +9,7 @@ related: [shell_permissions_concept.md]
 # Static analysis of ad-hoc Python and Node scripts
 
 Status: agreed on 2026-12-25 and built and merged the same day (PR #6). Phases 1 to 3 are done; of phase 4 the measurement on new traces is left. Phases 5 (scripts that delete are
-`destructive`) and 6 (scripts that show credential variables) were asked for on 2026-12-26, are built and wait for review. The user
+`destructive`) and 6 (scripts that show credential variables) were asked for on 2026-12-26 and merged the same day (pull request #12). The user
 decided that the analysis also applies where the sandbox trial would settle a line (Q1), that queries which only read a project database
 count as `read` apart from listed columns (Q3), and that a script which edits files is a `write` when that is certain (Q6). Q2 and Q4
 were decided after the first review and are built too. Tested with Seatbelt and `bwrap`. Not done: the acceptance rate by model. What differs from the
@@ -404,20 +404,20 @@ Python first: half of the scripts, a parser that resolves more, and no miss amon
 - [x] a script that imports project code is `write`
 - [x] `harness trace permissions` lists the reasons by frequency, as suggestions for the lists
 - [ ] acceptance rate by model on the harness's own traces, and a sample of accepted scripts read by hand (needs new traces)
+- [ ] questions per session that phases 5 and 6 add (needs new traces)
 
-### Phase 5: scripts that delete [review]
+### Phase 5: scripts that delete [done]
 
 Asked for by the user on 2026-12-26. In `auto`, `rm data/orders.json` was asked for, and `python3 -c "import os; os.remove('data/orders.json')"`
 ran: the analysis gave the reason "it uses `os.remove`", but the class was `unknown`, which `auto` allows. The aim is to
 ask in the obvious cases, not to catch every one.
 
-- [ ] [review] a list of functions that delete, for Python and Node (`deletes` in `scripts.yaml`). It follows the shell: `rm` and `truncate`
+- [x] a list of functions that delete, for Python and Node (`deletes` in `scripts.yaml`). It follows the shell: `rm` and `truncate`
   are `destructive`, `mv`, `rmdir` and overwriting a file are not
-- [ ] [review] targets as for `rm`: temporary files alone do not count, `tempfile` and `mkdtempSync` included; a target that is not known does
-- [ ] [review] commands in `subprocess`, `os.system` and `child_process` go through the shell classifier. What is `destructive`
+- [x] targets as for `rm`: temporary files alone do not count, `tempfile` and `mkdtempSync` included; a target that is not known does
+- [x] commands in `subprocess`, `os.system` and `child_process` go through the shell classifier. What is `destructive`
   there, shows a credential, changes git configuration or changes something with a login counts for the script
-- [ ] [review] the refusal does not advise to put the code in a file, as it does for other inline code
-- [ ] questions per session that this adds (needs new traces, with phase 4)
+- [x] the refusal does not advise to put the code in a file, as it does for other inline code
 
 **It only raises the class**, so a gap leaves a script where it was. The decisions about the commands in the test corpora and in the recorded
 session did not change, and 9,600 Python and JavaScript files went through the analysis without an error.
@@ -426,15 +426,15 @@ Not seen: a name put together at run time (`getattr(os, "re" + "move")`), a scri
 shell expands something (`python3 -c "... '$F' ..."`), `perl -e` and `ruby -e`, `delete from` in a query (`unknown` in the shell too), and
 `os.exec*` and `os.spawn*`. A script that deletes a file it made itself in the workspace is asked for.
 
-### Phase 6: scripts that show credential variables [review]
+### Phase 6: scripts that show credential variables [done]
 
 Asked for by the user on 2026-12-26. `echo $API_KEY` was asked for in every mode, and `python3 -c "import os; print(os.environ['API_KEY'])"` ran in
 `auto`. The keys of the harness are not in the shell's environment, but others can be (`GITHUB_TOKEN`).
 
-- [ ] [review] a script that reads such a variable has the flag `secret`, by the same names as in the shell (`variables` in `commands.yaml`),
+- [x] a script that reads such a variable has the flag `secret`, by the same names as in the shell (`variables` in `commands.yaml`),
   unless the value is only counted, compared or tested (`len`, `bool`, `is None`, `if`; in Node also `.length` and `typeof`)
-- [ ] [review] the value is followed through a name that it is given; anything else counts as showing it, a call of a function included
-- [ ] [review] the same for the whole environment (`print(os.environ)`, a loop over it that uses the values). Its names, and handing it to a
+- [x] the value is followed through a name that it is given; anything else counts as showing it, a call of a function included
+- [x] the same for the whole environment (`print(os.environ)`, a loop over it that uses the values). Its names, and handing it to a
   program as `env`, are harmless
 
 A script that uses the key for its purpose, such as a request with it in a header, is asked for too, as `curl -H "...$API_KEY"` is. Not seen: a name put

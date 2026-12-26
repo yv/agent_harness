@@ -429,16 +429,16 @@ class HarnessServer(AgentServerACP):
         if chosen == "approve":
             return {"type": "approve"}
         # A call the user approved is recorded when it runs; a rejected one never does.
-        self._emit(
-            session_id,
-            "permission",
-            tool=tool,
-            command=args.get("command"),
-            path=args.get("file_path") or args.get("path"),
-            reason=action.get("description"),
-            decision="reject",
-            decided_by="user",
-        )
+        details = verdict.event() if verdict else {}
+        details |= {
+            "tool": tool,
+            "command": args.get("command"),
+            "path": args.get("file_path") or args.get("path"),
+            "reason": action.get("description"),
+            "decision": "reject",
+            "decided_by": "user",
+        }
+        self._emit(session_id, "permission", **details)
         message = verdict.rejection_text() if verdict else None
         return {"type": "reject", **({"message": message} if message else {})}
 

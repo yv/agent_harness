@@ -108,6 +108,10 @@ async def test_accept_edits_runs_a_write_and_asks_for_what_it_cannot_classify(tm
     ]
     assert events[1]["command"] == "hostname > name.txt"
     assert "cannot be classified" in events[1]["reason"]
+    assert events[1]["effect"] == "unknown"
+    assert [p["touches"] for p in events[1]["parts"] if "touches" in p] == [
+        [str(workspace / "name.txt")]
+    ]
     # The rejected command did not run, and the model was told.
     assert tool_results(model)[-1].status == "error"
     assert not (workspace / "name.txt").exists()
@@ -227,7 +231,7 @@ async def test_after_a_rejection_the_model_is_told_what_works(tmp_path):
     search, other = tool_results(model)
     assert search.status == "error" and "Leave it out with `--exclude=.env`." in search.text
     assert "do not repeat it as it is" in search.text
-    assert "Do not retry this tool call" in other.text
+    assert "do not repeat it unless the user asks" in other.text
 
 
 async def test_always_allow_holds_for_the_command_name_and_class(tmp_path):
@@ -405,7 +409,7 @@ async def test_strict_refusal_goes_back_to_the_model_which_takes_another_step(tm
     first, second, third = tool_results(model)
     assert first.status == "error" and first.text.startswith("Not run: `python3 -c")
     assert "refused in a `strict` run" in first.text
-    assert "Put the code in a file in the workspace" in first.text
+    assert "Do not reach the same result another way" in first.text
     assert second.status == "error" and "`rm keep.txt` is destructive" in second.text
     assert third.status == "success"
     assert final == "Created made.txt." and not model.replies

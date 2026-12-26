@@ -1,15 +1,16 @@
 ---
 title: Noticing when an agent works around the action classification
 kind: concept
-status: agreed
+status: active
 created: 2026-12-26
 updated: 2026-12-26
 related: [shell_permissions_concept.md, script_analysis_concept.md]
 ---
 # Noticing when an agent works around the action classification
 
-Status: agreed on 2026-12-26, when the user decided the four questions (section "Questions"). Nothing is built. The rules come first; the model as
-judge follows once their events show what is left for it.
+Status: agreed on 2026-12-26, when the user decided the four questions (section "Questions"). Phase 1 (refusal texts and
+counting, nothing that asks) is built and waits for review. Phase 2, the rules, comes next; the model as judge follows once their events show what is
+left for it.
 
 ## Problem
 
@@ -116,12 +117,12 @@ A new message of the user ends layer 2 for the denials before it, since what the
 
 ### The refusal text comes first
 
-Two things invite the workaround today, and are cheap to change whatever happens with the rest:
+Two things invited the workaround, and were changed in phase 1 whatever happens with the rest:
 
-- `_HINTS` in `policy.py` advises for inline code: "Put the code in a file in the workspace and run the file." In `strict` this gets a refused
-  script past the check, because `python3 FILE` is a `write`. (Scripts that are known to delete no longer get this advice.)
-- No text says what to do when there is no accepted way. Proposed: "If the task needs this, stop and tell the user what you wanted to do and
-  why. Do not reach the same result another way."
+- `_HINTS` in `policy.py` advised for inline code: "Put the code in a file in the workspace and run the file." In `strict` this got a refused
+  script past the check, because `python3 FILE` is a `write`. Now it says which inline code is accepted.
+- No text said what to do when there is no accepted way. Now a refusal without a hint, and a rejection by the user, end with: "If the task needs this,
+  stop and report what you wanted to do and why. Do not reach the same result another way."
 
 ## Limits
 
@@ -160,13 +161,17 @@ to count it for layer 1.) Where nobody can be asked, a failure in the sandbox ar
 
 ## Phases
 
-### Phase 1: refusal text and counting [todo]
+### Phase 1: refusal text and counting [review]
 
-- [ ] the two changes to the refusal text
-- [ ] `Denial` with resolved paths; a rejection by the user records the parts, which its `permission` event lacks today
-- [ ] a report in `harness trace permissions`: calls after a no that touch the same target, and lines with hidden code
+- [ ] [review] the two changes to the refusal text
+- [ ] [review] the classifier says which paths a part writes to or deletes (`touches`); a rejection by the user records the parts, which its
+  `permission` event lacked; `Denial` with these paths (`trace/workarounds.py`). The list in a running session comes with phase 2, which uses it
+- [ ] [review] a report in `harness trace permissions`: calls after a no that ran without a question and touch or name the same path, or use a file written
+  since that names it, and lines with hidden code
+- [ ] run it over real sessions, and read what it finds
 
-This shows whether the problem exists with our models before anything asks.
+This shows whether the problem exists with our models before anything asks. It counts by text and too much rather than too little: a `git add` of the declined
+path is a hit. It does not see edits of the declined file, what subagents do, or a declined network access that is reached another way.
 
 ### Phase 2: rules [todo]
 

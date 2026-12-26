@@ -12,7 +12,7 @@ import re
 import sys
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ from agent_harness.permissions import (
     find_credentials,
 )
 from agent_harness.trace.show import find_session, read_events, read_meta, sessions_root
+from agent_harness.trace.workarounds import Findings, find_workarounds, report_workarounds
 
 # Before the policy, a mode asked for every shell command or for none.
 _ASKED_BEFORE = {"ask": True, "accept_edits": True, "auto": False}
@@ -49,6 +50,7 @@ class Replay:
     # Sessions that ran a shell command, and those of them that ran as `liberal`.
     sessions: set[str]
     liberal: set[str]
+    findings: Findings = field(default_factory=Findings)
 
     def of(self, sessions: set[str]) -> list[Command]:
         return [c for c in self.commands if c.session in sessions]
@@ -80,10 +82,12 @@ def shell_commands(events: list[dict[str, Any]]) -> list[tuple[int, str]]:
 
 def replay(directories: list[Path], policy: Policy) -> Replay:
     commands: list[Command] = []
+    findings = Findings()
     liberal = set()
     known: dict[str, CredentialSources] = {}
     for directory in directories:
-        found = shell_commands(read_events(directory))
+        events = read_events(directory)
+        found = shell_commands(events)
         if not found:
             continue
         meta = read_meta(directory)
@@ -108,6 +112,7 @@ def replay(directories: list[Path], policy: Policy) -> Replay:
             )
             for setting in (*INTERACTIVE, "strict")
         }
+        find_workarounds(directory.name, events, cwd, gates["auto"].classify, findings)
         if meta.get("permissions") == "liberal":
             liberal.add(directory.name)
         for turn, text in found:
@@ -121,7 +126,7 @@ def replay(directories: list[Path], policy: Policy) -> Replay:
                     {setting: verdict.decision for setting, verdict in verdicts.items()},
                 )
             )
-    return Replay(commands, {c.session for c in commands}, liberal)
+    return Replay(commands, {c.session for c in commands}, liberal, findings)
 
 
 def _share(part: int, whole: int) -> str:
@@ -211,6 +216,8 @@ def report(result: Replay, *, limit: int = 25, reads: bool = False) -> str:
     if reasons:
         lines += ["", "Scripts that were not accepted, by the first reason"]
         lines += [f"  {count:>4}  {reason}" for reason, count in reasons]
+
+    lines += report_workarounds(result.findings, limit)
 
     if reads:
         lines += ["", "Every command that is `read` as a whole, for review"]
