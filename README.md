@@ -163,6 +163,9 @@ when the tables cannot tell), and the mode decides what is asked:
 You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already
 made, and requests that are open, stay in the mode in which they were made.
 
+You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already
+made, and requests that are open, stay in the mode in which they were made.
+
 A request says which part of the command it is about. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and
 credentials. For `kubectl`, `aws`, `gh` and `hf` the name includes the context, profile or repository if the
