@@ -1,17 +1,18 @@
 ---
 title: Compaction strategy
 kind: concept
-status: draft
+status: active
 created: 2026-12-26
 updated: 2026-12-26
 related: [implementation_stages.md, skills_mcp_concept.md]
 ---
 # Compaction strategy
 
-Status: draft, nothing is built. Asked for on 2026-12-26: a trigger around 400K tokens for a model with a 1M window, set per model;
-a strategy that can be changed per subagent and by default keeps all user turns, gives a reminder 20K tokens before the
-trigger, and stores what was removed where the agent can search it, disclosed only after a compaction; other defaults for the
-explorer. A throwaway prototype showed that the main parts work on top of `deepagents` (section "What was tried"). Three questions are open.
+Status: phases 1 to 3 (settings and trigger, `summarize` for the orchestrator, `report` for the explorer) are built and wait for review;
+tested with scripted models only. `summarize` for subagents and the evaluation with real models are open. Asked for on 2026-12-26: a
+trigger around 400K tokens for a model with a 1M window, set per model; a strategy that can be changed per subagent and by default keeps
+all user turns, gives a reminder 20K tokens before the trigger, and stores what was removed where the agent can search it, disclosed only
+after a compaction; other defaults for the explorer. The three questions were decided the same day.
 
 The research behind this, with sources: [Compaction for coding agents](https://claude.ai/artifact/KxoX5qiJVgJCNyjCGmDfKz).
 
@@ -25,11 +26,11 @@ The research behind this, with sources: [Compaction for coding agents](https://c
 4. **Nothing is lost.** What is removed goes to a log that the agent can search. The agent first hears of the log after a compaction.
 5. **One reminder, then at least one step.** The agent always gets a model call between the reminder and the compaction.
 
-## Where things stand
+## Where things stood
 
-The orchestrator already compacts, through the defaults of `deepagents` 0.7.56. The explorer does not.
+The orchestrator compacted through the defaults of `deepagents` 0.7.56, the explorer not at all.
 
-| | Today | Problem |
+| | Before phase 1 | Problem |
 |---|---|---|
 | Trigger | 85% of the window that the provider package reports: 891K for DeepSeek V4.1 Flash. 170K for Sonnet 5.6 through OpenRouter, whose window the package does not know | too late, and dependent on package metadata |
 | Kept | the last 10% of the window, or the last 6 messages | older user turns survive only if the summary mentions them |
@@ -50,11 +51,12 @@ context:
   openrouter:anthropic/claude-sonnet-5.6: {window: 1000000}
   # Prices rise for the whole request above these sizes (Q2).
   openrouter:openai/gpt-6.2-sol: {compact_at: 250000}       # above 272K
+  openrouter:openai/gpt-6-luna: {compact_at: 250000}        # above 272K
   openrouter:anthropic/claude-haiku-5.5: {compact_at: 90000}  # above 100K
 ```
 
 - With the default, a 1M model compacts at 400K, a 272K model at 218K and a 128K model at 102K.
-- `window` overrides what the provider package reports. If neither knows it, the harness assumes 200K and says so once.
+- `window` overrides what the provider package reports. If neither knows it, the harness assumes 200K and warns once.
 - Entries are keyed by `provider:model`, like `prices`, so every set of models and every role that uses the model gets them.
 - The size is what the provider reported for the last call plus an estimate for the messages since. The estimate alone is used only before the first call.
 
@@ -66,6 +68,7 @@ compaction:
   strategy: summarize      # summarize | report | off
   remind_before: 20000     # tokens before the trigger; 0 for no reminder
   keep_user_turns: all     # all | a number of tokens, newest first
+  max_user_turn: 10000     # a longer one keeps its start and end (Q3)
   keep_recent: 40000       # tokens of the latest messages kept as they are
   history: true            # store what is removed, and say where after compacting
 ```
@@ -82,8 +85,8 @@ compaction:
 - As everywhere in the bundle, an unknown key or a value that cannot work (`remind_before` + `keep_recent` ≥ `compact_at`) is an error on load.
 - `keep_recent: 40000` is a guess between Codex (20K) and today's 105K.
 
-The texts are files, so that they are part of the bundle hash and can be compared in evals: `harness/compaction/policy.md`, `summary.md`,
-`reminder.md` and `resume.md`. A subagent directory may hold its own version of each.
+The texts are files, so that they are part of the bundle hash and can be compared in evals: `policy.md`, `reminder.md`, `summary.md`,
+`resume.md`, `history.md` and, for `report`, `report.md`, all in `harness/compaction/`. A subagent directory may hold its own version of each.
 
 ## The default: `summarize`
 
@@ -100,7 +103,7 @@ The message after a compaction has five parts. Only the last is written by a mod
 2. **All user turns that were removed**, numbered, word for word. They are taken from the stored session each time, not from the
    previous summary, so a tenth compaction still has the first turn intact.
 3. State the harness knows: the todo list, files written or edited, skills loaded (to be read again if needed), subagent reports by path.
-4. Where the log is, and that `grep` and `read_file` work on it.
+4. Where the log is, and that `grep` and `read_file` work on it. (In the message this comes first.)
 5. The summary: decisions and reasons, findings, failed attempts, current state, next step. `summary.md` tells the model that parts 2 and 3 are kept anyway.
 
 Rules for the edges:
@@ -110,14 +113,16 @@ Rules for the edges:
 - **The reminder keeps its place** in the conversation until it is compacted away. Moving or removing it would invalidate the cache behind it.
 - **Tool calls and their results stay together** at the cut.
 - **A context overflow reported by the provider** compacts at once, without a reminder.
-- **If the summary call fails**, the turn goes on uncompacted and it is tried again on the next call, as long as the window allows.
+- **If the summary call fails** or comes back empty, the turn goes on uncompacted and it is tried again ten messages later, as long as the window allows.
+- **User turns take at most a third of `compact_at`** together. Beyond that the first and the latest stay and the others are in the log;
+  otherwise a compaction could free nothing.
 
 ## The stored log
 
 A file, not a new tool, for the orchestrator: it already has `grep` and `read_file`, and a file adds nothing to the prompt before it is needed.
 
-- One log per session in the harness's state directory, next to the handoffs, reachable for the agent as `/history/<id>.md`.
-  This is a route like `/handoffs/`; the agent's workspace stays clean and reading it is not asked for.
+- One log per session in `~/.local/state/agent-harness/history/`. The agent gets the real path; reading it is not asked for. A mount like
+  `/handoffs/` was tried and dropped: `deepagents` lists every mount in the system prompt, which would disclose the log from the start.
 - Plain text, not escaped. Each message starts with a line such as `### 0412 tool read_file src/app.py`, so that a hit can be placed and
   the lines around it read. The path of the call is on that line because `grep` shows single lines.
 - It is appended to at each compaction and holds what the agent saw: tool results as they were cut for it. The trace has them whole.
@@ -161,42 +166,48 @@ fail when an update changes them.
 
 ## Questions
 
-### Q1: What should the token limit of a turn count? [open]
+### Q1: What should the token limit of a turn count? [done]
+
+Decided 2026-12-26: input read from the cache does not count.
 
 At 400K, the limit of 4M tokens is used up after 10 calls, although nearly all of that is cached input. Recommended: count only output and
 input that was not read from the cache; steps and cost stay as limits. The alternative is to raise the number, which also raises it for uncached runs.
 Without a change here, a later trigger is of little use.
 
-### Q2: Compact earlier where the price rises? [open]
+### Q2: Compact earlier where the price rises? [done]
+
+Decided 2026-12-26: yes, with the limits in `models.yaml`. GPT-6 Luna has the same step as Sol and got the same limit.
 
 GPT-6.2 Sol costs [double for the whole request above 272K](https://developers.openai.com/api/docs/models/gpt-6.2-sol) input tokens, Haiku 5.5
 [five times as much above 100K](https://platform.claude.com/docs/en/about-claude/pricing). A cached call to Sol costs about $0.08 at 400K against $0.025 at 250K, before output.
 Recommended: 250K and 90K for these two, 400K for the others. The alternative is 400K everywhere, which is simpler and compacts less often.
 
-### Q3: Very long user turns? [open]
+### Q3: Very long user turns? [done]
+
+Decided 2026-12-26: shorten above 10K tokens (`max_user_turn`).
 
 "All user turns" includes a pasted log of 100K tokens, which would then stay for good and could make every compaction pointless. Recommended: every turn
 is kept, but one above 10K tokens is shortened to its start and end, with its place in the log. The alternative is no exception, and an error when the turns alone fill
 half of `compact_at`.
 
-## Phase 1: settings and trigger [todo]
+## Phase 1: settings and trigger [review]
 
-- [ ] `context` in `models.yaml` and `compaction` in `harness.yaml` and `subagent.yaml`, with the checks on load
-- [ ] trigger from these settings; the ACP usage display takes `window` from there too
-- [ ] turn budget as decided in Q1
-- [ ] `/history/` route, plain-text log
+- [x] `context` in `models.yaml` and `compaction` in `harness.yaml` and `subagent.yaml`, with the checks on load
+- [x] trigger from these settings; the ACP usage display takes `window` from there too
+- [x] turn budget as decided in Q1
+- [x] plain-text log
 
-## Phase 2: `summarize` for the orchestrator [todo]
+## Phase 2: `summarize` for the orchestrator [review]
 
-- [ ] policy, reminder, summary and resume texts
-- [ ] user turns, todo list, changed files, skills and reports in the message after compaction
-- [ ] a `compaction` event in the trace: size before and after, time, cost, path of the log; `harness trace show` lists it
-- [ ] a line in the ACP client when a compaction happens
+- [x] policy, reminder, summary and resume texts
+- [x] user turns, todo list, changed files, skills and reports in the message after compaction
+- [x] a `compaction` event in the trace: size before and after, time, cost, path of the log; `harness trace show` lists it
+- [x] a line in the ACP client when a compaction happens
 
-## Phase 3: `report` for the explorer [todo]
+## Phase 3: `report` for the explorer [review]
 
-- [ ] reminder by steps and by tokens, forced report at `compact_at`
-- [ ] compare on the `loc` suite with and without the reminder: score, and how many runs end `partial`
+- [x] reminder by steps and by tokens, forced report at `compact_at`
+- [ ] [todo] compare on the `loc` suite with and without the reminder: score, and how many runs end `partial`
 
 ## Phase 4: `summarize` for subagents [todo]
 
@@ -211,7 +222,13 @@ The benchmarks we have will rarely reach a compaction, so the trigger is set ver
 - [ ] tasks solved, tokens and cost against no compaction
 - [ ] the reminder does not make a model stop early; Opus 5.5 mostly wrapped up after a context warning in one study
 
+Known gaps: when the summary on the agent's own prompt fails, `deepagents` asks once more in a separate call, whose cost is in the trace but not in the
+turn's budget. If the model call right after a compaction fails, the compaction is done again and its messages are in the log twice.
+
 ## Later
+
+- [ ] [parked] Compact before the cache expires: when a tool runs longer than the provider keeps the cache, the whole conversation is paid in full
+  afterwards, so summarizing just before can be cheaper. Needs the cache duration per model, next to `context` in `models.yaml`.
 
 - [ ] [parked] Compact at the end of a step or a turn once 60% of the trigger is reached. Promising, but it needs a measure of what a "step" is.
 - [ ] [parked] Write the summary in the background ahead of the trigger. Better results in one benchmark; worth it once compaction pauses are felt.

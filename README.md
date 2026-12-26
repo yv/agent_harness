@@ -57,6 +57,27 @@ it leaves out is not taken from `models`. A new tag has to be listed under `mode
 that come with the harness use OpenRouter only; for `anthropic:claude-...` models, called directly, add `ANTHROPIC_API_KEY` to the
 file with the keys. Restart the agent after a change (in a client, start it again).
 
+## Long conversations
+
+A conversation is compacted when it reaches 400K tokens, or 80% of the model's context window if that is less. `context` in
+`harness/models.yaml` sets this per model; the models that cost more above a certain size have a lower limit there, and a model
+whose window is not known gets a warning and is taken to have 200K.
+
+What happens then is set under `compaction` in `harness/harness.yaml`, for every agent, and under the same key for the
+orchestrator or in a `subagent.yaml`, for one:
+
+- `summarize` (orchestrator): the agent is reminded once, 20K tokens before. Then the older messages are replaced by all user
+  messages word for word (one above 10K tokens keeps its start and end), the todo list, the names of the changed files, and a
+  summary that the model writes. The latest 40K tokens stay as they are.
+- `report` (explorer): it is told four steps before its limit, or 20K tokens before the context limit, to hand in its report.
+- `off`: nothing, until a request no longer fits the window.
+
+What was removed is stored as text in `~/.local/state/agent-harness/history/`. The agent learns the path of its file after the
+compaction and can search it. The client shows a line when a conversation was compacted. The texts are in `harness/compaction/`; a
+subagent can have its own version of a file in `harness/subagents/<name>/compaction/`.
+
+The token limit of a turn (`max_tokens` under `budget`) does not count input that the provider read from its cache.
+
 ## Quickstart: run in Verre
 
 [Verre](https://github.com/EveningStudy/verre) is a desktop client for coding agents on macOS, Windows and Linux. With the
@@ -293,7 +314,7 @@ grouped by cause, and each task's full trace.
 |---|---|
 | `harness/` | The bundle: model sets and prices, prompts, subagent settings, explorer strategies, tool descriptions. Edit these to change behaviour; every run is stamped with the bundle's hash |
 | `src/agent_harness/contracts/` | Typed tasks and results |
-| `src/agent_harness/runtime/` | Orchestrator, subagent runner, budget and loop guard, sandbox for shell commands |
+| `src/agent_harness/runtime/` | Orchestrator, subagent runner, budget and loop guard, compaction, sandbox for shell commands |
 | `src/agent_harness/capabilities/` | The user's skills and MCP servers |
 | `src/agent_harness/subagents/explorer/` | Explorer: strategy selection, pre-passes, evidence check |
 | `src/agent_harness/tools/code_search.py` | The eight search tools |

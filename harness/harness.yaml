@@ -4,7 +4,8 @@ schema: 2
 orchestrator:
   # Tags from models.yaml; the first one that the chosen set fills is used.
   model: [strong]
-  # Limits for one user turn, including everything delegated in it.
+  # Limits for one user turn, including everything delegated in it. `max_tokens` counts output
+  # and input, without the input that the provider read from its cache.
   budget:
     max_steps: 80
     max_tokens: 4000000
@@ -24,6 +25,27 @@ subagents: [explorer]
 subagent_defaults:
   skills: true
   mcp: true
+
+# What an agent does when its conversation gets long. When that is, depends on the model:
+# `context` in models.yaml. These settings hold for every agent; `compaction` under
+# `orchestrator` above or in a subagent.yaml changes single ones of them. The wording is in
+# compaction/, and a subagent can have its own version of each file in its directory.
+compaction:
+  # summarize: replace the older messages by a summary and what is listed below.
+  # report: hand in the result (for subagents; so far they can only use this or `off`).
+  # off: do nothing until a request no longer fits the window.
+  strategy: summarize
+  # compact_at: 200000     # earlier than the model's own limit
+  # Remind the agent this many tokens before; 0 for never.
+  remind_before: 20000
+  # User turns that stay word for word: `all`, or a number of tokens, latest first. A turn
+  # longer than max_user_turn keeps its start and end.
+  keep_user_turns: all
+  max_user_turn: 10000
+  # The latest messages that stay as they are.
+  keep_recent: 40000
+  # Store what is removed where the agent can search it. It is told so after a compaction.
+  history: true
 
 tool_results:
   # Longer tool results are cut before the model sees them; the trace keeps them whole.

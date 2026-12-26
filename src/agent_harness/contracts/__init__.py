@@ -52,6 +52,11 @@ class Usage(Contract):
     def tokens(self) -> int:
         return self.input + self.output
 
+    @property
+    def uncached_tokens(self) -> int:
+        """Without the input that the provider read from its cache."""
+        return max(self.input - self.cache_read, 0) + self.output
+
 
 class SubagentResult(Contract):
     """What every subagent returns. `usage` and `handoff_id` are filled by the runtime."""

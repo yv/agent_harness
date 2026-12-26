@@ -117,6 +117,7 @@ class HarnessServer(AgentServerACP):
         models: dict[str, BaseChatModel] | None = None,
         checkpointer: Checkpointer = None,
         handoff_dir: Path | None = None,
+        history_dir: Path | None = None,
         policy: Policy | None = None,
         exa_key: str | None = None,
     ) -> None:
@@ -130,6 +131,7 @@ class HarnessServer(AgentServerACP):
         self._recorder = recorder
         self._model_overrides = models
         self._handoff_dir = handoff_dir
+        self._history_dir = history_dir
         self._client: dict[str, Any] = {}
         self._workspaces: dict[str, _Workspace] = {}
         self._mcp = McpConnections()
@@ -201,6 +203,8 @@ class HarnessServer(AgentServerACP):
         )
         if self._handoff_dir is not None:
             ctx.handoff_dir = self._handoff_dir
+        if self._history_dir is not None:
+            ctx.history_dir = self._history_dir
         return build_orchestrator(
             ctx,
             mode=context.mode,

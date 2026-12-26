@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +12,13 @@ from dotenv import dotenv_values
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
-from agent_harness.bundle import Bundle, Price, Profile
+from agent_harness.bundle import Bundle, Compaction, Price, Profile
+from agent_harness.bundle.loader import UNKNOWN_WINDOW
 from agent_harness.contracts import Usage
 from agent_harness.permissions import default_tables
 from agent_harness.tools.web import EXA_KEY_ENV
+
+logger = logging.getLogger(__name__)
 
 API_KEY_ENV = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
 
@@ -49,6 +54,16 @@ def missing_api_keys(profile: Profile) -> list[str]:
     """Environment variables the profile's providers need and that are not set."""
     names = [API_KEY_ENV[p] for p in sorted(profile.providers) if p in API_KEY_ENV]
     return [name for name in names if not os.environ.get(name)]
+
+
+@cache
+def _warn_unknown_window(spec: str) -> None:
+    logger.warning(
+        "The context window of %s is not known, so %d tokens are assumed. Set `window` for it "
+        "under `context` in models.yaml.",
+        spec,
+        UNKNOWN_WINDOW,
+    )
 
 
 class UnavailableModel(BaseChatModel):
@@ -102,7 +117,21 @@ class ModelSet:
         key = API_KEY_ENV.get(spec.split(":", 1)[0])
         if lenient and key and not os.environ.get(key):
             return UnavailableModel(reason=f"{key} is not set, so {spec} cannot be called")
-        return init_chat_model(spec)
+        model = init_chat_model(spec)
+        window = self.bundle.context_rule(spec).window
+        if window:
+            # What models.yaml says goes before what the provider package knows, if anything.
+            model.profile = {**(model.profile or {}), "max_input_tokens": window}
+        return model
+
+    def compaction(self, role: str, settings: Compaction, model: BaseChatModel) -> Compaction:
+        """An agent's compaction settings, fitted to the model it uses."""
+        spec = self.spec(role)
+        rule = self.bundle.context_rule(spec)
+        window = rule.window or context_size(model)
+        if window is None and not isinstance(model, UnavailableModel):
+            _warn_unknown_window(spec)
+        return settings.fitted(rule.limit(window))
 
     def describe(self) -> dict[str, str]:
         roles = set(self.profile.roles) | set(self.role_models) | set(self.instances)
