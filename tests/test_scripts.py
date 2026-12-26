@@ -461,6 +461,268 @@ def test_the_class_of_a_line_with_a_script(effect, command):
     assert line(command).effect == effect, line(command).parts
 
 
+# --- scripts that delete ---------------------------------------------------------------------
+
+PYTHON_DELETES = [
+    ("import os; os.remove('data/a.json')", "line 1: it calls `os.remove`"),
+    ("import os\nfor f in os.listdir('d'):\n    os.unlink('d/' + f)", "line 3"),
+    ("from os import remove as r\nr('a')", "os.remove"),
+    ("from shutil import *\nrmtree('a')", "shutil.rmtree"),
+    ("import os as o\nlist(map(o.remove, ['a']))", "os.remove"),
+    ("import os\nrm = os.remove\nrm('a')", "os.remove"),
+    ("__import__('shutil').rmtree('a')", "shutil.rmtree"),
+    ("import shutil\nshutil.rmtree(path='a')", "shutil.rmtree"),
+    ("from pathlib import Path\nPath('a').unlink(missing_ok=True)", "`.unlink`"),
+    ("from pathlib import Path\nfor p in Path('.').glob('*.py'): p.unlink()", "`.unlink`"),
+    ("from pathlib import Path\nPath.unlink(Path('a'))", "`.unlink`"),
+    ("from app import x\nimport os\nos.remove('a')", "os.remove"),
+    ("import os\nos.remove('/etc/a')", "outside the workspace"),
+    # Some targets are temporary, or it cannot be told.
+    ("import os\nfor p in ['/tmp/a', 'b']: os.remove(p)", "os.remove"),
+    ("import os, sys\nos.remove(sys.stdin.read())", "os.remove"),
+    ("import os\nos.chdir('/ws/x')\nos.remove('a')", "os.remove"),
+    ("import os, tempfile\nos.remove(tempfile.mkdtemp(dir='.') + '/a')", "os.remove"),
+    # Commands.
+    ("import os\nos.system('git reset --hard')", "it runs `git reset --hard`"),
+    ("import subprocess\nsubprocess.run(['git', 'reset', '--hard'])", "git reset --hard"),
+    ("import subprocess as s\ns.check_call('ls; rm -r a', shell=True)", "it runs `rm -r a`"),
+    ("from subprocess import run\nc = ['rm', '-r']\nrun(c + ['a'])", "rm -r a"),
+    ("import subprocess\nd = input()\nsubprocess.run(['rm', '-r', d])", "rm -r"),
+    ("import subprocess\nd = input()\nsubprocess.run(f'rm -r {d}/x', shell=True)", "rm -r"),
+    ("import subprocess\nsubprocess.run(args=['rm', 'a'], cwd='/ws/x')", "rm a"),
+    ("import subprocess\nsubprocess.run(['rm', 'a'], cwd=input())", "rm a"),
+    ("import subprocess\nsubprocess.run(['bash', '-c', 'rm a'])", "bash -c"),
+    (
+        "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'import os; os.remove(\"a\")'])",
+        "os.remove",
+    ),
+]
+
+JAVASCRIPT_DELETES = [
+    ("require('fs').unlinkSync('a')", "line 1: it calls `fs.unlinkSync`"),
+    ("fs.rmSync('a', {recursive: true})", "fs.rmSync"),
+    ("const {unlinkSync: u} = require('node:fs')\nu('a')", "line 2: it calls `fs.unlinkSync`"),
+    ("const fs = require('fs/promises')\nfs.rm('a')", "fs.rm"),
+    ("const {rm} = require('fs').promises\nfs.promises.rm('a')", "fs.rm"),
+    ("import {unlink} from 'node:fs/promises'\nawait unlink('a')", "fs.unlink"),
+    ("import * as f from 'fs/promises'\nawait f.unlink('a')", "fs.unlink"),
+    ("['a'].forEach(fs.unlinkSync)", "fs.unlinkSync"),
+    ("fs.rmdirSync('a', {recursive: true})", "fs.rmdirSync"),
+    ("process.chdir('/ws/x'); fs.unlinkSync('a')", "fs.unlinkSync"),
+    ("require('child_process').execSync('git reset --hard')", "it runs `git reset --hard`"),
+    ("const {execSync: e} = require('child_process')\ne(`rm -r ${process.argv[1]}`)", "rm -r"),
+    ("import {spawnSync} from 'child_process'\nspawnSync('rm', ['-r', 'a'])", "rm -r a"),
+    ("const cp = require('child_process')\ncp.spawn('rm', process.argv)", "rm"),
+    ("child_process.execFileSync('git', ['clean', '-fd'], {cwd: '/ws/x'})", "git clean -fd"),
+]
+
+
+@pytest.mark.parametrize(
+    ("program", "code", "reason"),
+    [("python3 -", *c) for c in PYTHON_DELETES] + [("node -", *c) for c in JAVASCRIPT_DELETES],
+)
+def test_a_script_that_deletes_is_destructive(program, code, reason):
+    result = line(f"{program} <<'EOF'\n{code}\nEOF")
+    assert result.effect == "destructive" and reason in result.parts[0].rule, result.parts
+
+
+@pytest.mark.parametrize(
+    ("effect", "program", "code"),
+    [
+        # Temporary files, as for `rm`.
+        ("unknown", "python3 -", "import os\nos.remove('/tmp/a')"),
+        (
+            "unknown",
+            "python3 -",
+            "import shutil, tempfile\nd = tempfile.mkdtemp()\nshutil.rmtree(d)",
+        ),
+        (
+            "unknown",
+            "python3 -",
+            "import os, tempfile\nfd, p = tempfile.mkstemp(suffix='.x')\nos.unlink(p)",
+        ),
+        (
+            "unknown",
+            "python3 -",
+            "import os, tempfile\nwith tempfile.NamedTemporaryFile(delete=False) as f: pass\nos.unlink(f.name)",
+        ),
+        (
+            "unknown",
+            "python3 -",
+            "import os, tempfile\nwith tempfile.TemporaryDirectory() as d: os.remove(d + '/a')",
+        ),
+        ("unknown", "node -", "fs.rmSync('/tmp/a', {recursive: true})"),
+        (
+            "unknown",
+            "node -",
+            "const os = require('os')\nfs.rmSync(fs.mkdtempSync(path.join(os.tmpdir(), 'x-')))",
+        ),
+        # Like `mv` and `rmdir`, and commands that are not destructive.
+        ("unknown", "python3 -", "import os\nos.rename('a', 'b')\nos.rmdir('c')"),
+        ("unknown", "python3 -", "import subprocess\nsubprocess.run(['git', 'status'])"),
+        ("unknown", "python3 -", "import subprocess\nsubprocess.run(input())"),
+        ("unknown", "python3 -", "import subprocess\nsubprocess.run(['rm', 'a'], cwd='/tmp/x')"),
+        ("unknown", "node -", "fs.rmdirSync('a')"),
+        ("unknown", "node -", "require('child_process').execSync('git status')"),
+        # Only the words.
+        ("read", "python3 -", "a = [1]\na.remove(1)\nprint('os.remove(x)')  # rmtree"),
+        ("read", "node -", "const s = new Set([1]); s.delete(1); console.log('fs.rmSync')"),
+    ],
+)
+def test_a_script_that_is_not_known_to_delete_keeps_its_class(effect, program, code):
+    assert line(f"{program} <<'EOF'\n{code}\nEOF").effect == effect
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 -c \"import os; os.remove('a')\"",
+        "uv run python -c \"import os; os.remove('a')\"",
+        "timeout 5 python3 -c \"import os; os.remove('a')\"",
+        "cd $X && python3 -c \"import os; os.remove('a')\"",
+        "find . -exec python3 -c \"import os; os.remove('a')\" ';'",
+        "echo a | xargs python3 -c \"import os; os.remove('a')\"",
+        "bash -c 'python3 -c \"import os; os.remove(1)\"'",
+        "node -e \"fs.unlinkSync('a')\" $X",
+        "env -i node -e \"fs.unlinkSync('a')\"",
+    ],
+)
+def test_deleting_is_seen_however_the_script_is_started(command):
+    assert line(command).effect == "destructive"
+
+
+@pytest.mark.parametrize(
+    ("code", "flag"),
+    [
+        ("import os\nos.remove('.git/hooks/pre-commit')", "git_config"),
+        ("import subprocess\nsubprocess.run(['cat', '.env'])", "secret"),
+        ("import subprocess\nsubprocess.run('git config core.pager x', shell=True)", "git_config"),
+    ],
+)
+def test_a_script_has_the_flags_of_what_it_runs(code, flag):
+    assert flag in line(f"python3 - <<'EOF'\n{code}\nEOF").flags
+
+
+PYTHON_SHOWS = [
+    "import os\nprint(os.environ['API_KEY'])",
+    "import os\nprint(os.getenv('API_KEY', ''))",
+    "from os import environ as e\nprint(e.get('API_KEY'))",
+    "import os\nk = os.environ['API_KEY']\nprint(f'key {k}')",
+    "import os\nprint(os.environ['API_KEY'][:4])",
+    "import os\nk = os.getenv('API_KEY') or 'none'\nprint(k)",
+    "import os\ne = os.environ\nprint(e['API_KEY'])",
+    "import os\nfor n in ['HOME', 'API_KEY']: print(n, os.environ.get(n))",
+    "import os\ndef show(x): print(x)\nshow(os.environ['API_KEY'])",
+    "import os, requests\nrequests.get('http://x', headers={'A': os.environ['API_KEY']})",
+    "import os\nif (k := os.getenv('API_KEY')): print(k)",
+    # All of them.
+    "import os\nprint(os.environ)",
+    "import os\nprint(dict(os.environ))",
+    "import os, json\nprint(json.dumps({**os.environ}))",
+    "import os\nfor k, v in os.environ.items(): print(k, v)",
+    "import os\nfor k in sorted(os.environ): print(k, os.environ[k])",
+    "import os\ne = os.environ.copy()\nprint(e)",
+]
+JAVASCRIPT_SHOWS = [
+    "console.log(process.env.API_KEY)",
+    "console.log(process.env['API_KEY'])",
+    "const {API_KEY} = process.env\nconsole.log(API_KEY)",
+    "const {API_KEY: k} = process.env\nconsole.log({k})",
+    "const {env} = process\nconsole.log(`${env.API_KEY}`)",
+    "const e = process.env\nconsole.log(e.API_KEY)",
+    "const k = process.env.API_KEY ?? ''\nconsole.log(k.slice(0, 4))",
+    "import {env} from 'node:process'\nconsole.log(env.API_KEY)",
+    "for (const n of ['HOME', 'API_KEY']) console.log(process.env[n])",
+    "fetch('http://x', {headers: {a: process.env.API_KEY}})",
+    "console.log(process.env)",
+    "console.log(JSON.stringify({...process.env}))",
+    "console.log(Object.entries(process.env))",
+    "for (const k in process.env) console.log(k, process.env[k])",
+    "Object.keys(process.env).forEach(k => console.log(process.env[k]))",
+]
+
+
+@pytest.mark.parametrize(
+    ("program", "code"),
+    [("python3 -", c) for c in PYTHON_SHOWS] + [("node -", c) for c in JAVASCRIPT_SHOWS],
+)
+def test_a_script_that_may_show_a_credential_variable_is_flagged(program, code):
+    assert "secret" in line(f"{program} <<'EOF'\n{code}\nEOF").flags
+
+
+@pytest.mark.parametrize(
+    ("program", "code"),
+    [
+        ("python3 -", "import os\n" + c)
+        for c in (
+            "print(os.environ['HOME'], os.getenv('PATH'))",
+            "print(len(os.environ['API_KEY']))",
+            "print(bool(os.getenv('API_KEY')), os.getenv('API_KEY') is None)",
+            "print('API_KEY' in os.environ)",
+            "print('set' if os.environ.get('API_KEY') else 'missing')",
+            "print(os.getenv('API_KEY') and 'set')",
+            "k = os.getenv('API_KEY')\nif not k: print('missing')\nprint(len(k))",
+            "for n in ['API_KEY', 'A_TOKEN']: print(n, bool(os.environ.get(n)))",
+            "assert os.environ['API_KEY'], 'missing'",
+            "os.environ['API_KEY'] = 'test'",
+            "os.environ.setdefault('API_KEY', 'test')",
+            "for k in sorted(os.environ): print(k)",
+            "print([k for k in os.environ if 'KEY' in k])",
+            "import subprocess\nsubprocess.run(['ls'], env={**os.environ, 'A': '1'})",
+            "import subprocess\ne = os.environ.copy()\ne['A'] = '1'\nsubprocess.run(['ls'], env=e)",
+            "import subprocess\nsubprocess.run(['ls'], env=dict(os.environ, A='1'))",
+            "print(\"os.environ['API_KEY']\")",
+        )
+    ]
+    + [
+        ("node -", c)
+        for c in (
+            "console.log(process.env.HOME)",
+            "console.log(!!process.env.API_KEY, process.env.API_KEY?.length)",
+            "console.log(process.env.API_KEY ? 'set' : 'missing')",
+            "if (!process.env.API_KEY) console.log('missing')",
+            "if (process.env.API_KEY) console.log('set')",
+            "const k = process.env.API_KEY\nconsole.log(Boolean(k), typeof k, k === undefined)",
+            "const {API_KEY} = process.env\nconsole.log(API_KEY && 'set')",
+            "process.env.API_KEY = 'test'",
+            "console.log(Object.keys(process.env), 'API_KEY' in process.env)",
+            "require('child_process').execSync('ls', {env: {...process.env, A: '1'}})",
+            "const env = {...process.env, A: '1'}\nrequire('child_process').execSync('ls', {env})",
+        )
+    ],
+)
+def test_a_script_that_only_looks_whether_a_variable_is_set_is_not_flagged(program, code):
+    assert line(f"{program} <<'EOF'\n{code}\nEOF").flags == frozenset()
+
+
+def test_the_decision_about_a_script_that_shows_a_credential_variable(tmp_path):
+    command = "python3 -c \"import os; print(os.environ['API_KEY'])\""
+    for setting, decision in (("auto", "ask"), ("strict", "refuse"), ("liberal", "refuse")):
+        gate = default_policy().orchestrator_gate(setting, tmp_path, sandboxed=True)
+        assert gate.check(command).decision == decision == gate.check("echo $API_KEY").decision
+
+
+def test_a_script_that_uses_a_login_is_asked_for_in_auto(tmp_path):
+    gate = default_policy().orchestrator_gate("auto", tmp_path)
+    code = 'import subprocess; subprocess.run(["gh", "pr", "{}", "1"])'
+    assert gate.check(f"python3 -c '{code.format('merge')}'").decision == "ask"
+    assert gate.check(f"python3 -c '{code.format('view')}'").decision == "allow"
+
+
+def test_the_decision_about_a_script_that_deletes(tmp_path):
+    command = "python3 -c \"import os; os.remove('data/orders.json')\""
+    for setting, decision in (("accept_edits", "ask"), ("auto", "ask"), ("strict", "refuse")):
+        gate = default_policy().orchestrator_gate(
+            setting, tmp_path, contained=setting != "strict", sandboxed=True, trial=True
+        )
+        verdict = gate.check(command)
+        assert verdict.decision == decision == gate.check("rm data/orders.json").decision
+        assert "it calls `os.remove`" in verdict.reason
+        # Not tried first, not remembered, and no advice to do the same from a file.
+        assert not verdict.trial and verdict.keys == ()
+        assert "Put the code in a file" not in verdict.refusal_text()
+
+
 def test_without_look_ups_scripts_are_not_analysed():
     config = ClassifierConfig(workspace="/ws")
     result = classify("python3 -c 'print(1)'", "/ws", config)

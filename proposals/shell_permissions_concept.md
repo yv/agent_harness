@@ -3,7 +3,7 @@ title: Automatic permission checks for shell commands
 kind: concept
 status: active
 created: 2026-12-25
-updated: 2026-12-25
+updated: 2026-12-26
 ---
 # Automatic permission checks for shell commands
 
@@ -379,7 +379,7 @@ the agent runtime, so it can be tested from a table and run over recorded traces
   does; the class says what the command line shows, not what happens. Isolation stays the job of the scratch
   workspace (X3) and the container backend (R3).
 - Tables are never complete. The cost of a gap is an `unknown`, that is an extra question or a refusal, not
-  a silent allow. The cost of a wrong `read` entry is a silent allow, so entries are added with a test.
+  a silent allow; except in `auto` and `liberal`, which run what is `unknown`, in the sandbox if there is one. The cost of a wrong `read` entry is a silent allow, so entries are added with a test.
 - Aliases, shell functions and a changed `PATH` in the user's environment are not seen.
 - Paths are compared as text. A symbolic link inside the workspace that points outside is not seen; `ln`
   to a place outside is `destructive` for that reason, and the sandbox is what stops the rest.
