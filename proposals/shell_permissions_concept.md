@@ -498,7 +498,9 @@ agent. Where it differs from the text above, or decides what the text left open:
 - **An argument that may hide an option** (`find $ARGS`, `sort *`) makes a command with exceptions
   `unknown`.
 - **A command given by path** is looked up only in the standard directories (`/bin/ls`); `./grep` is
-  `unknown`.
+  `unknown`. Since 2026-12-26 also a runner without subcommands in the tool directories of the project (`tool_dirs`):
+  `./node_modules/.bin/tsc` is what `npx tsc` runs, so it is the same `write`, and it is named `tsc`. Programs there that are
+  not such runners stay `unknown`, `npm` too, since `npm ci` gets the network by its name. Waits for review.
 - **The flag `secret`** came with phase 3. Until then `env`, `printenv`, `set` without arguments and
   `export -p` were `unknown`, so that nothing that prints the environment was `read` in the meantime.
 

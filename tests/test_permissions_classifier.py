@@ -313,6 +313,8 @@ def test_every_login_has_files_that_are_asked_for():
         ("cargo build --release", "cargo build"),
         ("npm run build", "npm run build"),
         ("npx eslint src", "npx eslint"),
+        ("./node_modules/.bin/eslint src", "eslint"),
+        ("./node_modules/.bin/next build", "./node_modules/.bin/next"),
         ("touch a b", "touch"),
         ("terraform plan", "terraform plan"),
         ("node -e 'x'", "node -e"),

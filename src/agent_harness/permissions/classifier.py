@@ -231,6 +231,8 @@ class Tables:
     shell_state_commands: frozenset[str]
     taint_variables: tuple[str, ...]
     standard_dirs: frozenset[str]
+    # Where a project keeps the tools it installed, relative to any directory in it.
+    tool_dirs: tuple[str, ...]
     null_targets: frozenset[str]
     temp_dirs: tuple[str, ...] = ()
     credentials: CredentialRules = field(default_factory=CredentialRules)
@@ -263,6 +265,7 @@ class Tables:
             shell_state_commands=frozenset(data.get("shell_state_commands") or ()),
             taint_variables=tuple(data.get("taint_variables") or ()),
             standard_dirs=frozenset(data.get("standard_dirs") or ()),
+            tool_dirs=tuple(data.get("tool_dirs") or ()),
             null_targets=frozenset(data.get("null_targets") or ()),
             temp_dirs=tuple(posixpath.normpath(d) for d in data.get("temp_dirs") or ()),
             credentials=CredentialRules.from_dict(data.get("credentials") or {}),
@@ -1550,6 +1553,16 @@ class _Walker:
         else:
             self.key = remembered
 
+    def _is_project_tool(self, name_arg: Arg, st: _State) -> bool:
+        """`./node_modules/.bin/tsc` is what `npx tsc` runs. Only for tools that are a runner
+        as a whole: `npm ci` gets the network by its name, which another program could take."""
+        directory, base = posixpath.split(name_arg.value or "")
+        return (
+            (self.tables.commands.get(base) or {}).get("runner") is True
+            and any(f"/{directory}".endswith(f"/{d}") for d in self.tables.tool_dirs)
+            and self._locate([name_arg], st) == "inside"
+        )
+
     def _argv(
         self, name_arg: Arg, args: list[Arg], st: _State, text: str, stdin_args: bool
     ) -> Part:
@@ -1564,7 +1577,9 @@ class _Walker:
             return Part(text, Effect.UNKNOWN, "command name is not literal")
         if "/" in name:
             directory, base = posixpath.split(name)
-            if directory not in tables.standard_dirs:
+            if self._is_project_tool(name_arg, st):
+                self.key, self.once = base, False
+            elif directory not in tables.standard_dirs:
                 self.key, self.once = name, False
                 if self._locate([name_arg], st) != "inside":
                     # Not a script of the project: the same rule as for a program by name.

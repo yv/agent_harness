@@ -357,6 +357,8 @@ def _contained(mode="accept_edits"):
     [
         # Code of the project: runs, with nothing.
         ("npm test", "allow", set(), ("npm test",)),
+        ("./node_modules/.bin/tsc --noEmit", "allow", set(), ("tsc",)),
+        ("./node_modules/.bin/npm ci", "ask", set(), ()),
         ("uv run pytest -q 2>&1 | tail -5", "allow", set(), ("uv run pytest",)),
         # What the line itself says needs no sandbox.
         ("git commit -m x", "allow", set(), ()),

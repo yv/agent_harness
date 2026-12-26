@@ -118,6 +118,10 @@ write	runner: pytest	pytest -q tests
 write	runner: make	make test
 write	runner: npm run	npm run lint
 write	runner: npx tsc	npx tsc --noEmit
+write	runner: tsc	./node_modules/.bin/tsc --noEmit
+write	runner: tsc	cd /ws/web && ./node_modules/.bin/tsc --noEmit
+write	runner: eslint	/ws/web/node_modules/.bin/eslint src/{a,b}.ts
+write	runner: pytest	.venv/bin/pytest -q
 write	runner: python FILE	python scripts/gen.py --out x
 write	-m pytest	python3 -m pytest -q
 write	runner: uv run	uv run harness trace list
@@ -249,6 +253,16 @@ unknown	not literal	r{m,x} a
 unknown	by path	./grep foo
 unknown	by path	/ws/bin/ls
 unknown	by path	~/bin/ls
+unknown	by path	./tsc --noEmit
+unknown	by path	bin/pytest
+unknown	by path	x.venv/bin/pytest
+unknown	by path	./node_modules/.bin/ls
+unknown	by path	./node_modules/.bin/npm test
+unknown	by path	/other/node_modules/.bin/tsc
+unknown	by path	../node_modules/.bin/tsc
+unknown	by path	cd /other && ./node_modules/.bin/tsc
+unknown	by path	cd "$X" && ./node_modules/.bin/tsc
+unknown	sets PATH	PATH=/x; ./node_modules/.bin/tsc
 unknown	eval	eval "$X"
 unknown	source	source .env
 unknown	.	. ./activate
