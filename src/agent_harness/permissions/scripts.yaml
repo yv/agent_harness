@@ -101,6 +101,16 @@ python:
      # urllib.parse, errors
      scheme, netloc, path, query, fragment, hostname, port, username, geturl, msg, code, errno, strerror, filename, doc,
      colno, __name__, __doc__]
+  # What makes a script `destructive`. Unlike everything above, this only makes the class stricter: what is
+  # missing here is `unknown`. It follows commands.yaml: `rm` and `truncate` are destructive, `mv` and `rmdir`
+  # are not.
+  deletes: [os.remove, os.unlink, os.removedirs, os.truncate, shutil.rmtree]
+  # Of any object, since its type is not known.
+  deleting_methods: [unlink]
+  # Functions that run a command: a line for the shell, or a list of arguments. The command is classified
+  # like one in the shell.
+  runs: [os.system, os.popen, subprocess.run, subprocess.call, subprocess.check_call, subprocess.check_output, subprocess.Popen,
+         subprocess.getoutput, subprocess.getstatusoutput, asyncio.create_subprocess_shell]
 
 javascript:
   # Global objects. `true`: any use as a value or a function. A list: only these members, and not as
@@ -191,6 +201,11 @@ javascript:
   hidden:
     [constructor, __proto__, prototype, __defineGetter__, __defineSetter__, __lookupGetter__, __lookupSetter__, caller,
      callee, arguments, mainModule, binding]
+  # As for Python. `fs` also stands for `fs/promises` and `fs.promises`.
+  deletes: [fs.unlink, fs.unlinkSync, fs.rm, fs.rmSync, fs.truncate, fs.truncateSync]
+  deletes_if_recursive: [fs.rmdir, fs.rmdirSync]
+  runs: [child_process.exec, child_process.execSync, child_process.execFile, child_process.execFileSync, child_process.spawn,
+         child_process.spawnSync]
 
 # Queries: what may be read from a database without a question.
 databases:
