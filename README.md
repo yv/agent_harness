@@ -262,7 +262,11 @@ In the sandbox on macOS the services of the system are closed as well: the keych
 The tables are `commands.yaml`, `scripts.yaml` and `policy.yaml` in `src/agent_harness/permissions/`. Your own
 additions go in `~/.config/agent-harness/permissions.yaml` (`commands`, `runners`, `sensitive_columns` as a list of `table.column`, `plugins`, and the
 `orchestrator` columns `ask`, `accept_edits`, `auto`); they apply to interactive sessions
-only. A change to one of these files by the agent is always asked for.
+only. A change to one of the three tables by the agent is always asked for.
+
+Your configuration, everything in `~/.config/agent-harness/`, is out of reach for the agent: a change is refused in every mode, and the agent
+is told to say which lines you would have to add. With `agent_configuration: ask` in `permissions.yaml` it may propose changes, and you
+are asked about each one. `permissions.yaml` itself stays closed, since it holds this setting.
 
 Sessions are stored, so a chat can be reopened after a restart from
 the folder it was started in.

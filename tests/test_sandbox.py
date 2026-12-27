@@ -22,6 +22,7 @@ from agent_harness.bundle import load_bundle
 from agent_harness.headless import run_orchestrator
 from agent_harness.models import ModelSet
 from agent_harness.permissions import CredentialSources, default_policy
+from agent_harness.permissions.policy import load_policy, user_policy_file
 from agent_harness.runtime import HarnessContext, session_sandbox, workspace_credentials
 from agent_harness.runtime.sandbox import (
     Bubblewrap,
@@ -336,6 +337,35 @@ def test_policy_files_are_hidden_only_without_a_user(workspace):
         )
         assert (backend.execute("cat policy.yaml").exit_code == 0) is interactive
         assert backend.execute("echo y > policy.yaml").exit_code != 0
+
+
+@needs_sandbox
+def test_the_configuration_is_closed_for_writing(workspace, monkeypatch):
+    """Also for a program whose text does not show the path. The directory is in the workspace,
+    where only the rule for the configuration keeps a program from writing."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(workspace / "config"))
+    directory = user_policy_file().parent
+    directory.mkdir(parents=True)
+    for name in ("permissions.yaml", "zones.yaml"):
+        (directory / name).write_text("{}\n")
+    policy = load_policy(user_policy_file())
+    sandbox = session_sandbox(policy, workspace, CredentialSources(), interactive=True)
+    backend = SandboxedShellBackend(
+        root_dir=str(workspace), virtual_mode=False, env=dict(os.environ), sandbox=sandbox
+    )
+
+    def write(path):
+        code = f"open({str(path)!r}, 'a').write('x')"
+        return backend.execute(shlex.join([sys.executable, "-c", code]))
+
+    for name in ("permissions.yaml", "zones.yaml", "new.yaml"):
+        done = write(directory / name)
+        assert done.exit_code != 0 and "Error" in done.output, name
+    assert sorted(p.name for p in directory.iterdir()) == ["permissions.yaml", "zones.yaml"]
+    assert {p.read_text() for p in directory.iterdir()} == {"{}\n"}
+    # The rest of the workspace is open, and the configuration can be read.
+    assert write(workspace / "made.txt").exit_code == 0
+    assert backend.execute(f"cat {shlex.quote(str(directory / 'zones.yaml'))}").exit_code == 0
 
 
 @needs_sandbox

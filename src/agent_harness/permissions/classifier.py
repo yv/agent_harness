@@ -60,6 +60,10 @@ from agent_harness.permissions.shell_text import (
 from agent_harness.permissions.zones import EphemeralNames, Zones
 
 PROTECTED = "protected"
+# The user's configuration of the harness, and in it the file that says whether an agent may change it.
+CONFIGURATION = "configuration"
+SETTINGS = "settings"
+_CONFIGURES = [["mcp", word] for word in ("add", "remove", "login", "logout")]
 SECRET = "secret"
 EPHEMERAL = "ephemeral"
 GIT_CONFIG = "git_config"
@@ -381,6 +385,9 @@ class ClassifierConfig:
     # Paths no agent may change without a question (the policy files). A part that writes
     # or deletes one of them carries the flag `protected`.
     protected: tuple[str, ...] = ()
+    # The same with the flags `configuration` and `settings`.
+    configuration: tuple[str, ...] = ()
+    settings: tuple[str, ...] = ()
     tables: Tables = field(default_factory=default_tables)
     # The credential files that exist, for reads that do not name their files.
     credentials: CredentialSources = NO_CREDENTIALS
@@ -773,7 +780,15 @@ class _Walker:
         self.config = config
         self.tables = config.tables
         self.workspace = posixpath.normpath(config.workspace)
-        self.protected = tuple(posixpath.normpath(p) for p in config.protected)
+        self.guarded = tuple(
+            (posixpath.normpath(path), flag)
+            for paths, flag in (
+                (config.protected, PROTECTED),
+                (config.configuration, CONFIGURATION),
+                (config.settings, SETTINGS),
+            )
+            for path in paths
+        )
         self.flags: set[str] = set()
         self.rules = ExposureRules(self.tables.credentials, config.credentials, config.home)
         self.masked: set[str] = set()
@@ -1495,7 +1510,7 @@ class _Walker:
             self._add(
                 parts,
                 st,
-                Part(text, Effect.UNKNOWN, "redirect target is not literal", confined=False),
+                Part(text, Effect.UNKNOWN, "redirect target is not literal", flags, confined=False),
             )
         if not standard:
             return None
@@ -1546,16 +1561,22 @@ class _Walker:
 
     def _note_protected(self, args: list[Arg], st: _State) -> None:
         """Remember that a write or delete target is, contains or may match a protected path."""
+        home = self.config.home
         for arg in args:
+            if arg.value is None and home and "HOME" not in st.vars:
+                # `"$HOME/x"` is not literal for the class, but where it leads is known.
+                text = re.sub(r"\$(?:HOME\b|\{HOME\})", lambda _: home or "", arg.text.strip('"'))
+                if "$" not in text and "`" not in text:
+                    arg = replace(arg, value=text)
             for path in self._resolve(arg, st) or ():
                 self.touched[path] = None
                 if is_git_config(path, glob=arg.glob):
                     self.flags.add(GIT_CONFIG)
-                for guarded in self.protected:
+                for guarded, flag in self.guarded:
                     hit = path == guarded or guarded.startswith(path.rstrip("/") + "/")
                     hit = hit or path.startswith(guarded + "/")
                     if hit or (arg.glob and fnmatch.fnmatchcase(guarded, path)):
-                        self.flags.add(PROTECTED)
+                        self.flags.add(flag)
 
     def _take_touched(self) -> tuple[str, ...]:
         touched = tuple(self.touched)
@@ -1856,6 +1877,8 @@ class _Walker:
             name = base
         if name == "git" and _sets_git_config(args):
             self.flags.add(GIT_CONFIG)
+        if name == "harness" and [a.value for a in args[:2]] in _CONFIGURES:
+            self.flags.add(CONFIGURATION)
         if name in tables.shell_state_commands:
             part = Part(text, Effect.UNKNOWN, f"{name} changes the shell")
             if name in ("eval", "trap") and args and not stdin_args:

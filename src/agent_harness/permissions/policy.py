@@ -35,11 +35,13 @@ from agent_harness.permissions.access import (
     runs_code,
 )
 from agent_harness.permissions.classifier import (
+    CONFIGURATION,
     EPHEMERAL,
     GIT_CONFIG,
     LOCAL_CURL,
     PROTECTED,
     SECRET,
+    SETTINGS,
     TABLES_PATH,
     TO_TEMPORARY,
     Classification,
@@ -156,6 +158,11 @@ class Policy:
     hash: str
     # The policy files themselves, as paths no agent may write without a question.
     protected: tuple[str, ...] = ()
+    # The user's configuration of the harness, and what happens if an agent wants to change it:
+    # `agent_configuration` in the user's file. That file, `settings`, no agent may change.
+    configuration: tuple[str, ...] = ()
+    settings: tuple[str, ...] = ()
+    agent_configuration: Decision = Decision.REFUSE
     access: AccessRules = field(default_factory=AccessRules)
     scripts: ScriptRules = field(default_factory=default_script_rules)
     # The plugins that are in the tables, and the names of those that are switched off.
@@ -430,7 +437,15 @@ _HINTS = (
 )
 
 
+_CONFIGURATION_HINT = (
+    "The user has put the configuration of the harness out of reach for agents. Do not try "
+    "another way. If the work needs a change there, stop and tell the user which lines to add."
+)
+
+
 def _hint(part: Part) -> str | None:
+    if part.flags & {CONFIGURATION, SETTINGS}:
+        return _CONFIGURATION_HINT
     if PROTECTED in part.flags:
         return "The permission policy files cannot be changed by an agent."
     if GIT_CONFIG in part.flags:
@@ -472,6 +487,10 @@ def describe_push(push: Push) -> str:
 
 def _describe(part: Part) -> str:
     text = shorten(part.text)
+    if SETTINGS in part.flags:
+        return f"`{text}` changes the user's settings for what an agent may do"
+    if CONFIGURATION in part.flags:
+        return f"`{text}` changes the user's configuration of the harness"
     if PROTECTED in part.flags:
         return f"`{text}` changes a permission policy file"
     if GIT_CONFIG in part.flags:
@@ -559,6 +578,8 @@ class Gate:
             home=self.home,
             tables=self.policy.tables,
             protected=self.policy.protected,
+            configuration=self.policy.configuration,
+            settings=self.policy.settings,
             credentials=self.credentials,
             path_dirs=frozenset(
                 os.path.normpath(p) for p in self.path.split(os.pathsep) if p.startswith("/")
@@ -857,7 +878,10 @@ class Gate:
     def _may_fill(self, path: str) -> bool:
         """Whether a command may write files of any name below `path`."""
         target = os.path.realpath(self._absolute(path))
-        holds_policy = any(p.startswith(target.rstrip("/") + "/") for p in self.policy.protected)
+        holds_policy = any(
+            p.startswith(target.rstrip("/") + "/")
+            for p in (*self.policy.protected, *self.policy.configuration)
+        )
         return (
             self._in_reach(target)
             and not holds_policy
@@ -1010,6 +1034,8 @@ class Gate:
 
     def check_file(self, path: str) -> Verdict | None:
         """The decision for a file tool that writes `path`; None if the policy does not care."""
+        if self._is_below(path, (*self.policy.configuration, *self.policy.settings)):
+            return self._check_configuration(path)
         if not self.protects(path):
             absolute = self._absolute(path)
             # The name as given, and the file behind a symbolic link.
@@ -1025,6 +1051,23 @@ class Gate:
             Decision.REFUSE,
             reason=reason + ", which an agent cannot change in this run.",
         )
+
+    def _check_configuration(self, path: str) -> Verdict:
+        flag, what = CONFIGURATION, "is part of the user's configuration of the harness"
+        if self._is_below(path, self.policy.settings):
+            flag, what = SETTINGS, "holds the user's settings for what an agent may do"
+        elif os.path.realpath(self._absolute(path)) == os.path.realpath(mcp_servers_file()):
+            what = "sets which MCP servers the harness starts"
+        part = Part(f"write {path}", Effect.WRITE, "write", frozenset({flag}))
+        decision = self._configuration_rows()[flag]
+        reason = f"`{path}` {what}"
+        if decision == Decision.REFUSE:
+            reason += ", which an agent may not change"
+        return Verdict(decision, part=part, reason=reason, asked=(part,))
+
+    def _configuration_rows(self) -> dict[str, Decision]:
+        changing = self.policy.agent_configuration if self.can_ask else Decision.REFUSE
+        return {CONFIGURATION: changing, SETTINGS: Decision.REFUSE}
 
     def _check_git_config(self, path: str) -> Verdict | None:
         part = Part(f"write {path}", Effect.WRITE, "write", frozenset({GIT_CONFIG}))
@@ -1049,13 +1092,15 @@ class Gate:
         return Verdict(Decision.REFUSE, reason=reason)
 
     def protects(self, path: str) -> bool:
+        return self._is_below(path, (*self.policy.protected, *self.policy.configuration))
+
+    def _is_below(self, path: str, places: tuple[str, ...]) -> bool:
         target = Path(path).expanduser()
         if not target.is_absolute():
             target = Path(self.workspace) / target
         resolved = os.path.realpath(target)
         return any(
-            resolved == guarded or resolved.startswith(guarded + os.sep)
-            for guarded in self.policy.protected
+            resolved == guarded or resolved.startswith(guarded + os.sep) for guarded in places
         )
 
     def _orchestrator(
@@ -1066,7 +1111,7 @@ class Gate:
     ) -> Verdict:
         """`held` are parts that stop programs, in a line where the sandbox only lets them reach
         what the line itself starts. `write` takes the place of what the mode says about writes."""
-        row = self.policy.orchestrator[self.setting]
+        row = {**self.policy.orchestrator[self.setting], **self._configuration_rows()}
         if write is not None:
             row = {**row, Effect.WRITE.value: write}
         decision, part = Decision.ALLOW, None
@@ -1224,7 +1269,8 @@ def load_policy(user_file: Path | None = None, plugins: tuple[Plugin, ...] | Non
     """Load the packaged policy, and on top of it a user's file for interactive sessions.
 
     The user's file may add or replace table entries (`commands`, `runners`) and decisions
-    of the interactive columns (`orchestrator.ask|accept_edits|auto`), add database columns
+    of the interactive columns (`orchestrator.ask|accept_edits|auto`), say whether an agent may
+    change the configuration (`agent_configuration: forbid | ask`), add database columns
     that hold credentials (`sensitive_columns`), and switch plugins off or name packaged ones
     that a plugin of the user replaces (`plugins`). It cannot change the headless columns or the
     subagent profiles. With it come the user's plugins, from the directory next to it.
@@ -1262,11 +1308,15 @@ def load_policy(user_file: Path | None = None, plugins: tuple[Plugin, ...] | Non
     if user_file is not None and user_file.is_file():
         user = _read_yaml(user_file)
         extra = set(user) - {"commands", "runners", "orchestrator", "sensitive_columns", "plugins"}
+        extra -= {"agent_configuration"}
         if extra:
             raise PolicyError(
-                f"{user_file}: only commands, runners, orchestrator, plugins and "
-                f"sensitive_columns can be set here, not {sorted(extra)}"
+                f"{user_file}: only commands, runners, orchestrator, plugins, "
+                f"agent_configuration and sensitive_columns can be set here, not {sorted(extra)}"
             )
+    agent_configuration = user.get("agent_configuration", "forbid")
+    if agent_configuration not in _AGENT_CONFIGURATION:
+        raise PolicyError(f"{user_file}: agent_configuration must be forbid or ask")
     disabled: frozenset[str] = frozenset()
     given = plugins is not None
     if plugins is None:
@@ -1317,6 +1367,19 @@ def load_policy(user_file: Path | None = None, plugins: tuple[Plugin, ...] | Non
         protected=tuple(dict.fromkeys(os.path.realpath(p) for p in protected)),
         plugins=plugins,
         disabled=disabled,
+        configuration=_both(user_policy_file().parent),
+        settings=_both(user_policy_file(), *([user_file] if user_file else [])),
+        agent_configuration=_AGENT_CONFIGURATION[agent_configuration],
+    )
+
+
+_AGENT_CONFIGURATION = {"forbid": Decision.REFUSE, "ask": Decision.ASK}
+
+
+def _both(*paths: Path) -> tuple[str, ...]:
+    """The paths as they are written, and where links lead."""
+    return tuple(
+        dict.fromkeys(p for path in paths for p in (os.path.abspath(path), os.path.realpath(path)))
     )
 
 

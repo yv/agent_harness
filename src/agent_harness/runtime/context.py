@@ -62,7 +62,7 @@ def session_sandbox(
         cwd,
         unreadable=hidden,
         logins=policy.tables.credentials.logins,
-        read_only=policy.protected,
+        read_only=(*policy.protected, *policy.configuration),
         network=network,
     )
 
