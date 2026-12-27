@@ -339,7 +339,7 @@ commands:
   column: {effect: read}
   uniq: {effect: read, max_args: 1}
   # Which programs use which files and ports. `-D` writes a cache, `-r` never ends. `ps` and
-  # `curl` to this machine are in the code (`_ps`, `_local_curl`).
+  # `curl` are in the code (`_ps`, `curl.py`).
   pgrep: {effect: read, options: {--signal: unknown}}
   lsof: {effect: read, options: {-D: unknown, -r: unknown}, patterns: {'^\+[^cdDfLw]': unknown}}
   sort: {effect: read, options: {-o: unknown, --output: unknown, --compress-program: unknown}}
@@ -716,6 +716,8 @@ access:
   #   registries  may get a login. Those that the user's own settings name are added
   #   downloads   where packages get programs and archives while they install; never with a login
   #   posts       patterns for paths to which a POST only asks something
+  #   repositories  those of both lists that serve packages: `curl` may get something there without a
+  #               question, as `npm view` does. GitHub is not one of them, since it serves anything
   gateway:
     registries: [registry.npmjs.org, registry.yarnpkg.com, pypi.org, files.pythonhosted.org]
     # Cargo asks `api.github.com` for the newest commit of a package that is a git repository.
@@ -726,6 +728,10 @@ access:
        playwright.download.prss.microsoft.com, download.cypress.io, cdn.cypress.io,
        repo.maven.apache.org, repo1.maven.org, plugins.gradle.org, plugins-artifacts.gradle.org,
        services.gradle.org, index.crates.io, static.crates.io]
+    repositories:
+      [registry.npmjs.org, registry.yarnpkg.com, pypi.org, files.pythonhosted.org, repo.maven.apache.org,
+       repo1.maven.org, plugins.gradle.org, plugins-artifacts.gradle.org, services.gradle.org,
+       index.crates.io, static.crates.io]
     posts: ['/-/npm/v1/security/(audits(/quick)?|advisories/bulk)$', '/git-upload-pack$']
   # Runners that often only read. Where the mode asks about them, they are tried read-only first.
   tried: [java, "pip list", "pip show", "pip freeze", "pip check", "pip version", "uv pip", "uv python", "python3 -m doctest"]

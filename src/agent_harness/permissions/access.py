@@ -15,7 +15,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent_harness.permissions.classifier import LOCAL_CURL, Classification, Part
+from agent_harness.permissions.classifier import Classification, Part
+from agent_harness.permissions.curl import LOCAL_CURL
 from agent_harness.permissions.effects import Effect
 from agent_harness.permissions.remote import shell_expands
 
@@ -54,13 +55,15 @@ class AccessRules:
         if extra := set(packages) - {"given", "asked"}:
             raise ValueError(f"access.packages: unknown keys {sorted(extra)}")
         gateway = data.get("gateway") or {}
-        if extra := set(gateway) - {"registries", "downloads", "posts"}:
+        if extra := set(gateway) - {"registries", "downloads", "posts", "repositories"}:
             raise ValueError(f"access.gateway: unknown keys {sorted(extra)}")
         hosts = [*(gateway.get("registries") or ()), *(gateway.get("downloads") or ())]
         for host in hosts:
             # A name that stands for many would include some that anybody can rent.
             if not isinstance(host, str) or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
                 raise ValueError(f"access.gateway: {host!r} is not the exact name of a host")
+        if extra := set(gateway.get("repositories") or ()) - set(hosts):
+            raise ValueError(f"access.gateway.repositories: {sorted(extra)} are in no other list")
         return cls(
             network=tuple(data.get("network") or ()),
             installers={k: frozenset(v or ()) for k, v in (data.get("installers") or {}).items()},
