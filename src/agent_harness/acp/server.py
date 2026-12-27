@@ -668,7 +668,7 @@ class HarnessServer(AgentServerACP):
                 call["id"],
                 {**call, "description": question.reason},
                 (
-                    "Tried first where it can only write caches and build output, and discarded: "
+                    "Tried first where it can only write caches and build output, and not finished: "
                     if question.check
                     else "Tried read-only first, and stopped: "
                 )

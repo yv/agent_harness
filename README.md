@@ -168,7 +168,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`), or takes one out of protection (`mv .env notes.txt`) | ask | ask | ask |
 
 In `Ask`, tests, linters and builds are tried first where only files that can be made again stay changed. If they change anything else, or
-lack the network, nothing of it is kept and you are asked. This needs macOS, or Linux with `bwrap` 0.11 or later; elsewhere you are asked at once.
+lack the network, that change is not made and you are asked. On Linux nothing of the attempt is kept; on macOS it is stopped at that point, and caches, build output and files below `/tmp` that it wrote before stay. This needs macOS, or Linux with `bwrap` 0.11 or later; elsewhere you are asked at once.
 
 Files that can be made again are caches (`__pycache__`, `.pytest_cache`, ...) without tracked files, build directories (`build`, `dist`, `target`, ...) that git
 ignores with everything in them, by a rule that is committed, and files below `/tmp`. `node_modules` and `.venv` are not among them: use `npm ci` or `uv sync`.

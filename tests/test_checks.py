@@ -181,7 +181,12 @@ def test_any_other_change_is_found_and_has_no_effect(shell, project, command):
     before = everything()
     response, trial = attempt(shell, command)
     assert not trial.clean and trial.denied and response.output == ""
-    assert everything() == before
+    after = everything()
+    if sandbox_module.available_sandbox() is not sandbox_module.Bubblewrap:
+        # Without an overlay, build output from before the command was stopped stays.
+        for path in ("dist/new", str(project / "dist/new")):
+            after.pop(path, None)
+    assert after == before
 
 
 @needs_check
