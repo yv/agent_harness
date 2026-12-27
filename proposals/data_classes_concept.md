@@ -1,14 +1,14 @@
 ---
 title: Data classes, what may be seen and where it may go
 kind: concept
-status: draft
+status: active
 created: 2026-12-27
 updated: 2026-12-27
 related: [zones_concept.md, aws_iac_concept.md, content_filters_concept.md, shell_permissions_concept.md]
 ---
 # Data classes: what may be seen and where it may go
 
-Status: written on 2026-12-27, nothing is built. The two questions were decided that day; the design waits for review. The split into what may be seen, a primary place and allowed secondary places is the user's; the rules are a proposal. The examples are made up. Grew out of the setting `contents` in `aws_iac_concept.md`, which this
+Status: written on 2026-12-27, only phase 0, the setting for configuration, is built and waits for review. The two questions were decided that day; the design waits for review. The split into what may be seen, a primary place and allowed secondary places is the user's; the rules are a proposal. The examples are made up. Grew out of the setting `contents` in `aws_iac_concept.md`, which this
 replaces. All names in the examples are invented.
 
 ## Problem
@@ -119,7 +119,7 @@ agent_configuration: forbid      # forbid | ask
 | Run without a user | refused | refused |
 
 - **What counts:** the user's directory `~/.config/agent-harness/`: `permissions.yaml`, `zones.yaml` with zones and data classes, plugins, MCP servers, registry logins, the list of trusted repositories.
-- **The setting itself is always refused to the agent,** also with `ask`. Otherwise one yes would open everything.
+- **`permissions.yaml` is always refused to the agent,** also with `ask`, since it holds the setting. Otherwise one yes would open everything. The whole file, because a shell command does not show which lines it changes.
 - **Reading is not affected.** The agent may see why something was refused. Files with logins stay credential files.
 - **Not covered:** the harness's own tables in its source (`commands.yaml`, `policy.yaml`). They are asked for as today, so that the harness can be used to work on itself.
 - **What changes against today:** these files are asked for in `ask`, `accept_edits` and `auto` now. With the default they are refused.
@@ -207,12 +207,12 @@ Decided 2026-12-27: yes. A closer look at extracts, such as trusting the same un
 
 ## Phases
 
-### Phase 0: the setting for configuration [todo]
+### Phase 0: the setting for configuration [review]
 
-Needs none of the rest: it already makes sense for `permissions.yaml`, plugins and MCP servers.
+Built on 2026-12-27 in pull request 31. Needs none of the rest: it already makes sense for `permissions.yaml`, plugins and MCP servers.
 
-- [ ] `agent_configuration: forbid | ask` in `permissions.yaml`, default `forbid`, for the whole directory and for shell, file tools and scripts
-- [ ] tests: every mode, links, `mv` and `rm` of the directory, the setting itself with `ask`
+- [ ] [review] `agent_configuration: forbid | ask` in `permissions.yaml`, default `forbid`, for the whole directory and for shell, file tools and scripts
+- [ ] [review] tests: every mode, links, `mv` and `rm` of the directory, `permissions.yaml` with `ask`. The read-only mount in the sandbox is not tested yet: no sandbox works where it was built
 
 ### Phase 1: classes for local files [todo]
 
