@@ -8,14 +8,14 @@ related: [zones_concept.md, aws_iac_concept.md, content_filters_concept.md, shel
 ---
 # Data classes: what may be seen and where it may go
 
-Status: draft of 2026-12-27, nothing is built. The idea and the two examples are the user's; the rules are a proposal. Two questions wait for a decision. Grew out of the setting `contents` in `aws_iac_concept.md`, which this
+Status: draft of 2026-12-27, nothing is built. The split into what may be seen, a primary place and allowed secondary places is the user's; the rules are a proposal. The examples are made up. Two questions wait for a decision. Grew out of the setting `contents` in `aws_iac_concept.md`, which this
 replaces. All names in the examples are invented.
 
 ## Problem
 
-A zone says what a **place** is worth: may something there be changed, may it be lost. That is not enough once data moves. The user's two examples:
+A zone says what a **place** is worth: may something there be changed, may it be lost. That is not enough once data moves. Two examples:
 
-- **Transactions of a small business.** The agent may see summaries only. The data may be copied to HDFS for an analysis, and the copy may be deleted again. The original may not.
+- **Transactions of a shop.** The agent may see summaries only. The data may be copied to HDFS for an analysis, and the copy may be deleted again. The original may not.
 - **Personal data on the PC.** It is as worth keeping as the first, or more. But it must not be copied to that same HDFS directory.
 
 No status of the HDFS directory gives both answers: the same place is fine for one kind of data and forbidden for the other. What differs is the **data**.
@@ -76,7 +76,7 @@ data:
 
 Data that belongs to no class keeps the rules it has. For contents at a service that is what was decided on 2026-12-27: `summary`, logs `open`, all `open` in an `ephemeral` zone.
 
-## The user's examples, step by step
+## The examples, step by step
 
 In `auto`. "As the zone says" means that the class has no objection and the status of the place decides.
 
