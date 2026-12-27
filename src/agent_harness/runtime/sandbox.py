@@ -92,6 +92,23 @@ _TRIAL_IGNORED = (
     # Every program tries it while somebody follows the system's log, as a trial does.
     "com.apple.diagnosticd",
 )
+# What tools write beside the source. Caches are never source; the others only count where git
+# ignores them and has no file in them.
+_CACHES = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis")
+_OUTPUTS = (
+    "build",
+    "dist",
+    "target",
+    "coverage",
+    "htmlcov",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".gradle",
+    "node_modules/.cache",
+    "node_modules/.vite",
+)
 # Longer than nearly every read; a command that waits for something ends here.
 TRIAL_SECONDS = 30
 
@@ -171,6 +188,8 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
         f"XDG_CACHE_HOME={cache_dir}",
         f"npm_config_cache={cache_dir}/npm",
         f"GOCACHE={cache_dir}/go-build",
+        # A subagent cannot read `.env`, and tests that load it by habit would stop there.
+        *(["PYTHON_DOTENV_DISABLED=1"] if limits.only is not None else []),
         # Without a network they would otherwise try again, npm for minutes. And npm asks for
         # its own latest version, whatever the command is.
         *(
@@ -194,9 +213,50 @@ def _lifted(limits: Limits, network: bool, interactive: bool, localhost: bool) -
     )
 
 
+def _git_paths(workspace: str, paths: list[str], *arguments: str) -> list[str]:
+    """What a git command with `-z` lists for `paths`."""
+    try:
+        done = subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", *arguments],
+            cwd=workspace,
+            capture_output=True,
+            input="\0".join(paths),
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line for line in done.stdout.split("\0") if line]
+
+
+def by_products(workspace: str, paths: tuple[str, ...]) -> tuple[str, ...]:
+    """The directories for caches and build results in the directories above `paths`, whether
+    they exist or not. Tools write them when they check the files at `paths`."""
+    above: dict[str, None] = {}
+    for path in paths:
+        directory = path
+        while directory != workspace and directory.startswith(workspace + os.sep):
+            directory = os.path.dirname(directory)
+            above[directory] = None
+    caches = [f"{d}/{name}" for d in above for name in _CACHES]
+    outputs = [os.path.relpath(f"{d}/{name}", workspace) for d in above for name in _OUTPUTS]
+    if outputs:
+        # The slash says that it is a directory, also where it does not exist yet.
+        ignored = _git_paths(workspace, [f"{p}/" for p in outputs], "check-ignore", "--stdin", "-z")
+        outputs = [line.rstrip("/") for line in ignored]
+    if outputs:
+        tracked = _git_paths(workspace, [], "ls-files", "-z", "--", *outputs)
+        outputs = [p for p in outputs if not any(t.startswith(f"{p}/") for t in tracked)]
+    found = (*caches, *(f"{workspace}/{p}" for p in outputs))
+    # Not through a link, which could lead anywhere.
+    return tuple(p for p in found if os.path.realpath(p) == p)
+
+
 def _narrowed(limits: Limits, only: tuple[str, ...] | None) -> Limits:
     if only is None:
         return limits
+    only = (*only, *by_products(limits.workspace, only))
     git = f"{limits.workspace}/.git"
     others = tuple(p for p in limits.read_only if p != git and not p.startswith(git + "/"))
     return replace(limits, only=only, read_only=(*others, git), pinned=())
@@ -390,6 +450,10 @@ class Bubblewrap:
             if os.path.isdir("/tmp/.X11-unix"):
                 out += ["--tmpfs", "/tmp/.X11-unix"]  # the display accepts key strokes
         for path in () if limits.read_only_workspace else limits.only or ():
+            directory, name = os.path.split(path)
+            if name == "__pycache__" and any(Path(directory).glob("*.py")):
+                # Python makes it anyway, and `py_compile` fails if it cannot.
+                os.makedirs(path, exist_ok=True)
             if os.path.exists(path):  # a file that is not there cannot be made in the sandbox
                 out += ["--bind", path, path]
         for path in () if limits.read_only_workspace else limits.pinned:
@@ -802,7 +866,7 @@ class SandboxedShellBackend(LocalShellBackend):
         on_mac = self.sandbox.name == Seatbelt.name
         where = "the workspace, /tmp and " if access.interactive else "the workspace and "
         if access.only is not None:
-            where = "the files of the task and "
+            where = "the files of the task, caches, build directories that git ignores and "
         note = (
             f"This command ran in a sandbox: it can write only to "
             f"{'' if access.read_only else where}$TMPDIR, "
@@ -817,7 +881,7 @@ class SandboxedShellBackend(LocalShellBackend):
                 else " except for servers on this machine."
             )
         )
-        if access.hide_logins and not access.credentials:
+        if access.hide_logins and not access.credentials and access.only is None:
             note += (
                 " If the script has to read a credential file, write its path in the script; "
                 "the user will be asked."

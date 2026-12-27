@@ -295,7 +295,7 @@ pre-pass in code that runs before the model's first step and seeds its context:
 
 - **worker** (built) — carries out a self-contained portion of a change of any kind. File tools, shell, `outline`,
   `find_symbol`, `find_references`. The permission gate holds its file tools to `files`, the sandbox its shell
-  (profile `files`). `files_changed` and the outcome of `check` come from the runtime. In `ask` mode the user is
+  (profile `files`), apart from caches and build directories that git ignores. `files_changed` and the outcome of `check` come from the runtime. In `ask` mode the user is
   asked once, for the delegation. Reasons: `proposals/worker_subagent_concept.md`.
 
 - **reproducer** — ReAct loop over read tools, `write_scratch_file` and `run_command` in a scratch

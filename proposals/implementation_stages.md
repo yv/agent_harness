@@ -3,7 +3,7 @@ title: Implementation stages for SPEC.md
 kind: plan
 status: active
 created: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 # Implementation stages for SPEC.md
 
