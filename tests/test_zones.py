@@ -316,3 +316,22 @@ def test_the_file_tools_ask_before_changing_installed_packages(project, tool):
     assert tool == "delete" or gate.check_call(tool, {"file_path": "src/a.py"}) is None
     strict = default_policy().orchestrator_gate("strict", project)
     assert strict.check_call(tool, {"file_path": "node_modules/a/x.js"}).decision == "refuse"
+
+
+@pytest.mark.parametrize("tool", ["write_file", "edit_file", "delete"])
+def test_the_file_tools_follow_links_to_installed_packages(project, tmp_path, tool):
+    put(project, "node_modules/a/x.js", "node_modules/.cache/x")
+    (project / "packages").symlink_to("node_modules/a")
+    (project / "cache").symlink_to("node_modules/.cache")
+    (project / "code").symlink_to("src")
+    (tmp_path / "link").symlink_to(project)
+    # The workspace itself may be behind a link, too.
+    for workspace in (project, tmp_path / "link"):
+        for mode, decision in zip((*MODES, "liberal"), (*ASKED, "allow"), strict=True):
+            gate = default_policy().orchestrator_gate(mode, workspace)
+            verdict = gate.check_call(tool, {"file_path": "packages/x.js"})
+            assert (verdict.decision if verdict else "allow") == decision, (workspace, mode)
+        gate = default_policy().orchestrator_gate("auto", workspace)
+        for name in ("code/a.py", "cache/x"):
+            verdict = gate.check_call(tool, {"file_path": name})
+            assert verdict is None or "npm ci" not in verdict.reason, name

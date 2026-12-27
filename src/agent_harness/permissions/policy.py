@@ -1045,9 +1045,12 @@ class Gate:
         if not self.protects(path):
             absolute = self._absolute(path)
             # The name as given, and the file behind a symbolic link.
-            if any(is_git_config(p) for p in (absolute, os.path.realpath(absolute))):
+            real = os.path.realpath(absolute)
+            if any(is_git_config(p) for p in (absolute, real)):
                 return self._check_flagged(path, GIT_CONFIG, _GIT_REASON)
-            if self._is_installed_package(absolute):
+            if self._is_installed_package(absolute, self.workspace) or self._is_installed_package(
+                real, os.path.realpath(self.workspace)
+            ):
                 return self._check_flagged(path, INSTALLED, _INSTALLED_REASON)
             return self._check_writable(path)
         reason = f"`{path}` is a permission policy file"
@@ -1077,8 +1080,8 @@ class Gate:
         changing = self.policy.agent_configuration if self.can_ask else Decision.REFUSE
         return {CONFIGURATION: changing, SETTINGS: Decision.REFUSE}
 
-    def _is_installed_package(self, path: str) -> bool:
-        relative = os.path.relpath(path, os.path.normpath(self.workspace))
+    def _is_installed_package(self, path: str, workspace: str) -> bool:
+        relative = os.path.relpath(path, os.path.normpath(workspace))
         return not relative.startswith("..") and self.policy.tables.ephemeral.is_installed(relative)
 
     def _check_flagged(self, path: str, flag: str, why: str) -> Verdict | None:

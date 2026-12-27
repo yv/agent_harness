@@ -261,7 +261,7 @@ As built: the flag `installed`, which `policy.yaml` answers with `ask` in `ask`,
 was asked for; `sed -i`, `cp`, a redirect and the file tools wrote there unasked in `accept_edits` and `auto`. The question names `npm ci` and `uv sync`, a refusal too, and the orchestrator's prompt says to use them.
 
 - **Which directories:** those in `not_below` of `commands.yaml` except `.git`: `node_modules`, `.venv`, `venv`, `site-packages`. Caches in them (`node_modules/.cache`) are left out.
-- **Limit:** only a file that the text of the command names is seen. `patch -d`, `tar -C`, `git apply --directory`, `shutil.copy` and a script of the project are `unknown` or a runner, and run in `auto` as before.
+- **Limit:** only a file that the text of the command names is seen. `patch -d`, `tar -C`, `git apply --directory`, `shutil.copy` and a script of the project are `unknown` or a runner, and run in `auto` as before. A command is not asked for either if its path leads there through a symbolic link; the file tools follow links.
 
 The reasons, from when the question was open. The user had pointed out that a stuck agent has to be able to start over.
 
