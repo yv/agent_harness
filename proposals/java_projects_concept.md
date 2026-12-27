@@ -8,7 +8,7 @@ related: [shell_permissions_concept.md, registry_logins_concept.md]
 ---
 # Java projects in the sandbox
 
-Status: all five phases are built and wait for review. Maven and logins for private repositories are not covered. Everything here was looked at on macOS with JDK 25 and Gradle 9.7.1; Maven and Linux were not tried.
+Status: all five phases are built and wait for review. Maven and logins for private repositories are not covered. Tried on macOS with JDK 25 and Gradle 9.7.1, and on Linux with JDK 25, 21, 17 (Gradle 9.7.1) and 8 (Gradle 8.14); Maven was not tried.
 
 ## The problem
 
@@ -107,7 +107,7 @@ A command that cannot be classified is not part of this (decided by the user on 
 confuse more than they protect, so there is one, and it offers to run the command outside the sandbox right away and says so. On macOS the
 read-only attempt still comes first, since it asks nothing.
 
-Not tried: Linux, Android and Kotlin builds (Kotlin has a daemon of its own), and Maven, which stays `unknown`.
+Not tried: Android and Kotlin builds (Kotlin has a daemon of its own), and Maven, which stays `unknown`.
 
 ## Phase 3: what "always allow" covers [review]
 
@@ -139,6 +139,11 @@ asks for `network`. Whoever says no to a host is not asked for the whole network
 
 As built (2026-12-27): `write_route` and `routed_home` in `runtime/gradle.py`, `AccessRules.asks_registries`, tests in `tests/test_gradle.py` and
 `tests/test_access_runtime.py`.
+
+**On Linux** (2026-12-27, Ubuntu 26.04, `bwrap`, Temurin JDKs): with each of the four JDKs the wrapper, a plugin and dependencies came through the gateway, and
+the build and its tests passed, also without the network afterwards, in interactive and in headless sessions. With JDK 25 also from a Gradle home that was
+filled outside the sandbox, which stayed unchanged. When several sandboxed commands of JDK 17 or later run at once and share `/tmp`, Java can print
+`Cannot use file /tmp/hsperfdata_...`; it is harmless, but goes to stdout.
 
 Not done: logins for private repositories (`~/.m2/settings.xml`, `~/.gradle/gradle.properties`), Maven itself, and other Java programs that load something.
 A test that calls a server elsewhere is first offered the registries, and the network after that.

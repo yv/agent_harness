@@ -4,7 +4,9 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -24,8 +26,13 @@ DIST = "wrapper/dists/gradle-9-bin/abc"
 
 
 @pytest.fixture
-def installed(tmp_path, monkeypatch):
-    source = tmp_path / "installed"
+def installed(monkeypatch):
+    # Not in /tmp, where pytest works on Linux: a command there has another one, or can write it.
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
+        yield _installed(Path(os.path.realpath(directory)), monkeypatch)
+
+
+def _installed(source, monkeypatch):
     for name in (
         f"{DIST}/gradle-9/bin/gradle",
         f"{DIST}/gradle-9-bin.zip.ok",
