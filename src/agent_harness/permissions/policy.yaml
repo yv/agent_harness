@@ -5,6 +5,7 @@
 # Decisions: allow | ask | refuse. A command gets the strictest decision among its effect and
 # its flags. `ask` exists only where somebody can be asked. The flags: `secret` shows a
 # credential, `protected` writes a policy file, `git_config` writes git hooks or configuration.
+# `installed` changes what a package manager has installed (`node_modules`, `.venv`) without one.
 #
 # `ephemeral` is for making and deleting files that can be made again: caches, build output that git
 # ignores, temporary files (`permissions/zones.py`).
@@ -29,6 +30,7 @@ orchestrator:
     secret: ask
     protected: ask
     git_config: ask
+    installed: ask
   accept_edits:
     read: allow
     ephemeral: allow
@@ -42,6 +44,7 @@ orchestrator:
     secret: ask
     protected: ask
     git_config: ask
+    installed: ask
   auto:
     read: allow
     ephemeral: allow
@@ -55,6 +58,7 @@ orchestrator:
     secret: ask
     protected: ask
     git_config: ask
+    installed: ask
   strict:
     read: allow
     ephemeral: allow
@@ -68,6 +72,7 @@ orchestrator:
     secret: refuse
     protected: refuse
     git_config: refuse
+    installed: refuse
   # Only inside a sandbox. `unknown` and `destructive` commands run and are recorded. Remote rows
   # are those of `strict`, since the sandbox does not hold what happens elsewhere.
   liberal:
@@ -83,6 +88,7 @@ orchestrator:
     secret: refuse
     protected: refuse
     git_config: refuse
+    installed: allow
 
 # Shell profile of each subagent: none | read | files | scratch. A subagent that is not listed has
 # `none`. `files` also runs what writes or cannot be classified, in a sandbox where only the files

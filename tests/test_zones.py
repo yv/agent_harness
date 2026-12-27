@@ -266,3 +266,72 @@ def test_a_workspace_below_tmp_is_not_temporary(tmp_path):
     for path in ("/tmp/a/ws", "/tmp/a", "/tmp"):
         assert gate.check(f"rm -rf {path}").decision == "refuse", path
         assert gate.check_call("delete", {"file_path": path}).decision == "refuse", path
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "touch node_modules/a/x.js",
+        "sed -i s/a/b/ node_modules/a/x.js",
+        "echo x > .venv/lib/x.py",
+        "cp src/a.py pkg/node_modules/a/x.js",
+        "cd node_modules && touch a",
+        "mv node_modules old",
+        "rm -rf Node_Modules",
+        "python3 -c \"open('node_modules/a.js', 'w').write('x')\"",
+    ],
+)
+def test_changing_installed_packages_by_hand_is_asked_for(project, command):
+    assert decisions(project, command) == ASKED
+    verdict = default_policy().orchestrator_gate("auto", project).check(command)
+    assert "npm ci" in verdict.reason and verdict.keys == ()
+    strict = default_policy().orchestrator_gate("strict", project).check(command)
+    assert "Use the package manager" in strict.refusal_text()
+    liberal = default_policy().orchestrator_gate("liberal", project).check(command)
+    assert liberal.decision == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp node_modules/a/x.js src/x.js",
+        "touch node_modules/.cache/x",
+        "npm install",
+        "uv sync",
+        "python3 -m venv .venv",
+        "touch src/node_modules.txt",
+    ],
+)
+def test_package_managers_and_reading_packages_are_not(project, command):
+    gate = default_policy().orchestrator_gate("auto", project, contained=True)
+    verdict = gate.check(command)
+    assert verdict.decision == "allow" and not verdict.classification.flags
+
+
+@pytest.mark.parametrize("tool", ["write_file", "edit_file", "delete"])
+def test_the_file_tools_ask_before_changing_installed_packages(project, tool):
+    gate = default_policy().orchestrator_gate("auto", project)
+    verdict = gate.check_call(tool, {"file_path": "node_modules/a/x.js"})
+    assert verdict.decision == "ask" and "npm ci" in verdict.reason
+    assert tool == "delete" or gate.check_call(tool, {"file_path": "src/a.py"}) is None
+    strict = default_policy().orchestrator_gate("strict", project)
+    assert strict.check_call(tool, {"file_path": "node_modules/a/x.js"}).decision == "refuse"
+
+
+@pytest.mark.parametrize("tool", ["write_file", "edit_file", "delete"])
+def test_the_file_tools_follow_links_to_installed_packages(project, tmp_path, tool):
+    put(project, "node_modules/a/x.js", "node_modules/.cache/x")
+    (project / "packages").symlink_to("node_modules/a")
+    (project / "cache").symlink_to("node_modules/.cache")
+    (project / "code").symlink_to("src")
+    (tmp_path / "link").symlink_to(project)
+    # The workspace itself may be behind a link, too.
+    for workspace in (project, tmp_path / "link"):
+        for mode, decision in zip((*MODES, "liberal"), (*ASKED, "allow"), strict=True):
+            gate = default_policy().orchestrator_gate(mode, workspace)
+            verdict = gate.check_call(tool, {"file_path": "packages/x.js"})
+            assert (verdict.decision if verdict else "allow") == decision, (workspace, mode)
+        gate = default_policy().orchestrator_gate("auto", workspace)
+        for name in ("code/a.py", "cache/x"):
+            verdict = gate.check_call(tool, {"file_path": name})
+            assert verdict is None or "npm ci" not in verdict.reason, name

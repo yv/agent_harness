@@ -8,8 +8,8 @@ related: [shell_permissions_concept.md, infrastructure_plugins_concept.md, worke
 ---
 # Zones for permission decisions
 
-Status: written on 2026-12-27. The user decided Q1, Q4 and Q5 the same day; Q2 is open, and Q3 (one file for zones and environments) waits for review. Phase 1, the local
-zones without configuration, and phase 2, tests and linters in `ask`, are built, pass their tests on Linux and macOS, and wait for review and for use in a session on macOS. The other phases are not started: Kubernetes is put off until there is a
+Status: written on 2026-12-27. The user decided Q1, Q2, Q4 and Q5 the same day; Q3 (one file for zones and environments) waits for review. Phase 1, the local
+zones without configuration, and phase 2, tests and linters in `ask`, are built, pass their tests on Linux and macOS, are merged (#27), and wait for use in a session on macOS. The other phases are not started: Kubernetes is put off until there is a
 cluster to try it on, and AWS gets a proposal of its own that also covers Terraform and CDK. "What was tried" describes the policy before phase 1.
 
 ## Problem
@@ -220,7 +220,8 @@ tools, the sandbox (what is read only, what a worker or a check in `ask` may wri
 
 - **Trace:** the `permission` event names the zone and its source (built in, git, declaration), so that a wrong guess can be found.
 - **Explain:** `harness zones explain PATH` prints the status and the reason, to try a declaration without an agent.
-- **Protected:** `zones.yaml` is a policy file. An agent may not change it without a question, and a repository cannot bring one, as with plugins.
+- **Protected:** `zones.yaml` is a policy file. The configuration of the harness is out of scope for the agent unless a global setting allows it
+  ([data_classes_concept.md](data_classes_concept.md)), and a repository cannot bring one, as with plugins.
 
 ## What was tried
 
@@ -252,9 +253,17 @@ distinguishes files that may be deleted from files that may be changed.
 
 Decided 2026-12-27: yes, where the sandbox lets them write only ephemeral zones. The code they run is the project's, and every edit to it was approved.
 
-### Q2: Do `node_modules` and `.venv` count as ephemeral? [open]
+### Q2: Do `node_modules` and `.venv` count as ephemeral? [review]
 
-Built as: no. The user is not sure about the default, and points out that a stuck agent has to be able to start over.
+**Decided by the user on 2026-12-27: no.** Every change there is asked for that does not go through a regular package manager (option a).
+
+As built: the flag `installed`, which `policy.yaml` answers with `ask` in `ask`, `accept_edits` and `auto`, with `refuse` in `strict`, and with `allow` in `liberal`, as for `rm`. Before, only deleting
+was asked for; `sed -i`, `cp`, a redirect and the file tools wrote there unasked in `accept_edits` and `auto`. The question names `npm ci` and `uv sync`, a refusal too, and the orchestrator's prompt says to use them.
+
+- **Which directories:** those in `not_below` of `commands.yaml` except `.git`: `node_modules`, `.venv`, `venv`, `site-packages`. Caches in them (`node_modules/.cache`) are left out.
+- **Limit:** only a file that the text of the command names is seen. `patch -d`, `tar -C`, `git apply --directory`, `shutil.copy` and a script of the project are `unknown` or a runner, and run in `auto` as before. A command is not asked for either if its path leads there through a symbolic link; the file tools follow links.
+
+The reasons, from when the question was open. The user had pointed out that a stuck agent has to be able to start over.
 
 **Why they often cannot be made again:**
 
@@ -272,7 +281,7 @@ bare `rm -rf` does not.
 
 | Option | Stuck agent | Risk |
 |---|---|---|
-| a. asked for, and the question and the refusal name `npm ci` or `uv sync` (recommended) | one question, or none if it reinstalls | none new |
+| a. asked for, and the question and the refusal name `npm ci` or `uv sync` (chosen) | one question, or none if it reinstalls | none new |
 | b. free in `accept_edits` and `auto` if a lockfile is committed and unchanged | no question | things installed by hand, and a failing install |
 | c. ephemeral like `build/` | no question, also in `ask` | all of the above |
 
@@ -296,10 +305,10 @@ Decided 2026-12-27: creating is like a local write, removing is free only for wh
 
 ### Phase 1: local zones without configuration [review]
 
-- [ ] [review] `permissions/zones.py` with the rules above, used by the classifier, the `delete` tool and the worker's sandbox; names in `commands.yaml`, row `ephemeral` in `policy.yaml`, zone in the trace
-- [ ] [review] moving something durable into an ephemeral zone is `destructive`
-- [ ] [review] a credential that is moved or copied to where it is not protected is asked for (`secret`)
-- [ ] [review] a build directory for a worker has to be ignored with everything in it; the prompts of the orchestrator and the worker say so
+- [x] `permissions/zones.py` with the rules above, used by the classifier, the `delete` tool and the worker's sandbox; names in `commands.yaml`, row `ephemeral` in `policy.yaml`, zone in the trace
+- [x] moving something durable into an ephemeral zone is `destructive`
+- [x] a credential that is moved or copied to where it is not protected is asked for (`secret`)
+- [x] a build directory for a worker has to be ignored with everything in it; the prompts of the orchestrator and the worker say so
 - [ ] test on macOS, by the user
 
 As built (2026-12-27):
@@ -314,8 +323,8 @@ As built (2026-12-27):
 
 ### Phase 2: checks in `ask` [review]
 
-- [ ] [review] Linux: on an overlay, where `bwrap` offers it (0.11 or later), otherwise the question as today
-- [ ] [review] macOS: on the read-only trial of phase 8, with ephemeral zones writable. The tests pass on macOS (2026-12-27); not yet used in a session
+- [x] Linux: on an overlay, where `bwrap` offers it (0.11 or later), otherwise the question as today
+- [x] macOS: on the read-only trial of phase 8, with ephemeral zones writable. The tests pass on macOS (2026-12-27); not yet used in a session
 - [ ] test on macOS, by the user
 
 As built (2026-12-27), `runtime/checks.py`:

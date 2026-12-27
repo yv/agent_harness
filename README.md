@@ -161,6 +161,7 @@ when the tables cannot tell), and the mode decides what is asked:
 | other `write` commands (`mkdir`, `git commit`, `python3 main.py`) | ask | run | run |
 | `unknown` commands (`python -c` with `subprocess`, `./script.sh`) | try, then ask | try, then ask | run |
 | `destructive` commands (`rm`, `mv data /tmp/x`, `git reset --hard`, a script that calls `os.remove`, a write outside the workspace and `/tmp`) | ask | ask | ask |
+| changing what is in `node_modules` or `.venv` other than with a package manager (`rm -rf node_modules`, `sed -i ... .venv/lib/x.py`, a file edit) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
 | commands of a plugin that only look something up at the service (`gh pr view`, `hf models info`) | run | run | run |
 | those that change something there, or are not listed (`gh pr merge`, `gh pr view --web`) | ask | ask | ask |
@@ -171,7 +172,8 @@ In `Ask`, tests, linters and builds are tried first where only files that can be
 lack the network, that change is not made and you are asked. On Linux nothing of the attempt is kept; on macOS it is stopped at that point, and caches, build output and files below `/tmp` that it wrote before stay. This needs macOS, or Linux with `bwrap` 0.11 or later; elsewhere you are asked at once.
 
 Files that can be made again are caches (`__pycache__`, `.pytest_cache`, ...) without tracked files, build directories (`build`, `dist`, `target`, ...) that git
-ignores with everything in them, by a rule that is committed, and files below `/tmp`. `node_modules` and `.venv` are not among them: use `npm ci` or `uv sync`.
+ignores with everything in them, by a rule that is committed, and files below `/tmp`. `node_modules` and `.venv` are not among them:
+any change there is asked for, except through `npm ci`, `uv sync` and the like. This finds commands whose text names the file, not what a script or `patch` changes, nor a path that leads there through a symbolic link; the file tools follow links.
 The names are in `commands.yaml`, the rules in [the proposal](proposals/zones_concept.md).
 
 You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already

@@ -51,6 +51,13 @@ class EphemeralNames:
             packages = packages or parts[i - 1] in self.not_below
         return None
 
+    def is_installed(self, relative: str) -> bool:
+        """Whether the path is a directory of installed packages or in one, and not a cache that
+        tools keep there. Upper and lower case are alike, as a file system may see them."""
+        packages = self.not_below - {".git"}
+        inside = any(name in packages for name in relative.lower().split("/"))
+        return inside and self.directory_of(relative, in_packages=True) is None
+
 
 class Zones(Protocol):
     """What the classifier asks about a path. All paths are absolute and normalized."""
