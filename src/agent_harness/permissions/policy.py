@@ -38,6 +38,7 @@ from agent_harness.permissions.classifier import (
     CONFIGURATION,
     EPHEMERAL,
     GIT_CONFIG,
+    INSTALLED,
     LOCAL_CURL,
     PROTECTED,
     SECRET,
@@ -84,6 +85,7 @@ ROWS = (
     SECRET,
     PROTECTED,
     GIT_CONFIG,
+    INSTALLED,
 )
 EXECUTE = "execute"
 FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete"})
@@ -450,6 +452,8 @@ def _hint(part: Part) -> str | None:
         return "The permission policy files cannot be changed by an agent."
     if GIT_CONFIG in part.flags:
         return "Git hooks and configuration cannot be changed in this run."
+    if INSTALLED in part.flags:
+        return "Use the package manager: `npm ci` or `uv sync` installs again from the lockfile."
     if part.exposure is not None:
         return part.exposure.hint
     if part.remote is not None:
@@ -463,6 +467,9 @@ _BACKGROUND = re.compile(r"(?<![&>])&(?![&>])")
 # Whether a file can be written is a question that the sandbox answers with no, unlogged.
 _ASKS_WRITABLE = re.compile(r"(?:\btest|\[)\s[^\]]*-w\s|os\.access|accessSync|W_OK")
 
+_INSTALLED_REASON = (
+    "changes installed packages by hand, and not through the package manager (`npm ci`, `uv sync`)"
+)
 _GIT_REASON = "changes git hooks or configuration, which can run programs outside the sandbox"
 
 
@@ -506,6 +513,8 @@ def _describe(part: Part) -> str:
             return f"{_included(part.exposure)}: `{text}`"
         shown = "" if part.exposure.what in text else f" ({part.exposure.what})"
         return f"`{text}` exposes credentials{shown}"
+    if INSTALLED in part.flags:
+        return f"`{text}` {_INSTALLED_REASON}"
     detail = "" if part.rule in (part.effect.value, text.split(" ")[0]) else f" ({part.rule})"
     if part.remote is not None:
         program = part.remote.program
@@ -1037,7 +1046,9 @@ class Gate:
             absolute = self._absolute(path)
             # The name as given, and the file behind a symbolic link.
             if any(is_git_config(p) for p in (absolute, os.path.realpath(absolute))):
-                return self._check_git_config(path)
+                return self._check_flagged(path, GIT_CONFIG, _GIT_REASON)
+            if self._is_installed_package(absolute):
+                return self._check_flagged(path, INSTALLED, _INSTALLED_REASON)
             return self._check_writable(path)
         reason = f"`{path}` is a permission policy file"
         if os.path.realpath(self._absolute(path)) == os.path.realpath(mcp_servers_file()):
@@ -1066,11 +1077,15 @@ class Gate:
         changing = self.policy.agent_configuration if self.can_ask else Decision.REFUSE
         return {CONFIGURATION: changing, SETTINGS: Decision.REFUSE}
 
-    def _check_git_config(self, path: str) -> Verdict | None:
-        part = Part(f"write {path}", Effect.WRITE, "write", frozenset({GIT_CONFIG}))
-        reason = f"writing `{path}` {_GIT_REASON}"
+    def _is_installed_package(self, path: str) -> bool:
+        relative = os.path.relpath(path, os.path.normpath(self.workspace))
+        return not relative.startswith("..") and self.policy.tables.ephemeral.is_installed(relative)
+
+    def _check_flagged(self, path: str, flag: str, why: str) -> Verdict | None:
+        part = Part(f"write {path}", Effect.WRITE, "write", frozenset({flag}))
+        reason = f"writing `{path}` {why}"
         row = self.policy.orchestrator[self.setting] if self.setting else {}
-        decision = row.get(GIT_CONFIG, Decision.REFUSE)
+        decision = row.get(flag, Decision.REFUSE)
         if decision == Decision.ALLOW:
             return self._check_writable(path)
         if decision == Decision.REFUSE:

@@ -67,6 +67,7 @@ _CONFIGURES = [["mcp", word] for word in ("add", "remove", "login", "logout")]
 SECRET = "secret"
 EPHEMERAL = "ephemeral"
 GIT_CONFIG = "git_config"
+INSTALLED = "installed"
 TABLES_PATH = Path(__file__).with_name("commands.yaml")
 
 MAX_LOOP_WORDS = 32
@@ -1572,6 +1573,10 @@ class _Walker:
                 self.touched[path] = None
                 if is_git_config(path, glob=arg.glob):
                     self.flags.add(GIT_CONFIG)
+                if self._inside(path) and self.tables.ephemeral.is_installed(
+                    posixpath.relpath(path, self.workspace)
+                ):
+                    self.flags.add(INSTALLED)
                 for guarded, flag in self.guarded:
                     hit = path == guarded or guarded.startswith(path.rstrip("/") + "/")
                     hit = hit or path.startswith(guarded + "/")
