@@ -7,6 +7,7 @@ not ephemeral. Design: proposals/zones_concept.md.
 
 from __future__ import annotations
 
+import glob
 import os
 import subprocess
 from collections.abc import Iterable
@@ -59,6 +60,10 @@ class EphemeralNames:
         return inside and self.directory_of(relative, in_packages=True) is None
 
 
+# So many files a pattern may match before it counts as not known.
+_MAX_MATCHES = 20_000
+
+
 class Zones(Protocol):
     """What the classifier asks about a path. All paths are absolute and normalized."""
 
@@ -69,6 +74,13 @@ class Zones(Protocol):
         """Whether all directories called `name` at or below `start` are caches."""
 
     def is_directory(self, path: str) -> bool: ...
+
+    def is_link(self, path: str) -> bool: ...
+
+    def leads_to(self, path: str, *, itself: bool = False, pattern: bool = False) -> list[str]:
+        """Where `path` leads through symbolic links, with `..` as the system takes it. `itself`: a
+        link at its end is meant, and not what it names. For a pattern, also where its matches
+        lead; empty if there are too many."""
 
 
 @dataclass(frozen=True)
@@ -87,15 +99,49 @@ class DiskZones:
     def is_directory(self, path: str) -> bool:
         return os.path.isdir(path)
 
+    def is_link(self, path: str) -> bool:
+        return os.path.islink(path)
+
+    def leads_to(self, path: str, *, itself: bool = False, pattern: bool = False) -> list[str]:
+        if not pattern:
+            return [self._led(path, itself)]
+        parent, last = os.path.split(path.rstrip("/"))
+        if glob.has_magic(parent):
+            out = {os.path.normpath(path): None}
+        else:
+            out = {os.path.join(self._led(parent, False), last): None}
+            if itself:
+                return list(out)
+        for count, match in enumerate(glob.iglob(path)):
+            if count == _MAX_MATCHES:
+                return []
+            led = self._led(match, itself)
+            if led != os.path.normpath(match):
+                out[led] = None
+        return list(out)
+
+    def _led(self, path: str, itself: bool) -> str:
+        parent, last = os.path.split(path)
+        if itself and last not in ("", ".", ".."):
+            real = os.path.join(os.path.realpath(parent), last)
+        else:
+            real = os.path.realpath(path)
+        # In the words of the policy, which knows the workspace and /tmp by these names.
+        for root in (self.workspace, *self.temp_dirs):
+            relative = _below(os.path.realpath(root), real, itself=True)
+            if relative is not None:
+                return os.path.normpath(os.path.join(root, relative))
+        return real
+
     def is_ephemeral(self, path: str) -> bool:
+        """`path` is where links lead (`leads_to`). If it is a link, it is the link that counts."""
         relative = _below(self.workspace, path)
         if relative is None:
             # A workspace may itself be below /tmp.
             above = _below(path, self.workspace, itself=True) is not None
             return not above and self._is_temporary(path)
-        # Through a link the path could lead anywhere, and `rm -rf link/` empties what it names.
         parent = os.path.dirname(path)
-        if os.path.islink(path) or os.path.realpath(parent) != self._as_real(parent):
+        if os.path.realpath(parent) != self._as_real(parent):
             return False
         found = self.names.directory_of(relative)
         if found is None:

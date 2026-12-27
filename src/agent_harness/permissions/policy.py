@@ -729,7 +729,8 @@ class Gate:
         if tool == EXECUTE:
             return self.check(text("command"), requested_access(args))
         if tool == "delete":
-            return self.check_file(text("file_path")) or self._check_delete(text("file_path"))
+            path = text("file_path")
+            return self.check_file(path, itself=True) or self._check_delete(path)
         if tool in FILE_WRITE_TOOLS:
             return self.check_file(text("file_path"))
         if tool == "grep":
@@ -1020,7 +1021,8 @@ class Gate:
 
     def _check_delete(self, path: str) -> Verdict:
         """The `delete` tool: the same decision as `rm`."""
-        absolute = self._absolute(path)
+        full = os.path.join(self.workspace, os.path.expanduser(path)).rstrip("/")
+        absolute = self._zones.leads_to(full, itself=True)[0]
         root = os.path.normpath(self.workspace)
         inside = absolute == root or absolute.startswith(root + "/")
         # A workspace may itself be below /tmp; what is in it is not temporary.
@@ -1029,7 +1031,9 @@ class Gate:
             absolute.startswith(d + "/") for d in self.policy.tables.temp_dirs
         )
         ephemeral = self._zones.is_ephemeral(absolute)
-        effect = Effect.WRITE if temporary or ephemeral else Effect.DESTRUCTIVE
+        only_link = inside and os.path.islink(absolute)
+        free = temporary or ephemeral or only_link
+        effect = Effect.WRITE if free else Effect.DESTRUCTIVE
         part = Part(f"delete {path}", effect, "delete", ephemeral=ephemeral)
         reason = _describe(part)
         if self.setting is None:
@@ -1041,21 +1045,28 @@ class Gate:
         marker = effect.value if found else None
         return Verdict(decision, part=part, reason=reason, marker=marker, asked=(part,))
 
-    def check_file(self, path: str) -> Verdict | None:
-        """The decision for a file tool that writes `path`; None if the policy does not care."""
-        if self._is_below(path, (*self.policy.configuration, *self.policy.settings)):
+    def check_file(self, path: str, *, itself: bool = False) -> Verdict | None:
+        """The decision for a file tool that writes `path`; None if the policy does not care.
+        `itself`: the tool removes a symbolic link, and not what it names."""
+        guarded = (*self.policy.configuration, *self.policy.settings)
+        if self._is_below(path, guarded, itself):
             return self._check_configuration(path)
-        if not self.protects(path):
+        if not self._is_below(path, self.policy.protected, itself):
             absolute = self._absolute(path)
             # The name as given, and the file behind a symbolic link.
-            real = os.path.realpath(absolute)
+            real = self._behind(path, itself)
             if any(is_git_config(p) for p in (absolute, real)):
-                return self._check_flagged(path, GIT_CONFIG, _GIT_REASON)
-            if self._is_installed_package(absolute, self.workspace) or self._is_installed_package(
-                real, os.path.realpath(self.workspace)
-            ):
-                return self._check_flagged(path, INSTALLED, _INSTALLED_REASON)
-            return self._check_writable(path)
+                return self._check_flagged(path, GIT_CONFIG, _GIT_REASON, itself)
+            if itself and os.path.islink(real):
+                # Without a link `node_modules` the packages are still there.
+                packages = (os.path.dirname(absolute), os.path.dirname(real))
+            else:
+                packages = (absolute, real)
+            if self._is_installed_package(
+                packages[0], self.workspace
+            ) or self._is_installed_package(packages[1], os.path.realpath(self.workspace)):
+                return self._check_flagged(path, INSTALLED, _INSTALLED_REASON, itself)
+            return self._check_writable(path, itself)
         reason = f"`{path}` is a permission policy file"
         if os.path.realpath(self._absolute(path)) == os.path.realpath(mcp_servers_file()):
             reason = f"`{path}` sets which MCP servers the harness starts"
@@ -1087,21 +1098,21 @@ class Gate:
         relative = os.path.relpath(path, os.path.normpath(workspace))
         return not relative.startswith("..") and self.policy.tables.ephemeral.is_installed(relative)
 
-    def _check_flagged(self, path: str, flag: str, why: str) -> Verdict | None:
+    def _check_flagged(self, path: str, flag: str, why: str, itself: bool) -> Verdict | None:
         part = Part(f"write {path}", Effect.WRITE, "write", frozenset({flag}))
         reason = f"writing `{path}` {why}"
         row = self.policy.orchestrator[self.setting] if self.setting else {}
         decision = row.get(flag, Decision.REFUSE)
         if decision == Decision.ALLOW:
-            return self._check_writable(path)
+            return self._check_writable(path, itself)
         if decision == Decision.REFUSE:
             reason += ", which is refused in this run."
         return Verdict(decision, part=part, reason=reason, asked=(part,))
 
-    def _check_writable(self, path: str) -> Verdict | None:
+    def _check_writable(self, path: str, itself: bool) -> Verdict | None:
         if self.writable is None:
             return None
-        target = os.path.realpath(self._absolute(path))
+        target = self._behind(path, itself)
         if any(target == d or target.startswith(d.rstrip("/") + "/") for d in self.writable):
             return None
         reason = f"`{path}` is outside the workspace, and this run can only write inside it."
@@ -1112,11 +1123,16 @@ class Gate:
     def protects(self, path: str) -> bool:
         return self._is_below(path, (*self.policy.protected, *self.policy.configuration))
 
-    def _is_below(self, path: str, places: tuple[str, ...]) -> bool:
-        target = Path(path).expanduser()
-        if not target.is_absolute():
-            target = Path(self.workspace) / target
-        resolved = os.path.realpath(target)
+    def _behind(self, path: str, itself: bool = False) -> str:
+        """The real path; of a link `itself`, the real path of its directory and its name."""
+        full = os.path.join(self.workspace, os.path.expanduser(path)).rstrip("/") or "/"
+        parent, last = os.path.split(full)
+        if itself and last not in ("", ".", ".."):
+            return os.path.join(os.path.realpath(parent), last)
+        return os.path.realpath(full)
+
+    def _is_below(self, path: str, places: tuple[str, ...], itself: bool = False) -> bool:
+        resolved = self._behind(path, itself)
         return any(
             resolved == guarded or resolved.startswith(guarded + os.sep) for guarded in places
         )

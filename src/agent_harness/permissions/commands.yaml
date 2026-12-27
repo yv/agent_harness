@@ -376,12 +376,13 @@ commands:
   touch: {effect: write, paths: all, zones: free}
   tee: {effect: write, paths: all}
   chmod: {effect: write, paths: all}
-  rmdir: {effect: write, paths: all, zones: free}
+  rmdir: {effect: write, paths: all, zones: free, links: itself}
   cp: {effect: write, paths: last, options: {-t: unknown, --target-directory: unknown}}
   # Both ends are checked: a link to a place outside would let a later write leave.
   ln: {effect: write, paths: all, options: {-t: unknown, --target-directory: unknown}}
-  mv: {effect: write, paths: all, zones: moves, options: {-t: unknown, --target-directory: unknown}}
-  rm: {effect: destructive, paths: all, zones: free}
+  mv: {effect: write, paths: all, zones: moves, links: itself, options: {-t: unknown, --target-directory: unknown}}
+  rm: {effect: destructive, paths: all, zones: free, links: itself}
+  unlink: {effect: destructive, paths: all, zones: free, links: itself}
   truncate: {effect: destructive, paths: all}
   shred: {effect: destructive}  # also below /tmp: it writes through a link, unlike `rm`
 

@@ -385,8 +385,9 @@ the agent runtime, so it can be tested from a table and run over recorded traces
 - Tables are never complete. The cost of a gap is an `unknown`, that is an extra question or a refusal, not
   a silent allow; except in `auto` and `liberal`, which run what is `unknown`, in the sandbox if there is one. The cost of a wrong `read` entry is a silent allow, so entries are added with a test.
 - Aliases, shell functions and a changed `PATH` in the user's environment are not seen.
-- Paths are compared as text. A symbolic link inside the workspace that points outside is not seen; `ln`
-  to a place outside is `destructive` for that reason, and the sandbox is what stops the rest.
+- What a command changes counts by where its path leads through symbolic links when it is checked. A link that
+  a program or script makes and uses, or that comes with a copied or unpacked directory in the same line, is
+  not seen; the sandbox is what stops the rest. `ln` to a place outside is `destructive`.
 - The credential rule sees file names and variable names, not content. A token in `config.yaml` is not found.
 - A read through a path the classifier cannot resolve (`cat "$f"` with `f` from a substitution) is `read`
   even if the file is a credential source. Only the sandbox stops it.

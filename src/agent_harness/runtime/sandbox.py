@@ -31,7 +31,7 @@ from typing import Any, Protocol
 
 from deepagents.backends import LocalShellBackend
 from deepagents.backends.local_shell import _CommandCancelled
-from deepagents.backends.protocol import ExecuteResponse
+from deepagents.backends.protocol import DeleteResult, ExecuteResponse
 
 from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_tables
 from agent_harness.permissions.access import describe_access
@@ -928,14 +928,21 @@ def _discard(overlay: str) -> None:
     shutil.rmtree(overlay, ignore_errors=True)
 
 
-class PlainShellBackend(LocalShellBackend):
+class _LocalFiles(LocalShellBackend):
+    def delete(self, file_path: str) -> DeleteResult:
+        """Remove a symbolic link and not what it names, as the policy takes it. The library does
+        so for an absolute path only, and resolves a relative one first."""
+        return super().delete(os.path.join(self.cwd, file_path))
+
+
+class PlainShellBackend(_LocalFiles):
     """The local shell without a sandbox. What scripts are run without still applies."""
 
     def _execute(self, command: str, **kwargs: Any) -> ExecuteResponse:
         return super()._execute(_hardened(command), **kwargs)
 
 
-class SandboxedShellBackend(LocalShellBackend):
+class SandboxedShellBackend(_LocalFiles):
     """The local shell backend with every command in a sandbox."""
 
     def __init__(

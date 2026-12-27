@@ -173,7 +173,8 @@ lack the network, that change is not made and you are asked. On Linux nothing of
 
 Files that can be made again are caches (`__pycache__`, `.pytest_cache`, ...) without tracked files, build directories (`build`, `dist`, `target`, ...) that git
 ignores with everything in them, by a rule that is committed, and files below `/tmp`. `node_modules` and `.venv` are not among them:
-any change there is asked for, except through `npm ci`, `uv sync` and the like. This finds commands whose text names the file, not what a script or `patch` changes, nor a path that leads there through a symbolic link; the file tools follow links.
+any change there is asked for, except through `npm ci`, `uv sync` and the like. This finds commands whose text names the file, not what a script or `patch` changes.
+Symbolic links are followed: a change through a link counts as one of the file it leads to, wherever the link is. Removing or moving a link itself is an ordinary change.
 The names are in `commands.yaml`, the rules in [the proposal](proposals/zones_concept.md).
 
 You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already

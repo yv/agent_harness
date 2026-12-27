@@ -2,6 +2,8 @@
 
 import os
 import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -148,9 +150,16 @@ def test_the_exclude_list_of_the_repository_is_not_enough(project):
     assert decisions(project, "rm -rf target") == ASKED
 
 
-def test_links(project, tmp_path):
-    put(tmp_path, "elsewhere/x")
-    (project / "dist").symlink_to(tmp_path / "elsewhere")
+@pytest.fixture
+def elsewhere():
+    """A directory that is not below /tmp, where pytest works on Linux and files may go."""
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
+        yield Path(directory).resolve()
+
+
+def test_links(project, elsewhere):
+    put(elsewhere, "x")
+    (project / "dist").symlink_to(elsewhere)
     (project / "build/link").symlink_to(project / "src")
     assert decisions(project, "rm -rf dist/") == ASKED
     assert decisions(project, "rm -rf dist/x") == ASKED

@@ -326,6 +326,7 @@ _ENTRY_FIELDS = {
     "max_args",
     "paths",
     "zones",
+    "links",
     "subcommands",
     "skip_options",
     "default",
@@ -372,6 +373,8 @@ def _validate_entry(name: str, entry: Any) -> None:
         raise ValueError(f"{name}: paths must be all or last")
     if entry.get("zones") not in (None, "free", "moves"):
         raise ValueError(f"{name}: zones must be free or moves")
+    if entry.get("links") not in (None, "itself"):
+        raise ValueError(f"{name}: links must be itself")
     for sub, sub_entry in (entry.get("subcommands") or {}).items():
         _validate_entry(f"{name} {sub}", sub_entry)
 
@@ -450,6 +453,8 @@ class Arg:
     # For a word that is not literal; `quoted` if it is one word whatever it expands to.
     shape: Shape = Shape.ANY
     quoted: bool = False
+    # For a path: if it is a symbolic link, the command changes the link and not what it names.
+    itself: bool = False
 
     @property
     def may_expand_to_option(self) -> bool:
@@ -797,6 +802,8 @@ class _Walker:
         self.masked: set[str] = set()
         # The paths that the part being classified writes to or deletes.
         self.touched: dict[str, None] = {}
+        # Symbolic links that the line itself makes, and where they lead.
+        self.links: dict[str, str] = {}
         # Set while one simple command is classified, read when its part is built.
         self.exposures: list[Exposure] = []
         self.stage = _Stage(Effect.READ)
@@ -1471,7 +1478,7 @@ class _Walker:
         standard = descriptor in ("", "1")
         if arg.value is not None and not arg.glob and self._is_null_target(arg.value):
             return "kept" if standard and arg.value == "/dev/null" else None
-        where = self._locate([arg], st)
+        where = self._locate([arg], st, written=True)
         self._note_protected([arg], st)
         flags, touches = self._take_flags(), self._take_touched()
         if where == "inside":
@@ -1522,8 +1529,8 @@ class _Walker:
     def _leaves_protection(self, arg: Arg, st: _State) -> bool:
         """Whether a credential written to `arg` is no longer known as one by its name, or lies
         where files are deleted without a question."""
-        paths = self._resolve(arg, st)
-        if paths is None or self._locate([arg], st) != "inside":
+        paths = self._places(arg, st)
+        if paths is None or self._locate([arg], st, written=True) != "inside":
             return True
         rules, zones = self.rules.rules, self.config.zones
         if any(self._is_ephemeral(p) for p in paths):
@@ -1562,8 +1569,78 @@ class _Walker:
             return None
         return [posixpath.normpath(posixpath.join(d, value)) for d in sorted(st.dirs)]
 
+    def _places(self, arg: Arg, st: _State) -> list[str] | None:
+        """Like `_resolve`, for a path that is changed: where it leads through symbolic links. A
+        path that is neither in the workspace nor temporary by its name stays as it is, since a
+        link does not make it better."""
+        named = self._resolve(arg, st)
+        if named is None or (arg.glob and self.links):
+            return None  # a pattern may match a link that does not exist yet
+        value = arg.value or ""
+        # `rm -rf link/` empties what the link names.
+        itself = arg.itself and posixpath.basename(value) not in ("", ".", "..")
+        dirs = [""] if value.startswith("/") else sorted(st.dirs or ())
+        out: dict[str, None] = {}
+        for path, directory in zip(named, dirs, strict=True):
+            if not (self._inside(path) or self._in_temp(path)):
+                out[path] = None
+                continue
+            # With `..`, which behind a link is not where the text says.
+            full = self._through_new_links(posixpath.join(directory, value), itself)
+            if self.config.zones is None:
+                out[posixpath.normpath(full)] = None
+                continue
+            led = self.config.zones.leads_to(full, itself=itself, pattern=arg.glob)
+            if not led:
+                return None
+            out |= dict.fromkeys(led)
+        return list(out)
+
+    def _through_new_links(self, full: str, itself: bool) -> str:
+        for _ in range(8):
+            path = posixpath.normpath(full)
+            for link, target in self.links.items():
+                if path.startswith(link + "/") or (path == link and not itself):
+                    full = target + path[len(link) :]
+                    break
+            else:
+                break
+        return full
+
+    def _note_links(self, args: list[Arg], st: _State) -> None:
+        """Remember the links that `ln -s` makes, as they do not exist yet."""
+        options, positionals = _split_options(args)
+        if not any(re.match(r"-\w*s|--symbolic$", a.value or "") for a in options):
+            return
+        *sources, last = positionals if len(positionals) > 1 else [*positionals, Arg(".", ".")]
+        for place in self._resolve(last, st) or ():
+            into = len(sources) > 1 or (last.value or "").endswith("/") or self._is_directory(place)
+            for source in sources:
+                # One that is not literal could lead to anything in the workspace.
+                named = source.value or self.workspace
+                links = [posixpath.join(place, posixpath.basename(named))] if into else []
+                if not into or self._is_link(place):
+                    links.append(place)
+                for link in links:
+                    target = posixpath.join(posixpath.dirname(link), named)
+                    self.links[link] = posixpath.normpath(target)
+
+    def _is_link(self, path: str) -> bool:
+        zones = self.config.zones
+        return path in self.links or (zones is not None and zones.is_link(path))
+
+    def _is_directory(self, path: str) -> bool:
+        zones = self.config.zones
+        return path in self.tables.temp_dirs or (zones is not None and zones.is_directory(path))
+
+    def _is_package(self, path: str) -> bool:
+        return self._inside(path) and self.tables.ephemeral.is_installed(
+            posixpath.relpath(path, self.workspace)
+        )
+
     def _note_protected(self, args: list[Arg], st: _State) -> None:
-        """Remember that a write or delete target is, contains or may match a protected path."""
+        """Remember that a write or delete target is, contains or may match a protected path, by
+        its name or by where it leads."""
         home = self.config.home
         for arg in args:
             if arg.value is None and home and "HOME" not in st.vars:
@@ -1571,13 +1648,14 @@ class _Walker:
                 text = re.sub(r"\$(?:HOME\b|\{HOME\})", lambda _: home or "", arg.text.strip('"'))
                 if "$" not in text and "`" not in text:
                     arg = replace(arg, value=text)
-            for path in self._resolve(arg, st) or ():
+            paths = [*(self._resolve(arg, st) or ()), *(self._places(arg, st) or ())]
+            for path in dict.fromkeys(paths):
                 self.touched[path] = None
                 if is_git_config(path, glob=arg.glob):
                     self.flags.add(GIT_CONFIG)
-                if self._inside(path) and self.tables.ephemeral.is_installed(
-                    posixpath.relpath(path, self.workspace)
-                ):
+                # Without a link `node_modules` the packages are still there.
+                only_link = arg.itself and self._is_link(path)
+                if self._is_package(posixpath.dirname(path) if only_link else path):
                     self.flags.add(INSTALLED)
                 for guarded, flag in self.guarded:
                     hit = path == guarded or guarded.startswith(path.rstrip("/") + "/")
@@ -1606,17 +1684,18 @@ class _Walker:
         return any(path.startswith(d.rstrip("/") + "/") for d in self.tables.temp_dirs)
 
     def _all_temp(self, args: list[Arg], st: _State) -> bool:
-        resolved = [self._resolve(arg, st) for arg in args]
+        resolved = [self._places(arg, st) for arg in args]
         return bool(resolved) and all(
             paths is not None and all(self._in_temp(p) for p in paths) for paths in resolved
         )
 
-    def _locate(self, args: list[Arg], st: _State) -> str:
+    def _locate(self, args: list[Arg], st: _State, *, written: bool = False) -> str:
         """Where the targets are: inside the workspace, in a temporary directory (some of
-        them, none elsewhere), outside, or unresolved."""
+        them, none elsewhere), outside, or unresolved. If they are `written`, links are followed;
+        a program such as `.venv/bin/python` counts by its name."""
         result = "inside"
         for arg in args:
-            paths = self._resolve(arg, st)
+            paths = self._places(arg, st) if written else self._resolve(arg, st)
             if paths is None:
                 result = "unresolved"
             elif all(self._inside(p) for p in paths):
@@ -1791,7 +1870,7 @@ class _Walker:
             name,
             args,
             resolve=self._reader(st),
-            outside=lambda arg: self._locate([arg], st) != "inside",
+            outside=lambda arg: self._locate([arg], st, written=True) != "inside",
             unprotected=lambda arg: self._leaves_protection(arg, st),
             piped=st.piped,
             fed=self.fed if stdin_args else (),
@@ -2010,8 +2089,11 @@ class _Walker:
                 continue
             path = arg.value[3:]
             target = replace(arg, text=path, value=path)
-            if path and not self._is_null_target(path) and self._locate([target], st) == "outside":
-                self._note_protected([target], st)
+            if not path or self._is_null_target(path):
+                continue
+            where = self._locate([target], st, written=True)
+            self._note_protected([target], st)
+            if where == "outside":
                 return Part(
                     text, Effect.DESTRUCTIVE, "dd: target outside the workspace", confined=False
                 )
@@ -2061,7 +2143,7 @@ class _Walker:
             if option in ("--output", "--dump-header"):
                 if value in ("-", "/dev/null"):
                     continue
-                if self._locate([target], st) != "temp":
+                if self._locate([target], st, written=True) != "temp":
                     return None
                 effect = Effect.WRITE
             elif option == "--request":
@@ -2186,6 +2268,10 @@ class _Walker:
         if entry.get("paths"):
             targets = positionals[-1:] if entry["paths"] == "last" else positionals
             before = effect
+            if entry.get("links") == "itself":
+                targets = [replace(a, itself=True) for a in targets]
+                if entry.get("zones") == "moves" and self._leads_to_directory(targets, st):
+                    targets[-1] = replace(targets[-1], itself=False)  # it goes into it
             confined, effect, rule = self._targets(targets, st, effect, rule, stdin_args)
             zones = entry.get("zones")
             if stdin_args:
@@ -2197,6 +2283,8 @@ class _Walker:
                     rule = rule if "temporary" in rule else f"{label}: can be made again"
             elif zones == "moves" and effect == Effect.WRITE and self._takes_away(targets, st):
                 effect, rule = Effect.DESTRUCTIVE, f"{label}: {_TO_EPHEMERAL}"
+            if label == "ln":
+                self._note_links(args, st)
         return Part(text, effect, rule, confined=confined, ephemeral=ephemeral)
 
     def _all_ephemeral(self, targets: list[Arg], st: _State) -> bool:
@@ -2204,10 +2292,9 @@ class _Walker:
         if zones is None or not targets:
             return False
         for arg in targets:
-            paths = self._resolve(arg, st)
-            value = arg.value or ""
-            # `..` behind a link is not where the text says, and `build/*/` follows links.
-            if not paths or ".." in value.split("/") or (arg.glob and value.endswith("/")):
+            paths = self._places(arg, st)
+            # `build/*/` goes through every link that is there when it runs.
+            if not paths or (arg.glob and (arg.value or "").endswith("/")):
                 return False
             if not all(zones.is_ephemeral(p) for p in paths):
                 return False
@@ -2218,20 +2305,45 @@ class _Walker:
             return True
         return self.config.zones is not None and self.config.zones.is_ephemeral(path)
 
+    def _leads_to_directory(self, targets: list[Arg], st: _State) -> bool:
+        """Whether the last target is a directory or a link to one."""
+        paths = self._resolve(targets[-1], st) if targets else None
+        return any(p in self.links or self._is_directory(p) for p in paths or ())
+
+    def _only_links(self, targets: list[Arg], st: _State) -> bool:
+        """Whether only symbolic links are removed, and what may go anyway."""
+        found = False
+        for arg in targets:
+            for path in self._places(arg, st) or ("",):
+                if arg.itself and self._names_link(arg) and self._is_link(path):
+                    found = True
+                elif not path or not self._is_ephemeral(path):
+                    return False
+        return found
+
+    @staticmethod
+    def _names_link(arg: Arg) -> bool:
+        return not arg.glob and not (arg.value or "").endswith("/")
+
     def _takes_away(self, targets: list[Arg], st: _State) -> bool:
         """Whether a move takes something to a place where the next command may delete it."""
-        resolved = [self._resolve(arg, st) or [] for arg in targets]
+        resolved = [self._places(arg, st) or [] for arg in targets]
         # Also the temporary directory itself, which `_in_temp` leaves out.
         temp = self.tables.temp_dirs
         if len(resolved) < 2 or not any(p in temp or self._is_ephemeral(p) for p in resolved[-1]):
             return False
-        return not all(self._is_ephemeral(p) for paths in resolved[:-1] for p in paths)
+        # Nothing is lost with a link.
+        return not all(
+            self._is_ephemeral(p) or (self._names_link(arg) and self._is_link(p))
+            for arg, paths in zip(targets[:-1], resolved[:-1], strict=True)
+            for p in paths
+        )
 
     def _targets(
         self, targets: list[Arg], st: _State, effect: Effect, rule: str, stdin_args: bool
     ) -> tuple[bool, Effect, str]:
         """Apply the path rule to write or delete targets."""
-        where = self._locate(targets, st)
+        where = self._locate(targets, st, written=True)
         self._note_protected(targets, st)
         if where != "outside" and (stdin_args or not targets):
             where = "unresolved"
@@ -2241,13 +2353,13 @@ class _Walker:
             if effect == Effect.WRITE:
                 return False, Effect.UNKNOWN, f"{rule}: target is not literal"
             return False, effect, rule
-        if where == "temp":
-            # Temporary files are not inside the workspace, and nothing there is work that
-            # can be lost: deleting them is an ordinary write. Only if all targets are there.
-            if effect == Effect.DESTRUCTIVE and self._all_temp(targets, st):
-                return False, Effect.WRITE, f"{rule}: temporary files"
-            return False, effect, rule
-        return True, effect, rule
+        # Temporary files are not inside the workspace, and nothing there is work that can be
+        # lost: deleting them is an ordinary write. Only if all targets are there.
+        if where == "temp" and effect == Effect.DESTRUCTIVE and self._all_temp(targets, st):
+            return False, Effect.WRITE, f"{rule}: temporary files"
+        if effect == Effect.DESTRUCTIVE and self._only_links(targets, st):
+            return where == "inside", Effect.WRITE, f"{rule}: a symbolic link, not what it names"
+        return where == "inside", effect, rule
 
     # --- commands with their own logic ---------------------------------------------------
 
@@ -2581,7 +2693,9 @@ class _Walker:
         found: list[Part] = []
         for deletion in script.deletions:
             label = f"{where}: line {deletion.line}: it calls `{deletion.function}`"
-            target = [self._path_arg(deletion.path)]
+            # `os.truncate` empties the file behind a link, and `rmtree` stops at one.
+            itself = "truncate" not in deletion.function
+            target = [replace(self._path_arg(deletion.path), itself=itself)]
             confined, effect, label = self._targets(
                 target, inside, Effect.DESTRUCTIVE, label, False
             )
@@ -2609,7 +2723,8 @@ class _Walker:
         value = path.value
         if value is None:
             return Arg("...", None)
-        value = posixpath.normpath(value) if value else value
+        # `..` behind a link is not where the text says.
+        value = posixpath.normpath(value) if value and ".." not in value.split("/") else value
         if value.startswith("-"):
             value = f"./{value}"  # not an option
         return Arg(value, value, path.glob)
@@ -2651,7 +2766,7 @@ class _Walker:
         out: list[str] = []
         for database in databases:
             arg = self._path_arg(database)
-            paths = None if arg.glob or arg.value == ":memory:" else self._resolve(arg, st)
+            paths = None if arg.glob or arg.value == ":memory:" else self._places(arg, st)
             if paths is None or not all(self._inside(p) or self._in_temp(p) for p in paths):
                 return None
             out += paths
@@ -2804,7 +2919,9 @@ class _Walker:
                 if inner.effect.rank > effect.rank:
                     effect, rule, confined = inner.effect, f"find {value}: {inner.rule}", False
             elif value == "-delete":
-                where = self._locate(starts, st) if starts else "unresolved"
+                # Without `-L`, which is not taken for a start, it does not go through a link.
+                starts = [replace(a, itself=True) for a in starts]
+                where = self._locate(starts, st, written=True) if starts else "unresolved"
                 self._note_protected(starts, st)
                 rule = "find -delete"
                 if where == "outside":
