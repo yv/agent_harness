@@ -22,7 +22,7 @@ from agent_harness.runtime.guard import CheckInMiddleware, GuardMiddleware, RunT
 from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
-from agent_harness.runtime.sandbox import can_try
+from agent_harness.runtime.sandbox import can_check, can_try
 from agent_harness.runtime.secrets import CredentialMiddleware
 from agent_harness.runtime.shell import shell_backend
 from agent_harness.runtime.subagent import IMPLS, delegation_tool
@@ -104,6 +104,7 @@ def build_orchestrator(
             credentials=ctx.credentials,
             contained=ctx.sandboxed,
             trial=ctx.sandboxed and ctx.approver is not None and can_try(),
+            checks=ctx.sandboxed and ctx.approver is not None and can_check(),
             path=ctx.path,
             unsandboxed=ctx.sandbox.unsandboxed if ctx.sandbox else (),
             targets=ctx.processes.targets,

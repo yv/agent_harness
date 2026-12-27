@@ -273,6 +273,37 @@ async def test_a_reworded_command_is_asked_about_with_what_the_sandbox_stopped(t
     assert "hunter2" in results[2].text
 
 
+def refusing_repository(tmp_path):
+    """Pushes to a repository that refuses them, and then to another one."""
+    workspace = project(tmp_path, "plain")
+    git = ["git", "-c", "user.name=a", "-c", "user.email=a@b", "-c", "core.hooksPath="]
+    for name in ("one.git", "two.git"):
+        subprocess.run(["git", "init", "--bare", str(tmp_path / name)], check=True)
+    hook = tmp_path / "one.git" / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    for args in (
+        ["init", "-b", "main"],
+        ["remote", "add", "origin", str(tmp_path / "one.git")],
+        ["commit", "--allow-empty", "-m", "x"],
+    ):
+        subprocess.run([*git, *args], cwd=workspace, check=True)
+    other = tmp_path / "two.git"
+    return ["git push origin main 2>&1 | tail -3", f"git push {other} main"]
+
+
+async def test_a_push_after_a_refused_one_is_asked_about_with_the_refusal(tmp_path):
+    lines = refusing_repository(tmp_path)
+    client, results, _, _ = await session(
+        tmp_path, "plain", [run(c, f"c{i}") for i, c in enumerate(lines)], ["approve", "reject"]
+    )
+    assert "[remote rejected]" in results[0].text
+    first, second = (r.content[0].content.text for r in client.requests)
+    assert "was refused" not in first and "not to the address of `origin`" in second
+    assert "Earlier in this turn a push was refused: `! [remote rejected] main" in second
+
+
 async def test_without_a_failure_the_question_only_names_the_sandbox(tmp_path):
     client, _, _, runs = await session(
         tmp_path,

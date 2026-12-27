@@ -68,11 +68,12 @@ class AccessRules:
     def is_installer(self, part: Part) -> bool:
         """The text itself is compared, so an assignment or a wrapper in front, an argument
         that is not literal and an option that is not listed all make it an ordinary command.
+        Only `timeout` may stand in front: it runs the rest as it is.
         A lookup (`npm view`) was compared by the classifier, which knows the value of `$p`."""
         if part.lookup:
             return True
         try:
-            words = shlex.split(part.text)
+            words = without_timeout(shlex.split(part.text))
         except ValueError:
             return False
         return any(
@@ -84,6 +85,8 @@ class AccessRules:
     def uses_network(self, part: Part) -> bool:
         if part.remote is not None:
             return True
+        if part.installs:
+            return False  # it gets the registries in the sandbox, once the user agrees
         key = part.key or ""
         if key == LOCAL_CURL:
             return False
@@ -109,11 +112,11 @@ class AccessRules:
             or p.untainted == Effect.READ
             or is_assignment(p)
             or _NEW_FILE.match(p.text)
-            or self._repeats(p)
+            or self.repeats(p)
             for p in result.parts
         )
 
-    def _repeats(self, part: Part) -> bool:
+    def repeats(self, part: Part) -> bool:
         if _is_gradle(part):
             return True  # only with tasks from the list, in any combination
         key = (part.key or "").removeprefix("uv run ")
@@ -129,13 +132,24 @@ def is_assignment(part: Part) -> bool:
     return (part.key or "").endswith("=")
 
 
+def without_timeout(words: list[str]) -> list[str]:
+    """The command behind `timeout 60` or `timeout -k 5 60`. Other options stay, and with them the
+    whole, which is then no command of the program behind it."""
+    rest = words[1:] if words[:1] == ["timeout"] else []
+    if len(rest) > 2 and rest[0] in ("-k", "-s") and re.fullmatch(r"\w+", rest[1]):
+        rest = rest[2:]
+    if len(rest) > 1 and re.fullmatch(r"\d+(\.\d+)?[smhd]?", rest[0]):
+        return rest[1:]
+    return words
+
+
 def calls_directly(part: Part) -> bool:
-    """Whether the part is a command of a service's program and nothing around it: no wrapper, no
-    path in front of the name, nothing that the shell would still change."""
+    """Whether the part is a command of a service's program and nothing around it: no wrapper but
+    `timeout`, no path in front of the name, nothing that the shell would still change."""
     if part.remote is None or shell_expands(part.text):
         return False
     try:
-        return shlex.split(part.text)[:1] == [part.remote.program]
+        return without_timeout(shlex.split(part.text))[:1] == [part.remote.program]
     except ValueError:
         return False
 

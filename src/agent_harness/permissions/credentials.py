@@ -68,6 +68,8 @@ class Exposure:
     included: bool = False
     # The command prints nothing of the file, but lets other users of the machine read it.
     opened: bool = False
+    # It prints nothing either, but the copy is not known as a credential.
+    unprotected: bool = False
 
 
 @dataclass(frozen=True)
@@ -722,11 +724,13 @@ class ExposureRules:
         *,
         resolve: Callable[[Arg], list[str] | None],
         outside: Callable[[Arg], bool],
+        unprotected: Callable[[Arg], bool] = lambda _: False,
         piped: bool,
         fed: tuple[str, ...] = (),
     ) -> list[Exposure]:
         """What the command shows, before any mask. `resolve` gives the absolute paths of a
-        word, `outside` says if it is a target that leaves the workspace, `piped` that the
+        word, `outside` says if it is a target that leaves the workspace, `unprotected` if a
+        credential written there is no longer known as one, `piped` that the
         command reads a pipe, and `fed` are files whose names it gets from elsewhere (xargs)."""
         rules = self.rules
         if name == "chmod":
@@ -761,8 +765,16 @@ class ExposureRules:
             return out + self._grep(kind, args, resolve, piped)
         if name in _COPIES:
             targets = [a for a in args if not a.is_option]
-            if len(targets) < 2 or not outside(targets[-1]):
-                return out  # a copy inside the workspace shows nothing yet
+            if len(targets) < 2:
+                return out
+            if not outside(targets[-1]):
+                if not unprotected(targets[-1]):
+                    return out  # a copy that is protected like the file itself
+                found = [e for a in targets[:-1] for e in self.named(a, resolve)]
+                hint = "Keep its name in the copy (`{}`), outside of build directories."
+                return out + [
+                    replace(e, hint=hint.format(f"{e.what}.bak"), unprotected=True) for e in found
+                ]
             args = targets[:-1]
         elif name == "sed":
             if any(re.match(r"-[nEru]*i|--in-place", w) for w in words):

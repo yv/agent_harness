@@ -43,7 +43,7 @@ needs_java = pytest.mark.skipif(not _has_java(), reason="needs a JDK on macOS")
     ("command", "trial"),
     [
         ("node -e 'x(1)'", True),
-        ("python3 - <<'X'\nimport io\nX", True),
+        ("python3 - <<'X'\nimport ftplib\nX", True),
         ("export PATH=/x:$PATH; node -v", True),
         ("git grep x $(cat revs) 2>&1 | head", True),
         # Runs code of the project, but often only to look.

@@ -48,6 +48,11 @@ def view(
 
 
 @gh.read
+def auth_status(active: Flag = opt("-a")):
+    """Without --show-token."""
+
+
+@gh.read
 def pr_diff(
     which: Ref,
     name_only: Flag = opt(),

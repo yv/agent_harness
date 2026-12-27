@@ -9,6 +9,7 @@ model turn for all calls that need it, in the form the ACP layer shows.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import replace
@@ -125,6 +126,9 @@ class Approver(Protocol):
 
     def stopped(self, lacked: frozenset[str]) -> None:
         """The sandbox kept a command from this, and the user has not allowed it."""
+
+    def push_refused(self, said: str) -> None:
+        """A `git push` was refused, with this line of its output."""
 
     def reachable(self) -> frozenset[Reach]:
         """The hosts beyond the lists that the user has allowed for the session."""
@@ -371,6 +375,18 @@ class PermissionMiddleware(AgentMiddleware):
         if lacked:
             self.approver.stopped(frozenset(lacked))
 
+    def _note_push(self, result: Any, verdict: Verdict) -> None:
+        """Tell the approver that a push was refused. The next one may go another way: to another
+        address, with another login."""
+        if self.approver is None or not isinstance(result, ToolMessage):
+            return
+        result_of = verdict.classification
+        if result_of is None or not any(p.push is not None for p in result_of.parts):
+            return
+        found = _PUSH_REFUSED.search(result.text)
+        if found:
+            self.approver.push_refused(shorten(found[0].replace("`", "'")))
+
     def _offer(self, request):
         if not self.gate.contained:
             return request
@@ -394,6 +410,7 @@ class PermissionMiddleware(AgentMiddleware):
             result="ok" if trial.clean else "stopped",
             reason=None if trial.clean else trial.reason,
             denied=trial.denied,
+            check=trial.check,
         )
         if trial.clean:
             event = {"tool": call["name"], **verdict.event()}
@@ -408,7 +425,7 @@ class PermissionMiddleware(AgentMiddleware):
             return self._refuse(request, verdict)
         if self.approver.allowed_before(call, verdict):
             return None
-        trial = Trial()
+        trial = Trial(check=verdict.check)
         with shell_access(ShellAccess(trial=trial)):
             result = await handler(self._without_access(request))
         self._tried(request, verdict, trial)
@@ -453,6 +470,7 @@ class PermissionMiddleware(AgentMiddleware):
         while True:
             with shell_access(access):
                 result = await handler(request)
+            self._note_push(result, verdict)
             # Each round asks for something the command did not have, so this ends.
             reached = await self._reach(request, verdict, access)
             if reached:
@@ -482,6 +500,14 @@ class PermissionMiddleware(AgentMiddleware):
                 interactive=True,
                 blocked=set(),
             )
+
+
+# What git says about a push that did not happen. The exit code may be that of `tail`.
+_PUSH_REFUSED = re.compile(
+    r"! \[(?:remote )?rejected\].*|(?:fatal|error|remote): .*(?:denied|refus|not authorized|"
+    r"Authentication failed|could not read|Could not read|Repository not found).*|"
+    r".*Permission denied \(publickey.*"
+)
 
 
 def _with_hidden_exits(result: Any, verdict: Verdict | None) -> Any:

@@ -325,7 +325,41 @@ unknown	--output	git diff --output=x
 unknown	--ext-diff	git log --ext-diff
 unknown	-O	git grep -Oless foo
 unknown	not in the tables	git fetch
-unknown	not in the tables	git config --list
+unknown	git config	git config --list
+unknown	git config	git config --get remote.origin.url
+unknown	argument	git config user.name x
+read	git config	git config user.name
+read	git config	git config --get user.email
+read	strings	strings lib.so
+read	javap	javap -c -cp out A
+unknown	-J	javap -J-javaagent:x.jar A
+read	unzip	unzip -l a.zip
+read	unzip	unzip -p a.zip META-INF/MANIFEST.MF
+unknown	unzip	unzip a.zip
+unknown	unzip	unzip -o a.zip
+unknown	-d	unzip -p a.zip -d /etc
+read	jar	jar tf a.jar
+write	runner	jar cf a.jar -C out .
+unknown	jar	jar xf a.jar
+unknown	jar	jar --extract --file a.jar
+write	runner	uv venv
+unknown	--clear	uv venv --clear src
+unknown	uv	uv python install 3.15
+write	runner	uv pip list
+unknown	--system	uv pip install --system x
+write	runner	python3 -m py_compile a.py
+write	runner	python3 -m venv .venv
+write	runner	python3 -m venv /tmp/env
+unknown	outside	python3 -m venv /opt/env
+unknown	empty	python3 -m venv --clear src
+unknown	empty	python3 -m venv --cle src
+write	runner	python3 -W error -m pytest
+unknown	-W	python3 -W error::app.Warning -m pytest
+write	runner	.venv/bin/python -m pytest
+write	runner	PYTHONPATH=src python3 -m pytest
+unknown	sets PYTHONPATH	PYTHONPATH=/opt/x python3 -m pytest
+unknown	sets PYTHONPATH	PYTHONPATH=src cat a
+write	runner	PYTHONUNBUFFERED=1 python3 -m pytest
 unknown	git push	git push
 unknown	git remote	git remote add x y
 unknown	not in the tables	git $SUB

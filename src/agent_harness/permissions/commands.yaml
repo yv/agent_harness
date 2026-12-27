@@ -15,6 +15,8 @@
 #   max_args      more arguments than this that are not options: unknown
 #   paths         all | last: these arguments are write or delete targets and are checked
 #                 against the workspace
+#   zones         free: if all targets are ephemeral, the policy row `ephemeral` decides;
+#                 moves: taking something else to an ephemeral place is destructive
 #   subcommands   NAME: entry. The first argument selects the entry; a name that is not listed
 #                 is unknown
 #   skip_options  options that may stand before the subcommand
@@ -40,6 +42,31 @@ tool_dirs: [node_modules/.bin, .venv/bin, venv/bin]
 # profile does not count these as inside its workspace. (/tmp is a link to /private/tmp on
 # macOS.)
 temp_dirs: [/tmp, /private/tmp]
+
+# Directories that tools fill and can fill again. Changing or deleting them is allowed in every
+# mode, if git agrees (`permissions/zones.py`): `caches` hold nothing that git tracks, `outputs`
+# are ignored by git with everything in them. `node_modules` and `.venv` are not on the list:
+# making them again needs the network, and may need logins (proposals/zones_concept.md, Q2).
+ephemeral:
+  caches: [__pycache__, .pytest_cache, .mypy_cache, .ruff_cache, .hypothesis]
+  outputs:
+    - build
+    - dist
+    - target
+    - coverage
+    - htmlcov
+    - .next
+    - .nuxt
+    - .svelte-kit
+    - .turbo
+    - .gradle
+    - node_modules/.cache
+    - node_modules/.vite
+    # Files, for which the same holds.
+    - .coverage
+    - .eslintcache
+    - tsconfig.tsbuildinfo
+  not_below: [.git, node_modules, .venv, venv, site-packages]
 
 # Redirect targets that change nothing.
 null_targets: [/dev/null, /dev/stdout, /dev/stderr, /dev/tty]
@@ -221,6 +248,10 @@ taint_variables:
   - "NPM_CONFIG_*"
   - "RIPGREP_CONFIG_PATH"
 
+# Of these, the ones that make a command load no code: switches and formats of Python. `PYTHONPATH`
+# and `PYTHONWARNINGS` depend on their value, which the code looks at (`_loads`).
+harmless_variables: [PYTHONDEVMODE, PYTHONDONTWRITEBYTECODE, PYTHONUNBUFFERED, PYTHONUTF8, PYTHONIOENCODING, PYTHONHASHSEED, PYTHONFAULTHANDLER]
+
 # Builtins that change what the shell does next (definitions, another directory stack, code
 # from elsewhere). They are unknown, and so is everything after them.
 shell_state_commands: [eval, source, ".", alias, hash, enable, exec, trap, pushd, popd, builtin, bind]
@@ -257,9 +288,11 @@ wrappers:
 shells: [bash, sh, zsh, dash]
 
 # Interpreters: a file inside the workspace is project code (write). Inline code is unknown, unless
-# its text passes the lists in scripts.yaml. `read_options` alone only print something.
+# its text passes the lists in scripts.yaml. `read_options` alone only print something. A file below
+# /tmp, and the Python of an environment (`.venv/bin/python`, `/tmp/env/bin/python`), are code that
+# the sandbox holds; without one they are unknown.
 interpreters:
-  python: {inline: [-c], read_options: [-V, --version], skip_options: [-u, -B, -O, -q, -I, -s, -E], modules: [pytest, unittest, mypy, ruff, compileall]}
+  python: {inline: [-c], read_options: [-V, --version], skip_options: [-u, -B, -O, -q, -I, -s, -E], modules: [pytest, unittest, mypy, ruff, compileall, py_compile, pyflakes, doctest, venv]}
   python3: python
   node: {inline: [-e, --eval, -p, --print], read_options: [-v, --version], skip_options: [--no-warnings, --input-type=module, --input-type=commonjs, --experimental-strip-types, --experimental-sqlite]}
 
@@ -285,6 +318,17 @@ commands:
   tail: {effect: read}
   wc: {effect: read}
   nl: {effect: read}
+  strings: {effect: read}
+  # `-J` gives an option to the Java that runs it, `@` names a file with more arguments.
+  javap: {effect: read, patterns: {'^(-J|@)': unknown}}
+  # Only listing, testing and printing. Unpacking writes whatever names are in the archive.
+  unzip:
+    effect: unknown
+    subcommands:
+      -l: &unzip_look {effect: read, options: {-d: unknown, -o: unknown, -f: unknown, -u: unknown}}
+      -v: *unzip_look
+      -t: *unzip_look
+      -p: *unzip_look
   cut: {effect: read}
   tr: {effect: read}
   column: {effect: read}
@@ -323,16 +367,16 @@ commands:
   date: {effect: read, options: {-s: unknown, --set: unknown}, patterns: {'^[0-9]': unknown}}
 
   # --- changes --------------------------------------------------------------------------
-  mkdir: {effect: write, paths: all}
-  touch: {effect: write, paths: all}
+  mkdir: {effect: write, paths: all, zones: free}
+  touch: {effect: write, paths: all, zones: free}
   tee: {effect: write, paths: all}
   chmod: {effect: write, paths: all}
-  rmdir: {effect: write, paths: all}
+  rmdir: {effect: write, paths: all, zones: free}
   cp: {effect: write, paths: last, options: {-t: unknown, --target-directory: unknown}}
   # Both ends are checked: a link to a place outside would let a later write leave.
   ln: {effect: write, paths: all, options: {-t: unknown, --target-directory: unknown}}
-  mv: {effect: write, paths: all, options: {-t: unknown, --target-directory: unknown}}
-  rm: {effect: destructive, paths: all}
+  mv: {effect: write, paths: all, zones: moves, options: {-t: unknown, --target-directory: unknown}}
+  rm: {effect: destructive, paths: all, zones: free}
   truncate: {effect: destructive, paths: all}
   shred: {effect: destructive}  # also below /tmp: it writes through a link, unlike `rm`
 
@@ -350,7 +394,7 @@ commands:
 
   # --- git ------------------------------------------------------------------------------
   # Not listed and therefore unknown: everything that contacts a remote (push, fetch, pull,
-  # clone), config, submodule, and `worktree` and `gc` where they lose nothing.
+  # clone), most of config, submodule, and `worktree` and `gc` where they lose nothing.
   git:
     effect: read
     skip_options: [--no-pager, -P, --no-optional-locks, --literal-pathspecs]
@@ -372,6 +416,18 @@ commands:
       for-each-ref: {effect: read}
       check-ignore: {effect: read}
       grep: {effect: read, options: {-O: unknown, --open-files-in-pager: unknown}}
+      # Other settings may hold a login (`http.extraHeader`, the address of a remote).
+      config:
+        effect: unknown
+        default: unknown
+        subcommands:
+          user.name: &git_setting {effect: read, with_args: unknown}
+          user.email: *git_setting
+          init.defaultBranch: *git_setting
+          --get:
+            effect: unknown
+            default: unknown
+            subcommands: {user.name: *git_setting, user.email: *git_setting, init.defaultBranch: *git_setting}
       reflog: {effect: read, with_args: unknown, patterns: {'^(expire|delete)$': destructive}}
       gc: {effect: unknown, options: {--prune: destructive}}
       filter-branch: {effect: destructive}
@@ -525,6 +581,53 @@ runners:
   # The sandbox holds what the code does, as with `go run`.
   java: {runner: true, read_options: [-version, --version]}
   javac: {runner: true, read_options: [-version, --version]}
+  # Unpacking writes whatever names are in the archive, like `unzip`.
+  jar:
+    effect: write
+    default: write
+    runner: true
+    patterns: {'^-?[a-zA-Z0]*x[a-zA-Z0]*$': unknown, '^--extract': unknown}
+    subcommands:
+      tf: &jar_list {effect: read}
+      tvf: *jar_list
+      -tf: *jar_list
+      -tvf: *jar_list
+      --list: *jar_list
+      --version: *jar_list
+  pip: &pip
+    effect: unknown
+    default: unknown
+    subcommands:
+      list: {runner: true}
+      show: {runner: true}
+      freeze: {runner: true}
+      check: {runner: true}
+      --version: {runner: true}
+  pip3: *pip
+  # `uv run` is a wrapper, and `uv sync` an installer (`access`). An environment is made and filled in the
+  # sandbox. `python install`, and what is for the whole system, write outside the workspace.
+  uv:
+    read_options: [--version, -V]
+    effect: unknown
+    default: unknown
+    subcommands:
+      venv: {runner: true, options: {--clear: unknown, -c: unknown}}
+      python:
+        effect: unknown
+        default: unknown
+        subcommands:
+          find: {runner: true}
+          list: {runner: true}
+      pip:
+        effect: unknown
+        default: unknown
+        subcommands:
+          install: {installs: true, options: {--system: unknown, --break-system-packages: unknown}}
+          list: {runner: true}
+          show: {runner: true}
+          freeze: {runner: true}
+          check: {runner: true}
+          tree: {runner: true}
   # A build script can give a task any name, so only those that Gradle's own plugins define, and
   # none that publishes or installs outside the project. Not in the list of options: another build
   # (`-p`, `-b`, `-I`, `--include-build`), another home, `--scan`, which uploads, and `-t`, which does not end.
@@ -551,7 +654,7 @@ access:
     [curl, wget, ssh, scp, sftp, rsync, glab, nc, git push, git fetch, git pull, git clone,
      git ls-remote, npm audit, npm view, npm info, npm show, npm outdated, npm search, npm publish, npm install, npm i, npm add, npm update, pnpm audit,
      pnpm outdated, pnpm view, pnpm info, pnpm show, pnpm add, pnpm publish,
-     yarn add, bun add, bun update, bun publish, bun info, bun pm view, bun outdated, bun audit, uv add, uv publish, uv pip, pip install, pip3 install, python -m pip,
+     yarn add, bun add, bun update, bun publish, bun info, bun pm view, bun outdated, bun audit, uv add, uv publish, uv pip install, uv pip sync, uv pip compile, uv pip uninstall, uv python install, pip install, pip3 install, python -m pip,
      python3 -m pip, brew, cargo publish, cargo install, docker, podman, kubectl, aws, gcloud, az]
   # Fetch what a lock file or manifest of the project names: get the registries (`gateway`) without
   # a question, and no login. Only with these arguments: another one may name an index or a package.
@@ -588,12 +691,12 @@ access:
        services.gradle.org]
     posts: ['/-/npm/v1/security/(audits(/quick)?|advisories/bulk)$', '/git-upload-pack$']
   # Runners that often only read. Where the mode asks about them, they are tried read-only first.
-  tried: [java]
+  tried: [java, "pip list", "pip show", "pip freeze", "pip check", "pip version", "uv pip", "uv python", "python3 -m doctest"]
   # May run twice: after a failure in the sandbox the user is asked to allow a second run.
   # Patterns. Any other command is given back to the agent, which decides what to repeat.
   repeatable:
     [pytest, tox, ruff, mypy, pyright, tsc, eslint, "python -m pytest", "python -m unittest",
-     "python -m mypy", "python3 -m pytest", "python3 -m unittest", "python3 -m mypy",
+     "pip install", "uv pip install", "python -m mypy", "python3 -m pytest", "python3 -m unittest", "python3 -m mypy",
      "npm ci", "npm install", "npm i", "pnpm install", "yarn install", "uv sync",
      "npm audit", "pnpm audit", "npm outdated", "pnpm outdated", "npm view", "npm info", "npm show",
      "pnpm view", "pnpm info", "pnpm show", "pnpm -v", "pnpm --version", "pnpm ls", "pnpm why",

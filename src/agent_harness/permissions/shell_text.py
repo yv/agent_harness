@@ -21,6 +21,13 @@ _SUBSTITUTIONS = ("command_substitution", "process_substitution")
 _DELIMITER = re.compile(r"(?:\\.|'[^']*'|\"[^\"]*\"|[^ \t\n;|&<>()'\"\\])+")
 
 
+# Redirects of the output behind the word of a here-document, up to the end of the command.
+_REDIRECTS = re.compile(
+    r"(?P<moved>(?:[ \t]+(?:\d?>&\d|(?:&>>?|\d?>>?)[ \t]*[\w./~+:@%=-]+)(?=[ \t\n;|&]))+)"
+    r"(?=[ \t]*(?:[|;\n]|&&))"
+)
+
+
 @dataclass
 class _Map:
     """Where the grammar sees literal text and substitutions."""
@@ -137,6 +144,32 @@ def with_exact_heredocs(command: str, root: SgNode) -> str:
                 lines[at - 1] = f"%{lines[at - 1]}"
                 changed = True
     return "\n".join(lines) if changed else command
+
+
+def with_redirects_first(command: str, root: SgNode) -> tuple[str, SgNode] | None:
+    """The command with `cmd <<X 2>&1 | tail` written as `cmd 2>&1 <<X | tail`, and its tree. Both
+    mean the same, and the grammar has an error for the first. None if there is nothing to move, or
+    if one of the `<<` is no here-document in the new tree: then the text is not what it seemed."""
+    out, shift, expected = command, 0, []
+    nodes = sorted(root.find_all(kind="heredoc_redirect"), key=lambda n: n.range().start.index)
+    for node in nodes:
+        begin = node.range().start.index
+        operator = re.compile(r"<<-?[ \t]*").match(command, begin)
+        word = _DELIMITER.match(command, operator.end()) if operator else None
+        redirects = _REDIRECTS.match(command, word.end()) if word else None
+        if redirects is None:
+            continue
+        moved = redirects["moved"].strip(_BLANK) + " "
+        out = (
+            out[: begin + shift] + moved + command[begin : word.end()] + command[redirects.end() :]
+        )
+        expected.append(begin + shift + len(moved))
+        shift = len(out) - len(command)
+    if not expected:
+        return None
+    tree = SgRoot(out, "bash").root()
+    found = {n.range().start.index for n in tree.find_all(kind="heredoc_redirect")}
+    return (out, tree) if found.issuperset(expected) else None
 
 
 def hidden_substitutions(command: str, root: SgNode) -> list[str | None]:

@@ -77,7 +77,7 @@ def test_temporary_files_do_not_need_a_question_where_writes_do_not():
     }.items():
         gate = policy.orchestrator_gate(setting, "/ws")
         assert gate.check("cat > /tmp/verify.ts <<'EOF'\nx\nEOF").decision == decision
-        assert gate.check("rm /tmp/verify.ts").decision == decision
+        assert gate.check("rm /tmp/verify.ts").decision == "allow"
         assert gate.check("rm notes.md /tmp/verify.ts").decision != "allow"
 
 

@@ -100,7 +100,8 @@ both itself.
 - The file tools and the sandbox refuse to write anything else in the project, `.git` included. Its shell has no network, and a
   command you would be asked about, such as `rm`, is refused. That holds for the check too.
 - Its shell and the check can also write caches (`__pycache__`, `.pytest_cache` and the like) and the usual build directories
-  (`build`, `dist`, `target`, ...) in the directories above its files, the latter only where git ignores them. On Linux a build directory
+  (`build`, `dist`, `target`, ...) in the directories above its files, the latter only where git ignores them with everything in them, so
+  name them in `.gitignore`. On Linux a build directory
   has to exist already. A tool that writes elsewhere needs that directory among the files.
 - It cannot read `.env`. So that tests do not stop there, `load_dotenv()` does nothing in its shell (`python-dotenv` 1.2 or later). A
   test that needs a value from `.env` fails for the worker; the orchestrator can run it.
@@ -155,22 +156,28 @@ when the tables cannot tell), and the mode decides what is asked:
 |---|---|---|---|
 | file edits | ask | run | run |
 | `read` commands (`grep`, `ls`, `git status`) | run | run | run |
-| `write` commands (`mkdir`, `git commit`, `pytest`) | ask | run | run |
+| making and deleting files that can be made again (`rm -rf build`, `rm -r __pycache__`, `rm /tmp/x`) | run | run | run |
+| tests, linters and builds (`pytest`, `ruff check`, `npm run build`) | try, then ask | run | run |
+| other `write` commands (`mkdir`, `git commit`, `python3 main.py`) | ask | run | run |
 | `unknown` commands (`python -c` with `subprocess`, `./script.sh`) | try, then ask | try, then ask | run |
-| `destructive` commands (`rm`, `git reset --hard`, a script that calls `os.remove`, a write outside the workspace and `/tmp`) | ask | ask | ask |
+| `destructive` commands (`rm`, `mv data /tmp/x`, `git reset --hard`, a script that calls `os.remove`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
 | commands of a plugin that only look something up at the service (`gh pr view`, `hf models info`) | run | run | run |
 | those that change something there, or are not listed (`gh pr merge`, `gh pr view --web`) | ask | ask | ask |
 | other commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
-| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`) | ask | ask | ask |
+| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`), or takes one out of protection (`mv .env notes.txt`) | ask | ask | ask |
+
+In `Ask`, tests, linters and builds are tried first where only files that can be made again stay changed. If they change anything else, or
+lack the network, that change is not made and you are asked. On Linux nothing of the attempt is kept; on macOS it is stopped at that point, and caches, build output and files below `/tmp` that it wrote before stay. This needs macOS, or Linux with `bwrap` 0.11 or later; elsewhere you are asked at once.
+
+Files that can be made again are caches (`__pycache__`, `.pytest_cache`, ...) without tracked files, build directories (`build`, `dist`, `target`, ...) that git
+ignores with everything in them, by a rule that is committed, and files below `/tmp`. `node_modules` and `.venv` are not among them: use `npm ci` or `uv sync`.
+The names are in `commands.yaml`, the rules in [the proposal](proposals/zones_concept.md).
 
 You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already
 made, and requests that are open, stay in the mode in which they were made.
 
-You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already
-made, and requests that are open, stay in the mode in which they were made.
-
-A request says which part of the command it is about. "Always allow" remembers the command name
+A request says which part of the command it is about. For `git push` it names the address, and says if that is not `origin` or if an earlier push was refused. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and
 credentials. For `kubectl`, `aws`, `gh` and `hf` the name includes the context, profile or repository if the
 command gives one (`kubectl --context dev get`), and what deletes or can do anything (`kubectl exec`, `gh api -X POST`) is asked for every
@@ -204,10 +211,12 @@ Without a sandbox accepted scripts run too, but one that reads such a file is as
 Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`) also run in the sandbox: no network
 except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
 are asked whether it may run again with it, once or for the session. Which commands get what is in the section `access` of `commands.yaml`.
-In `ask` mode you are asked before they start, and a yes lets them write, in the same sandbox; anything more is a second question.
+In `ask` mode a yes lets them write, in the same sandbox; anything more is a second question. Tests, linters and builds are tried before you are asked, as described above.
 The build and test tasks of Gradle (`./gradlew build`) run there as well, with a Gradle home of their own for the session: it has your installed
 distributions and downloaded dependencies, but not your `gradle.properties` or `init.d`. If a dependency, a plugin or a version of Gradle is missing, you are
 asked whether the build may reach the package registries, through the gateway described below.
+Python code below `/tmp` (`python3 /tmp/x.py`, the Python of an environment there, `PYTHONPATH=/tmp/stub`) counts as code of the project where there is a sandbox,
+and is asked for elsewhere. `pip install` into an environment and `uv pip install` ask for the package registries.
 Python code finds the models that `hf download` has put in your Hugging Face cache, and cannot change them.
 
 Commands that install or look up packages (`npm ci`, `pnpm install`, `bun install`, `uv sync`, `npm view`, `npm audit`) run without a question and reach

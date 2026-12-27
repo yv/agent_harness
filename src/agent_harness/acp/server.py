@@ -159,6 +159,8 @@ class HarnessServer(AgentServerACP):
         self._unreachable: dict[str, frozenset[Reach]] = {}
         # What the sandbox kept from commands in the current turn, per session.
         self._stopped: dict[str, frozenset[str]] = {}
+        # What git said when it refused a push in the current turn.
+        self._push_refused: dict[str, str] = {}
         self._asking: dict[str, asyncio.Lock] = {}
         # The mode in which the calls of the model's latest answer are decided. The user may
         # have selected another one since (`SessionMode`).
@@ -341,6 +343,7 @@ class HarnessServer(AgentServerACP):
         if notices:
             await self._log_text(session_id, "\n".join(f"- {n}" for n in notices) + "\n\n")
         self._stopped.pop(session_id, None)
+        self._push_refused.pop(session_id, None)
         turn = asyncio.ensure_future(super().prompt(prompt, session_id, **kwargs))
         self._turns[session_id] = turn
         try:
@@ -482,7 +485,7 @@ class HarnessServer(AgentServerACP):
 
         if verdict is not None:
             verdict = verdict.without(lambda k: k[0] in allowed and allowed[k[0]].rank >= k[1].rank)
-        after = self._outside_note(session_id, gate, verdict)
+        after = self._notes(session_id, gate, verdict)
         chosen = await self._request(
             session_id,
             request_id,
@@ -515,6 +518,15 @@ class HarnessServer(AgentServerACP):
         self._emit(session_id, "permission", **details)
         message = verdict.rejection_text() if verdict else None
         return {"type": "reject", **({"message": message} if message else {})}
+
+    def _notes(self, session_id: str, gate: Gate, verdict: Verdict | None) -> str:
+        """What the user should know next to the question: `_outside_note`, and for a push that
+        an earlier one was refused, since this one may be a way around that."""
+        note = self._outside_note(session_id, gate, verdict)
+        refused = self._push_refused.get(session_id)
+        if refused and verdict is not None and any(p.push for p in verdict.asked):
+            note = f"Earlier in this turn a push was refused: `{refused}`. {note}".rstrip()
+        return note
 
     def _outside_note(self, session_id: str, gate: Gate, verdict: Verdict | None) -> str:
         """For code that the mode only asks about because it may write: that the sandbox holds it.
@@ -644,6 +656,9 @@ class HarnessServer(AgentServerACP):
         session_id = current_thread_id() or ""
         self._stopped[session_id] = self._stopped.get(session_id, frozenset()) | lacked
 
+    def push_refused(self, said: str) -> None:
+        self._push_refused[current_thread_id() or ""] = said
+
     async def may_run(self, call: dict[str, Any], question: Verdict, tried: str) -> dict[str, Any]:
         session_id = current_thread_id() or ""
         async with self._asking.setdefault(session_id, asyncio.Lock()):
@@ -652,7 +667,12 @@ class HarnessServer(AgentServerACP):
                 self._gate(session_id),
                 call["id"],
                 {**call, "description": question.reason},
-                f"Tried read-only first, and stopped: {tried}.",
+                (
+                    "Tried first where it can only write caches and build output, and not finished: "
+                    if question.check
+                    else "Tried read-only first, and stopped: "
+                )
+                + f"{tried}.",
             )
 
 

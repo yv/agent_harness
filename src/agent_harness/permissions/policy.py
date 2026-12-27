@@ -35,11 +35,13 @@ from agent_harness.permissions.access import (
     runs_code,
 )
 from agent_harness.permissions.classifier import (
+    EPHEMERAL,
     GIT_CONFIG,
     LOCAL_CURL,
     PROTECTED,
     SECRET,
     TABLES_PATH,
+    TO_TEMPORARY,
     Classification,
     ClassifierConfig,
     Effect,
@@ -64,7 +66,8 @@ from agent_harness.permissions.plugins import (
     plugin_directories,
     read_plugin,
 )
-from agent_harness.permissions.scripts import SCRIPTS_PATH, ScriptRules, default_script_rules
+from agent_harness.permissions.scripts import SCRIPTS_PATH, Push, ScriptRules, default_script_rules
+from agent_harness.permissions.zones import DiskZones
 
 POLICY_PATH = Path(__file__).with_name("policy.yaml")
 
@@ -73,6 +76,7 @@ HEADLESS = ("strict", "liberal")
 PROFILES = ("none", "read", "files", "scratch")
 # Effects on this machine, those at a service elsewhere, and the flags.
 ROWS = (
+    EPHEMERAL,
     *(e.value for e in Effect),
     *(f"remote_{e.value}" for e in Effect),
     SECRET,
@@ -173,6 +177,7 @@ class Policy:
         writable: tuple[str, ...] | None = None,
         contained: bool = False,
         trial: bool = False,
+        checks: bool = False,
         path: str = "",
         unsandboxed: tuple[str, ...] = (),
         targets: Callable[[str], Targets | None] | None = None,
@@ -189,6 +194,7 @@ class Policy:
             writable=writable,
             contained=contained,
             trial=trial,
+            checks=checks,
             path=path,
             unsandboxed=unsandboxed,
             targets=targets,
@@ -259,6 +265,8 @@ class Verdict:
     # The question can wait: nothing in the line is known to do more than read, so it can be
     # tried where it cannot do more.
     trial: bool = False
+    # Such a try may write what can be made again: caches and build output. For tests and linters.
+    check: bool = False
     # A read that has to run outside the sandbox. If it is asked for, that is why.
     outside: bool = False
 
@@ -372,6 +380,7 @@ class Verdict:
                     "flags": sorted(p.flags),
                     "confined": p.confined,
                     **({"touches": list(p.touches)} if p.touches else {}),
+                    **({"zone": EPHEMERAL} if p.ephemeral else {}),
                     **({"remote": p.remote.effect.value} if p.remote else {}),
                     **({"exposes": p.exposure.what} if p.exposure else {}),
                 }
@@ -403,6 +412,10 @@ _HINTS = (
     ("inline code", _SCRIPT_HINT),
     ("standard input", _SCRIPT_HINT),
     ("outside the workspace", "Only paths inside the workspace can be written or deleted."),
+    (
+        "may be deleted without a question",
+        "Move it to another place in the workspace, or copy it.",
+    ),
     ("is not literal", "Write the path out literally, without variables or substitutions."),
     ("may hide an option", "Write the arguments out literally, without variables."),
     ("command given by path", "Call the command by its name."),
@@ -447,6 +460,16 @@ def _included(exposure: Exposure) -> str:
     return f"This search includes `{exposure.what}`, so matching lines would show its values"
 
 
+def describe_push(push: Push) -> str:
+    name, address, origin = push.name, push.address, push.origin
+    if address is None:
+        return f"pushes to `{name}`"
+    said = f"pushes to `{address}`" if name == address else f"pushes to `{name}` (`{address}`)"
+    if origin is None or address == origin:
+        return said
+    return f"{said}, not to the address of `origin` (`{origin}`),"
+
+
 def _describe(part: Part) -> str:
     text = shorten(part.text)
     if PROTECTED in part.flags:
@@ -454,6 +477,9 @@ def _describe(part: Part) -> str:
     if GIT_CONFIG in part.flags:
         return f"`{text}` {_GIT_REASON}"
     if part.exposure is not None:
+        if part.exposure.unprotected:
+            what = part.exposure.what
+            return f"`{text}` puts `{what}` where it is no longer protected as a credential file"
         if part.exposure.opened:
             return f"`{text}` lets other users of this machine read `{part.exposure.what}`"
         if part.exposure.included:
@@ -471,6 +497,10 @@ def _describe(part: Part) -> str:
             return f"`{text}` changes something with the login of `{program}`"
         if part.effect == Effect.READ:
             return f"`{text}` reads with the login of `{program}`"
+    if part.push is not None and part.push.name:
+        harm = " and may overwrite or delete what is there"
+        where = f"`{text}` {describe_push(part.push)}"
+        return where + harm if part.effect == Effect.DESTRUCTIVE else where.removesuffix(",")
     if part.effect == Effect.UNKNOWN:
         return f"`{text}` cannot be classified{detail}"
     if part.effect == Effect.WRITE:
@@ -503,6 +533,9 @@ class Gate:
     contained: bool = False
     # Commands that cannot be classified are tried read-only before the user is asked.
     trial: bool = False
+    # Tests and linters are run where they can only write caches and build output, before the user
+    # is asked, in the mode that asks for writes.
+    checks: bool = False
     # `PATH` of the shell that runs the commands.
     path: str = ""
     # Reads that give no result, or a wrong one, in the sandbox of this session, by their key.
@@ -533,8 +566,14 @@ class Gate:
             scripts=self.policy.scripts,
             look=DiskLook(self.workspace),
             hides_credentials=hides_credentials,
+            zones=self._zones,
         )
         return classify(command, cwd or self.workspace, config)
+
+    @property
+    def _zones(self) -> DiskZones:
+        tables = self.policy.tables
+        return DiskZones(self.workspace, tables.ephemeral, tables.temp_dirs, self.credentials.paths)
 
     def check(self, command: str, requested: frozenset[str] = frozenset()) -> Verdict:
         """The decision for a shell command. `requested` is the access the agent asks for."""
@@ -550,7 +589,34 @@ class Gate:
             verdict = self._decide(result, requested)
         if verdict.decision == Decision.ASK and not requested and self._may_only_read(result):
             return replace(verdict, trial=True)
+        if verdict.decision == Decision.ASK and not requested and self._is_check(result):
+            return replace(verdict, trial=True, check=True)
         return verdict
+
+    def _is_check(self, result: Classification) -> bool:
+        """Whether the line runs tests, a linter or a build, and otherwise only reads. It has to be
+        one that can run twice: if it writes more than it may, the user is asked and it starts
+        again."""
+        access = self.policy.access
+
+        def is_runner(part: Part) -> bool:
+            return part.effect == Effect.WRITE and runs_code(part) and access.repeats(part)
+
+        return (
+            self.checks
+            and result.effect == Effect.WRITE
+            and not result.flags
+            and not _BACKGROUND.search(result.command)
+            and any(is_runner(p) for p in result.parts)
+            and all(
+                (p.effect == Effect.READ or p.ephemeral or is_runner(p) or p.rule == TO_TEMPORARY)
+                and p.remote is None
+                and not access.uses_network(p)
+                and not access.is_installer(p)
+                for p in result.parts
+            )
+            and self._needs_outside(result) is None
+        )
 
     def _may_only_read(self, result: Classification) -> bool:
         """Whether trying the line read-only makes sense. A line with a part that is known to
@@ -572,6 +638,7 @@ class Gate:
                 )
                 or access.uses_network(p)
                 or access.is_installer(p)
+                or p.installs
                 for p in result.parts
             )
         )
@@ -734,7 +801,8 @@ class Gate:
                     return None
                 if part.remote.paths and any(p.rule == "cd" for p in result.parts):
                     return None  # the paths are relative to a directory that is not followed here
-                if not self._is_installed(part.remote.program):
+                programs = {part.remote.program, *re.findall(r"^timeout\b", part.text)}
+                if not all(map(self._is_installed, programs)):
                     return None
                 if not all(map(self._may_fill, part.remote.paths)):
                     return None
@@ -852,6 +920,8 @@ class Gate:
                 wants -= {NETWORK}
             elif NETWORK not in wants:
                 wants |= {REGISTRIES}
+        if any(p.installs for p in code) and NETWORK not in wants:
+            wants |= {REGISTRIES}
         if NETWORK in wants and self.policy.access.asks_registries(verdict.own_code):
             wants = wants - {NETWORK} | {REGISTRIES}
         wants -= verdict.access
@@ -918,18 +988,21 @@ class Gate:
         root = os.path.normpath(self.workspace)
         inside = absolute == root or absolute.startswith(root + "/")
         # A workspace may itself be below /tmp; what is in it is not temporary.
-        temporary = not inside and any(
+        holds_workspace = root.startswith(absolute.rstrip("/") + "/")
+        temporary = not (inside or holds_workspace) and any(
             absolute.startswith(d + "/") for d in self.policy.tables.temp_dirs
         )
-        effect = Effect.WRITE if temporary else Effect.DESTRUCTIVE
-        part = Part(f"delete {path}", effect, "delete")
+        ephemeral = self._zones.is_ephemeral(absolute)
+        effect = Effect.WRITE if temporary or ephemeral else Effect.DESTRUCTIVE
+        part = Part(f"delete {path}", effect, "delete", ephemeral=ephemeral)
         reason = _describe(part)
         if self.setting is None:
             return Verdict(Decision.REFUSE, part=part, reason=reason + ".")
-        decision = self.policy.orchestrator[self.setting][effect.value]
+        decision = self.policy.orchestrator[self.setting][part.rows[0]]
         if decision == Decision.REFUSE:
             reason += f", which is refused in a `{self.setting}` run."
-        marker = effect.value if self.setting == "liberal" and not temporary else None
+        found = self.setting == "liberal" and effect == Effect.DESTRUCTIVE
+        marker = effect.value if found else None
         return Verdict(decision, part=part, reason=reason, marker=marker, asked=(part,))
 
     def check_file(self, path: str) -> Verdict | None:
@@ -998,11 +1071,16 @@ class Gate:
         rules = self.policy.access
         for candidate in result.parts:
             effect = candidate.effect
-            if self.contained and effect == Effect.UNKNOWN and rules.is_installer(candidate):
+            if (
+                self.contained
+                and effect == Effect.UNKNOWN
+                and (candidate.held or rules.is_installer(candidate))
+            ):
                 effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
             if candidate in held:
                 effect = Effect.WRITE
-            rows = candidate.rows if candidate.remote else (effect.value,)
+            plain = effect == candidate.effect  # not judged as another class above
+            rows = candidate.rows if plain or candidate.remote else (effect.value,)
             for key in (*rows, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
                 uses_network = self.contained and rules.uses_network(candidate)
