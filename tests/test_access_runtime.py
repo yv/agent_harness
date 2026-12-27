@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage
 
 from agent_harness.acp.server import HarnessServer
 from agent_harness.bundle import load_bundle
-from agent_harness.runtime.sandbox import available_sandbox
+from agent_harness.runtime.sandbox import SandboxedShellBackend, available_sandbox
 from agent_harness.trace import TraceRecorder
 
 pytestmark = pytest.mark.skipif(
@@ -186,6 +186,18 @@ async def test_a_cargo_build_gets_the_registries_without_a_question(tmp_path, mo
     assert "loaded" in results[1].text
     (rerun,) = [e for e in events if e["type"] == "sandbox_rerun"]
     assert (rerun["wants"], rerun["decided_by"]) == (["registries"], "policy")
+
+
+async def test_the_shell_knows_the_cargo_project_of_the_line(tmp_path, monkeypatch):
+    line = cargo(tmp_path, monkeypatch)
+    (tmp_path / "ws" / "app" / "Cargo.toml").touch()
+    fetched = []
+    monkeypatch.setattr(
+        SandboxedShellBackend, "_fetch", lambda self, project, *_, **__: fetched.append(project)
+    )
+    _, results, _, _ = await session(tmp_path, "plain", [run(line.format("build"))])
+    assert "routed" in results[0].text
+    assert [p.manifest for p in fetched] == [str(tmp_path / "ws" / "app" / "Cargo.toml")]
 
 
 async def test_cargo_test_asks_for_the_registries(tmp_path, monkeypatch):

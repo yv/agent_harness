@@ -39,7 +39,8 @@ from agent_harness.permissions import (
     shorten,
 )
 from agent_harness.permissions.registries import Reach
-from agent_harness.runtime.sandbox import ShellAccess, lacking, shell_access
+from agent_harness.runtime.cargo import cargo_projects, changes_packages
+from agent_harness.runtime.sandbox import CargoUse, ShellAccess, lacking, shell_access
 from agent_harness.runtime.trial import Trial
 
 # Where deepagents' file tools have the path.
@@ -292,6 +293,7 @@ class PermissionMiddleware(AgentMiddleware):
                 credentials=CREDENTIALS in access,
                 interactive=True,
                 blocked=set(),
+                cargo=self._cargo(verdict),
             )
         plain_read = _plain_read(result)
         return ShellAccess(
@@ -304,6 +306,15 @@ class PermissionMiddleware(AgentMiddleware):
             # What the analysis of a script missed cannot change the project.
             read_only=scripts and plain_read and not any(p.needs_writing for p in result.parts),
         )
+
+    def _cargo(self, verdict: Verdict) -> CargoUse | None:
+        """What the shell has to know to load packages for Cargo before the command."""
+        result = verdict.classification
+        projects = cargo_projects(result, self.gate.workspace) if result else ()
+        if not projects:
+            return None
+        repeatable = self.gate.policy.access.is_repeatable(result)
+        return CargoUse(projects, repeatable, changes_packages(result))
 
     def _in_workspace(self, request):
         """The call with an absolute path. deepagents' file tools take `src/a.py` as `/src/a.py`,
@@ -503,6 +514,7 @@ class PermissionMiddleware(AgentMiddleware):
                 credentials=CREDENTIALS in question.access,
                 interactive=True,
                 blocked=set(),
+                cargo=self._cargo(verdict),
             )
 
 
