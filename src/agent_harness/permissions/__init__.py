@@ -6,6 +6,7 @@ from agent_harness.permissions.access import (
     OUTSIDE,
     REGISTRIES,
     AccessRules,
+    hidden_exits,
     only_scripts,
 )
 from agent_harness.permissions.classifier import (
@@ -44,6 +45,7 @@ from agent_harness.permissions.policy import (
     mcp_servers_file,
     registry_logins_file,
     requested_access,
+    shorten,
     user_policy_file,
 )
 
@@ -80,10 +82,12 @@ __all__ = [
     "default_policy",
     "default_tables",
     "find_credentials",
+    "hidden_exits",
     "load_policy",
     "mcp_servers_file",
     "only_scripts",
     "registry_logins_file",
     "requested_access",
+    "shorten",
     "user_policy_file",
 ]

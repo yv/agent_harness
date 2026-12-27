@@ -198,6 +198,16 @@ class QueryResult:
     sensitive: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Push:
+    """Where a `git push` goes. Addresses are without a password or token."""
+
+    # The remote or the address that the line or the settings of the repository name.
+    name: str | None = None
+    address: str | None = None
+    origin: str | None = None
+
+
 class Look(Protocol):
     """What the analysis has to find out on disk."""
 
@@ -206,6 +216,12 @@ class Look(Protocol):
 
     def is_project_module(self, directory: str, name: str) -> bool:
         """Whether `import name` finds code of the project, for a script run in `directory`."""
+
+    def is_module(self, directory: str, name: str) -> bool:
+        """Whether `import name` finds code in `directory`, wherever that is."""
+
+    def push_target(self, directory: str, name: str | None) -> Push:
+        """Where `git push NAME` goes in `directory`, or `git push`."""
 
     def needs_writing(self, database: str) -> bool:
         """Whether a database can only be read by a program that may write next to it (WAL)."""

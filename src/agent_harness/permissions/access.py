@@ -35,6 +35,7 @@ class AccessRules:
     network: tuple[str, ...] = ()
     installers: dict[str, frozenset[str]] = field(default_factory=dict)
     repeatable: tuple[str, ...] = ()
+    tried: tuple[str, ...] = ()
     # What the gateway lets through: hosts of registries, hosts that only serve downloads, and
     # patterns for the paths to which a POST only asks something.
     registries: tuple[str, ...] = ()
@@ -43,7 +44,7 @@ class AccessRules:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AccessRules:
-        extra = set(data) - {"network", "installers", "repeatable", "gateway"}
+        extra = set(data) - {"network", "installers", "repeatable", "tried", "gateway"}
         if extra:
             raise ValueError(f"access: unknown keys {sorted(extra)}")
         gateway = data.get("gateway") or {}
@@ -58,6 +59,7 @@ class AccessRules:
             network=tuple(data.get("network") or ()),
             installers={k: frozenset(v or ()) for k, v in (data.get("installers") or {}).items()},
             repeatable=tuple(data.get("repeatable") or ()),
+            tried=tuple(data.get("tried") or ()),
             registries=tuple(gateway.get("registries") or ()),
             downloads=tuple(gateway.get("downloads") or ()),
             posts=tuple(gateway.get("posts") or ()),
@@ -66,11 +68,12 @@ class AccessRules:
     def is_installer(self, part: Part) -> bool:
         """The text itself is compared, so an assignment or a wrapper in front, an argument
         that is not literal and an option that is not listed all make it an ordinary command.
+        Only `timeout` may stand in front: it runs the rest as it is.
         A lookup (`npm view`) was compared by the classifier, which knows the value of `$p`."""
         if part.lookup:
             return True
         try:
-            words = shlex.split(part.text)
+            words = without_timeout(shlex.split(part.text))
         except ValueError:
             return False
         return any(
@@ -82,12 +85,25 @@ class AccessRules:
     def uses_network(self, part: Part) -> bool:
         if part.remote is not None:
             return True
+        if part.installs:
+            return False  # it gets the registries in the sandbox, once the user agrees
         key = part.key or ""
         if key == LOCAL_CURL:
             return False
         return not self.is_installer(part) and any(
             key == name or key.startswith(name + " ") for name in self.network
         )
+
+    def often_reads(self, part: Part) -> bool:
+        """Whether a program that may write is still worth a read-only attempt before the user is
+        asked. The attempt notices a write, so a wrong guess costs a moment."""
+        return part.key in self.tried and "runner" in part.rule
+
+    def asks_registries(self, parts: Iterable[Part]) -> bool:
+        """Whether what the code lacks, if it lacks the network, is most likely a package. The way
+        to the registries is then the next thing to ask for, and not the whole network."""
+        parts = tuple(parts)
+        return bool(parts) and all(_is_gradle(p) for p in parts)
 
     def is_repeatable(self, result: Classification) -> bool:
         """Whether the whole line can run a second time after it failed the first time."""
@@ -96,13 +112,19 @@ class AccessRules:
             or p.untainted == Effect.READ
             or is_assignment(p)
             or _NEW_FILE.match(p.text)
-            or self._repeats(p)
+            or self.repeats(p)
             for p in result.parts
         )
 
-    def _repeats(self, part: Part) -> bool:
+    def repeats(self, part: Part) -> bool:
+        if _is_gradle(part):
+            return True  # only with tasks from the list, in any combination
         key = (part.key or "").removeprefix("uv run ")
         return any(fnmatch.fnmatchcase(key, pattern) for pattern in self.repeatable)
+
+
+def _is_gradle(part: Part) -> bool:
+    return "runner: gradle" in part.rule
 
 
 def is_assignment(part: Part) -> bool:
@@ -110,13 +132,24 @@ def is_assignment(part: Part) -> bool:
     return (part.key or "").endswith("=")
 
 
+def without_timeout(words: list[str]) -> list[str]:
+    """The command behind `timeout 60` or `timeout -k 5 60`. Other options stay, and with them the
+    whole, which is then no command of the program behind it."""
+    rest = words[1:] if words[:1] == ["timeout"] else []
+    if len(rest) > 2 and rest[0] in ("-k", "-s") and re.fullmatch(r"\w+", rest[1]):
+        rest = rest[2:]
+    if len(rest) > 1 and re.fullmatch(r"\d+(\.\d+)?[smhd]?", rest[0]):
+        return rest[1:]
+    return words
+
+
 def calls_directly(part: Part) -> bool:
-    """Whether the part is a command of a service's program and nothing around it: no wrapper, no
-    path in front of the name, nothing that the shell would still change."""
+    """Whether the part is a command of a service's program and nothing around it: no wrapper but
+    `timeout`, no path in front of the name, nothing that the shell would still change."""
     if part.remote is None or shell_expands(part.text):
         return False
     try:
-        return shlex.split(part.text)[:1] == [part.remote.program]
+        return without_timeout(shlex.split(part.text))[:1] == [part.remote.program]
     except ValueError:
         return False
 
@@ -132,6 +165,23 @@ def runs_code(part: Part) -> bool:
     if part.effect == Effect.WRITE:
         return "runner" in part.rule or part.rule.startswith("uv run")
     return part.effect.rank >= Effect.UNKNOWN.rank
+
+
+# With these the author of the line has thought of it.
+_KEEPS_EXIT_CODE = re.compile(r"\bpipefail\b|\bPIPESTATUS\b")
+
+
+def hidden_exits(result: Classification) -> tuple[str, ...]:
+    """The commands of a line whose failure a pipe hides: `npm test` in `npm test | tail`. Only
+    those that run code, and no accepted script, which can only fail with a message."""
+    if _KEEPS_EXIT_CODE.search(result.command):
+        return ()
+    found = (
+        p.text
+        for p in result.parts
+        if p.piped and runs_code(p) and not p.script and p.untainted != Effect.READ
+    )
+    return tuple(dict.fromkeys(found))
 
 
 def only_scripts(result: Classification) -> bool:

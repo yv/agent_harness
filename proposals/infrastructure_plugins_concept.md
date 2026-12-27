@@ -3,8 +3,8 @@ title: Plugins for infrastructure CLIs
 kind: concept
 status: active
 created: 2026-12-25
-updated: 2026-12-25
-related: [shell_permissions_concept.md, skills_mcp_concept.md]
+updated: 2026-12-27
+related: [shell_permissions_concept.md, skills_mcp_concept.md, zones_concept.md]
 ---
 # Plugins for infrastructure CLIs
 
@@ -12,7 +12,8 @@ Status: agreed on 2026-12-25. Phase 1, the format with `gh` and `hf` as the firs
 were tried on 2026-12-25 (section "What was tried"), and so was a throwaway prototype of the plugin format. Decided the same day: how careful to be
 depends on the environment (Q2), first reads of an unknown target (Q3), who signs in (Q4), the order of the plugins (Q5), and that the
 fault in "always allow" is fixed first (phase 0, done). Plugins are written as
-declarations in Python and built into data (Q1). All five questions are decided.
+declarations in Python and built into data (Q1). All five questions are decided. On 2026-12-27 the environments moved to `zones_concept.md`, which
+waits for review.
 
 ## What was asked for
 
@@ -135,41 +136,12 @@ result as data. A session loads only that. So:
 
 ### An environment
 
-`~/.config/agent-harness/environments.yaml`, written by the user:
+An environment is a zone with a name, declared by the user in `~/.config/agent-harness/zones.yaml`. The format, the four statuses, what they allow for remote reads, writes and
+deletes, and which declaration counts are in `zones_concept.md` ("Remote things"). Changed on 2026-12-27: this section had a file of its own, `environments.yaml`, with five levels.
+They became statuses: `look` is `readonly`, `work` is `durable`, `throwaway` is `ephemeral`, `closed` stays, and `ask` is what nobody has declared.
 
-```yaml
-environments:
-  production:
-    targets: {kubectl: {context: prod-eu}, aws: {profile: shop-prod}}
-    access: look
-    read_as: {kubectl: {context: prod-eu-viewer}}    # optional: another login for reads
-    notes: Payments run in namespace `pay`. Deployments go through Argo, never `kubectl apply`.
-  staging:
-    targets: {kubectl: {context: staging}, aws: {profile: shop-staging}}
-    access: work
-  scratch:
-    targets: {kubectl: {context: staging, namespace: "test-*"}}
-    access: throwaway
-```
-
-What an environment is worth decides how careful to be, so the levels follow that (Q2):
-
-| `access` | For | Remote reads | Remote writes | Unknown programs in a pod | Remote deletes |
-|---|---|---|---|---|---|
-| `closed` | nothing to see here | refused | refused | refused | refused |
-| `look` | production | run | refused, with the reason | refused | refused |
-| `ask` (default) | not said | run | asked | asked | asked |
-| `work` | staging | run | like local writes: asked in `ask`, run in `accept_edits` and `auto` | asked | asked |
-| `throwaway` | a pod or namespace made for testing | run | like local writes | like local writes | like local writes |
-
-- **`look` holds in every mode**, `auto` included, and a question cannot override it: the way to change production is to change the file.
-- **The narrowest target counts.** `scratch` above is part of the cluster that `staging` names. A command belongs to it only if the line, or the pinned
-  target, names the namespace, and all it names lives in one. `delete ns`, `delete pv`, `-A`, and `apply -f`, whose file can hold objects of the whole
-  cluster, belong to `staging`.
-- **`throwaway` does not cover** the flag `secret`, or an argument that is unlisted or names another server or login: with those it is not known that the
-  command stays there.
-- **What the agent made itself** (a pod it started in `staging`) could count as `throwaway` for the session, as with programs it started (`pkill`). That needs a
-  record of what was created, and comes later.
+This proposal keeps what belongs to the tool: a plugin says which argument of a command names the context, the namespace or the profile (`target`), how the current one is
+found and pinned, and what a lookup returns. It never says what a target is worth.
 
 The notes go to the agent with the guide. A repository can say in its `AGENTS.md` which environment it belongs to; that is
 text, and gives nothing.
@@ -178,7 +150,7 @@ text, and gives nothing.
 
 An effect gets a place, `local` or `remote`. What stays the same: `read` < `write` < `unknown` < `destructive`, the strictest part
 decides, and flags are separate. New rows in `policy.yaml`, for a
-target with the default `ask`; the other levels are in the table above:
+target that nobody has declared; the statuses are in `zones_concept.md`:
 
 | Class | `ask` | `accept_edits` | `auto` | `strict` | `liberal` |
 |---|---|---|---|---|---|
@@ -187,7 +159,7 @@ target with the default `ask`; the other levels are in the table above:
 | remote `unknown` | ask | ask | ask | refuse | refuse |
 | remote `destructive` | ask | ask | ask | refuse | refuse |
 
-- **`accept_edits` covers remote writes only in `work` and `throwaway`.** The user accepted edits that git can take back, and says in the file where
+- **`accept_edits` covers remote writes only in zones that are `durable` or `ephemeral`.** The user accepted edits that git can take back, and says in the file where
   more than that is meant.
 - **`liberal` decides like `strict`**, as for MCP servers: it relies on the sandbox to bound the loss, and the sandbox does not hold
   a cluster. A headless run also has no logins today, and that stays.
@@ -207,7 +179,7 @@ knows about it; this is where the safety properties live. `flag`, `text`, `repo`
 | `flag`, `text`, `repo`, `jq` | as in `own_login` | nothing, or a check of the form |
 | `path` | written to on this machine | workspace, `/tmp`, policy files and git hooks, as for `cp` |
 | `sends` | a local file that goes to the service | the credential rule, as for `curl -d @FILE`; an address instead of a file is `unknown` |
-| `target` | which environment | looks it up in `environments.yaml` |
+| `target` | which environment | looks it up in `zones.yaml` |
 | `server`, `login` | another server, or another identity | `unknown`: it is not the environment that was judged |
 | `code` | a program started on this machine | `unknown` |
 | `runs: remote` | the rest is a command line that runs elsewhere | next section |
@@ -265,7 +237,7 @@ current context, which another terminal can change between the question and the 
   a session file in front of the user's in `KUBECONFIG`; tried: the agent's `use-context` changes only the session file, and a
   change by the user elsewhere does not move the agent. For `aws` it is `AWS_PROFILE`, for `gh` `GH_HOST`.
 - **Named in every question**: "`kubectl delete deployment web` deletes in **staging** (context `staging`)".
-- **A target that no environment names** is asked about once per session, before the first read: "Look at `prod-eu` in this session?" (Q3). After that it counts as `ask`.
+- **A target that no environment names** is asked about once per session, before the first read: "Look at `prod-eu` in this session?" (Q3). After that it counts as not declared.
 - **`read_as`** is the second line. A table can be wrong; a login that may only read cannot. If an environment has one, reads use it, and a wrong
   guess ends in "Forbidden". That is the role the sandbox has for local commands. The guide of each plugin says how to make such a login.
 
@@ -330,7 +302,7 @@ What this means, as rules that a test can hold:
 ## Who may bring a plugin
 
 A plugin's `effect: read` is a silent allow, so it is policy, not content. Packaged plugins come with a commit; the user's are in
-`~/.config/agent-harness/plugins/`. Both, and `environments.yaml`, are protected paths. A repository cannot bring one, for the same reason that it cannot bring an MCP
+`~/.config/agent-harness/plugins/`. Both, and `zones.yaml`, are protected paths. A repository cannot bring one, for the same reason that it cannot bring an MCP
 server. `harness plugin list | check | show` shows what runs without a question, so that a plugin from somebody else can be read before it is used. A plugin that has changed is
 built again, and the user sees which commands run without a question that did not before. A plugin
 may replace a packaged one only if the user names it in the configuration.
@@ -370,7 +342,7 @@ price is a build step, and that somebody could expect function bodies to work, w
 ### Q2: Remote writes in `auto` [done]
 
 Decided 2026-12-25: it depends on the environment. Something set up for a test is free, staging can be changed when writes are on, production can be read but not
-touched. These are the levels `throwaway`, `work` and `look`. A target of which nothing is said is asked about.
+touched. These were the levels `throwaway`, `work` and `look`, now the statuses `ephemeral`, `durable` and `readonly`. A target of which nothing is said is asked about.
 
 ### Q3: Reads from a target that no environment names [done]
 
@@ -480,7 +452,7 @@ Not done: `GUIDE.md` waits for phase 2, where something reads it.
 
 ### Phase 2: `kubectl` and environments [todo]
 
-- [ ] [todo] `environments.yaml` with the five levels and namespaces, target in questions, keys and trace; pinning per session
+- [ ] [todo] remote zones from `zones.yaml` (phase 4 of `zones_concept.md`), target in questions, keys and trace; pinning per session
 - [ ] [todo] `runs: remote`, `transfer`, `tunnel`; files moved by variables
 - [ ] [todo] guide through `read_skill`, with notes; `harness env check`
 - [ ] [todo] tried against a local cluster (`kind`), with a context that may only read
@@ -498,9 +470,9 @@ Not done: `GUIDE.md` waits for phase 2, where something reads it.
 ### Later [parked]
 
 - [ ] [parked] the harness starts the sign-in (Q4)
-- [ ] [parked] what the agent created itself counts as `throwaway`
+- [ ] [parked] what the agent created itself counts as `ephemeral`
 - [ ] [parked] a subagent that diagnoses an environment, with remote reads only
-- [ ] [parked] MCP servers as part of an environment, so that `look` holds for them too
+- [ ] [parked] MCP servers as part of an environment, so that `readonly` holds for them too
 
 ## Sources
 

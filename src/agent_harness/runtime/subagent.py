@@ -33,6 +33,7 @@ from agent_harness.runtime.guard import GuardMiddleware, RunTracker
 from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import AgentRun, ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware
+from agent_harness.runtime.secrets import CredentialMiddleware
 from agent_harness.runtime.web import web_tools
 from agent_harness.trace import AGENT_KEY, HANDOFF_KEY, MODEL_KEY
 
@@ -191,6 +192,8 @@ async def run_subagent(
         # Nobody is asked about a subagent's calls, so it only gets MCP tools that read.
         tools += ctx.capability_tools(spec.uses, read_only=True)
         middleware = [guard, PermissionMiddleware(gate, emit=emit)]
+        if ctx.secrets is not None:
+            middleware.insert(1, CredentialMiddleware(ctx.secrets))
         if observer is not None:
             middleware.insert(0, ObserverMiddleware(observer, run))
         prompt = render(spec.prompt, cwd=str(ctx.cwd))
@@ -250,19 +253,19 @@ async def run_subagent(
         result.summary = result.summary[: spec.summary_max_chars - 1].rstrip() + "…"
 
     ctx.handoff_dir.mkdir(parents=True, exist_ok=True)
+    stored: dict[str, Any] = {
+        "subagent": name,
+        "cwd": str(ctx.cwd),
+        "bundle_hash": ctx.bundle.hash,
+        "model": model_spec,
+        "task": task.model_dump(mode="json"),
+        "result": result.model_dump(mode="json"),
+    }
+    if ctx.secrets is not None:
+        # The runtime reads parts of the result from files itself, such as snippets.
+        stored = ctx.secrets.clean_tree(stored)
     (ctx.handoff_dir / f"{handoff_id}.json").write_text(
-        json.dumps(
-            {
-                "subagent": name,
-                "cwd": str(ctx.cwd),
-                "bundle_hash": ctx.bundle.hash,
-                "model": model_spec,
-                "task": task.model_dump(mode="json"),
-                "result": result.model_dump(mode="json"),
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
+        json.dumps(stored, indent=2), encoding="utf-8"
     )
     emit("handoff_out", subagent=name, result=result)
     if observer is not None:

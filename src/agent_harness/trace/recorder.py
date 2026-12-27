@@ -13,6 +13,7 @@ import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -134,6 +135,9 @@ class TraceRecorder(BaseCallbackHandler):
         self.root = root or state_dir() / "sessions"
         self.prices = prices or {}
         self.base_meta = base_meta or {}
+        # Applied to everything that is written. A tool's result arrives here before any
+        # middleware has seen it, so what keeps credentials from the models does not help here.
+        self.clean: Callable[[Any], Any] = lambda value: value
         self._sessions: dict[str, _Session] = {}
         self._lock = threading.RLock()
         self._runs: dict[UUID, dict[str, Any]] = {}
@@ -219,7 +223,7 @@ class TraceRecorder(BaseCallbackHandler):
                 "handoff_id": handoff_id,
                 **payload,
             }
-            session.events.write(json.dumps(plain(event), ensure_ascii=False) + "\n")
+            session.events.write(json.dumps(self.clean(plain(event)), ensure_ascii=False) + "\n")
             session.events.flush()
             return session.seq
 
@@ -231,6 +235,7 @@ class TraceRecorder(BaseCallbackHandler):
         direction = getattr(getattr(event, "direction", None), "value", None) or str(
             getattr(event, "direction", "")
         )
+        message = self.clean(message)
         params = message.get("params")
         session_id = params.get("sessionId") if isinstance(params, dict) else None
         result = message.get("result")

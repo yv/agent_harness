@@ -21,7 +21,7 @@ from agent_harness.permissions import (
     load_policy,
 )
 from agent_harness.permissions.lookups import DiskLook, split_statements
-from agent_harness.permissions.scripts import ScriptRules, Text, analyse, default_script_rules
+from agent_harness.permissions.scripts import Push, ScriptRules, Text, analyse, default_script_rules
 
 
 def python(code, *argv, **options):
@@ -391,6 +391,12 @@ class NoLook:
     def is_project_module(self, directory, name):
         return name == "app"
 
+    def is_module(self, directory, name):
+        return directory == "/tmp/stub" and name == "stub"
+
+    def push_target(self, directory, name):
+        return Push(name)
+
     def needs_writing(self, database):
         return False
 
@@ -443,7 +449,9 @@ def line(command, look=None):
         # What the sandbox sets for scripts would be gone.
         ("unknown", "env -i node -e 1"),
         ("unknown", "NODE_OPTIONS= node -e 1"),
-        ("unknown", "PYTHONPATH=x python3 -c 'print(1)'"),
+        ("write", "PYTHONPATH=x python3 -c 'print(1)'"),
+        ("unknown", "PYTHONPATH=/x python3 -c 'print(1)'"),
+        ("unknown", "PYTHONPATH=$X python3 -c 'print(1)'"),
         # Here-documents that are not, or may not be, what the program gets.
         ("unknown", "python3 - <<EOF\nprint($X)\nEOF"),
         ("unknown", "python3 - <<'EOF' < other.py\nprint(1)\nEOF"),

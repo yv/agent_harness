@@ -1,6 +1,8 @@
 """Commands that cannot be classified, tried read-only before the user is asked."""
 
 import json
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -26,14 +28,30 @@ from agent_harness.trace import TraceRecorder
 needs_trial = pytest.mark.skipif(not can_try(), reason="commands cannot be tried here")
 
 
+def _has_java() -> bool:
+    """macOS has a `java` in any case, which only says that there is none."""
+    if sys.platform != "darwin":
+        return False
+    done = subprocess.run(["/usr/libexec/java_home"], check=False, capture_output=True)
+    return done.returncode == 0
+
+
+needs_java = pytest.mark.skipif(not _has_java(), reason="needs a JDK on macOS")
+
+
 @pytest.mark.parametrize(
     ("command", "trial"),
     [
         ("node -e 'x(1)'", True),
-        ("python3 - <<'X'\nimport io\nX", True),
+        ("python3 - <<'X'\nimport ftplib\nX", True),
         ("export PATH=/x:$PATH; node -v", True),
         ("git grep x $(cat revs) 2>&1 | head", True),
+        # Runs code of the project, but often only to look.
+        ("java -cp out Main x.xml | head", True),
         # Known to do more than read, so a trial could only fail.
+        ("javac A.java && java A", False),
+        ("java A > out.txt", False),
+        ("./gradlew test", False),
         ("node -e x > out.txt", False),
         ("mkdir x && node -e x", False),
         ("export PATH=/x:$PATH; npm test", False),
@@ -98,6 +116,43 @@ def attempt(shell, command, **kwargs):
 def test_a_read_gives_its_result(shell, command, output):
     response, trial = attempt(shell, command)
     assert trial.clean and trial.denied == [] and response.output.strip() == output
+
+
+@needs_trial
+@needs_java
+def test_java_can_be_tried(shell):
+    # By name: the launcher in /usr/bin looks for the JDK, and was what failed.
+    response, trial = attempt(shell, "/usr/bin/java -version")
+    assert trial.clean, trial.reason
+    assert response.exit_code == 0 and "Runtime Environment" in response.output
+
+
+@needs_trial
+@needs_java
+@pytest.mark.parametrize("tried", [True, False])
+def test_java_has_the_temporary_directory_of_the_run(shell, tried):
+    code = (
+        "public class T { public static void main(String[] a) throws Exception {"
+        ' System.out.println("made " + java.nio.file.Files.createTempFile("x", "y")); } }'
+    )
+    (shell.cwd / "T.java").write_text(code)
+    command = 'echo "in $TMPDIR/"; /usr/bin/java T.java 2>/dev/null'
+    if tried:
+        response, trial = attempt(shell, command)
+        assert trial.clean, trial.reason
+    else:
+        response = shell.execute(command)
+    directory, made = response.output.splitlines()[:2]
+    assert made.startswith("made " + directory.removeprefix("in "))
+
+
+@needs_trial
+@needs_java
+def test_java_cannot_write_in_a_trial(shell):
+    (shell.cwd / "T.java").write_text("public class T { }")
+    _, trial = attempt(shell, "/usr/bin/javac T.java 2>/dev/null; true")
+    assert "tried to write" in trial.reason
+    assert not (shell.cwd / "T.class").exists()
 
 
 @needs_trial

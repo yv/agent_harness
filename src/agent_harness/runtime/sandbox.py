@@ -33,9 +33,13 @@ from deepagents.backends.local_shell import _CommandCancelled
 from deepagents.backends.protocol import ExecuteResponse
 
 from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_tables
+from agent_harness.permissions.access import describe_access
 from agent_harness.permissions.registries import Reach, SettingsError
+from agent_harness.permissions.zones import only_ignored
 from agent_harness.runtime import forwarder
+from agent_harness.runtime.checks import changed, fillable, keep, writable_places
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
+from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_gradle
 from agent_harness.runtime.registries import Prepared, Registries
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
@@ -97,23 +101,9 @@ _TRIAL_IGNORED = (
     "com.apple.SystemConfiguration.DNSConfiguration",
     # Every program tries it while somebody follows the system's log, as a trial does.
     "com.apple.diagnosticd",
-)
-# What tools write beside the source. Caches are never source; the others only count where git
-# ignores them and has no file in them.
-_CACHES = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis")
-_OUTPUTS = (
-    "build",
-    "dist",
-    "target",
-    "coverage",
-    "htmlcov",
-    ".next",
-    ".nuxt",
-    ".svelte-kit",
-    ".turbo",
-    ".gradle",
-    "node_modules/.cache",
-    "node_modules/.vite",
+    # The launcher of Java in /usr/bin, which finds the installed JDK without them.
+    "com.apple.CoreServices.coreservicesd",
+    "com.apple.DiskArbitration.diskarbitrationd",
 )
 # Longer than nearly every read; a command that waits for something ends here.
 TRIAL_SECONDS = 30
@@ -154,6 +144,8 @@ class Limits:
     read_only_workspace: bool = False
     # The only files and directories of the workspace that can be written, if not all of it.
     only: tuple[str, ...] | None = None
+    # With `bwrap`: a directory that takes the changes to the workspace in place of it.
+    overlay: str = ""
 
     @property
     def writable(self) -> tuple[str, ...]:
@@ -223,6 +215,18 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
     ]
 
 
+def _java_options(tmp: str) -> list[str]:
+    """On macOS Java takes the temporary directory from the system and not from `TMPDIR`, and that
+    one cannot be written. The file with its performance data is there whatever the option says, so
+    it is turned off. Every JVM reads this variable, also those that a build tool starts; each says
+    so in a line on stderr."""
+    directory = f"-Djava.io.tmpdir={tmp}"
+    if any(c.isspace() for c in tmp):
+        directory = f'"{directory}"'
+    options = [os.environ.get("JAVA_TOOL_OPTIONS", ""), directory, "-XX:-UsePerfData"]
+    return ["JAVA_TOOL_OPTIONS=" + " ".join(o for o in options if o)]
+
+
 def _model_cache(limits: Limits) -> list[str]:
     """Without the network, Python finds the models that `hf download` got outside: it would look
     in the empty cache of the sandbox. And it does not try to reach the hub, for up to minutes, for
@@ -250,23 +254,6 @@ def _lifted(limits: Limits, network: bool, interactive: bool, localhost: bool) -
     )
 
 
-def _git_paths(workspace: str, paths: list[str], *arguments: str) -> list[str]:
-    """What a git command with `-z` lists for `paths`."""
-    try:
-        done = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", *arguments],
-            cwd=workspace,
-            capture_output=True,
-            input="\0".join(paths),
-            text=True,
-            timeout=20,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return [line for line in done.stdout.split("\0") if line]
-
-
 def by_products(workspace: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """The directories for caches and build results in the directories above `paths`, whether
     they exist or not. Tools write them when they check the files at `paths`."""
@@ -276,18 +263,13 @@ def by_products(workspace: str, paths: tuple[str, ...]) -> tuple[str, ...]:
         while directory != workspace and directory.startswith(workspace + os.sep):
             directory = os.path.dirname(directory)
             above[directory] = None
-    caches = [f"{d}/{name}" for d in above for name in _CACHES]
-    outputs = [os.path.relpath(f"{d}/{name}", workspace) for d in above for name in _OUTPUTS]
-    if outputs:
-        # The slash says that it is a directory, also where it does not exist yet.
-        ignored = _git_paths(workspace, [f"{p}/" for p in outputs], "check-ignore", "--stdin", "-z")
-        outputs = [line.rstrip("/") for line in ignored]
-    if outputs:
-        tracked = _git_paths(workspace, [], "ls-files", "-z", "--", *outputs)
-        outputs = [p for p in outputs if not any(t.startswith(f"{p}/") for t in tracked)]
-    found = (*caches, *(f"{workspace}/{p}" for p in outputs))
-    # Not through a link, which could lead anywhere.
-    return tuple(p for p in found if os.path.realpath(p) == p)
+    names = default_tables().ephemeral
+    caches = [f"{d}/{name}" for d in above for name in names.caches]
+    outputs = [os.path.relpath(f"{d}/{name}", workspace) for d in above for name in names.outputs]
+    # Not through a link, which could lead anywhere. Git gives no answer about one either.
+    outputs = [p for p in outputs if os.path.realpath(f"{workspace}/{p}") == f"{workspace}/{p}"]
+    caches = [p for p in caches if os.path.realpath(p) == p]
+    return (*caches, *(f"{workspace}/{p}" for p in only_ignored(workspace, outputs)))
 
 
 def _narrowed(limits: Limits, only: tuple[str, ...] | None) -> Limits:
@@ -400,6 +382,7 @@ class Seatbelt:
         return shlex.join(
             [
                 *_environment(limits, limits.tmp),
+                *_java_options(limits.tmp),
                 *_model_cache(limits),
                 SEATBELT,
                 "-p",
@@ -423,7 +406,29 @@ class Seatbelt:
                         out.append(entry.path)
         return tuple(sorted(out))
 
-    def trial_profile(self, tag: str) -> str:
+    def _check_rules(self) -> list[str]:
+        """What a check may do beyond a trial: write what can be made again, and use servers that
+        run on this machine."""
+        workspace = self.limits.workspace
+        outputs, caches = writable_places(workspace, default_tables().ephemeral)
+        names = "|".join(re.escape(c) for c in caches)
+        places = [f"(subpath {self._quoted(f'{workspace}/{p}')})" for p in outputs]
+        # `uv run` locks the environment. The file stays empty.
+        places += [f"(literal {self._quoted(f'{workspace}/{d}/.lock')})" for d in (".venv", "venv")]
+        if caches:
+            # pytest makes its cache under another name and renames it.
+            pattern = rf'#"/({names}|pytest-cache-files-[^/]*)(/|$)"'
+            within = f"(subpath {self._quoted(workspace)})"
+            places.append(f"(require-all {within} (regex {pattern}))")
+        return [
+            f'(allow file-write* (subpath "/private/tmp") {" ".join(places)})',
+            "(allow ipc-posix-shm*)",
+            '(allow network-bind network-inbound (local ip "localhost:*"))',
+            '(allow network-outbound (remote ip "localhost:*"))',
+            f'(allow network* (subpath "/private/tmp") (subpath {self._quoted(self.limits.tmp)}))',
+        ]
+
+    def trial_profile(self, tag: str, *, check: bool = False) -> str:
         """Read files and start programs, and nothing else. Denials are logged with `tag`."""
         limits = self.limits
         logged = f'(with message "{tag}")'
@@ -445,6 +450,9 @@ class Seatbelt:
                 "(allow ipc-posix-sem ipc-posix-shm-read*)",
                 # `du` turns off downloads from iCloud for itself.
                 '(allow sysctl-write (sysctl-name "vfs.nspace.prevent_materialization"))',
+                # A question in the form of a write: whether this machine runs programs for a
+                # processor. The launcher of Java finds no JDK without the answer.
+                '(allow sysctl-write (sysctl-name "kern.grade_cputype"))',
                 "(allow signal (target same-sandbox))",
                 f"(allow mach-lookup {_names(_SERVICES)})",
                 f"(deny mach-lookup {_names(_TRIAL_IGNORED)} (with no-log))",
@@ -452,21 +460,23 @@ class Seatbelt:
                 '(allow file-write* file-ioctl (regex #"^/dev/(null|zero|tty|dtracehelper)$"))',
                 '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
                 *_HERE_DOCUMENTS,
+                *(self._check_rules() if check else []),
                 *([f"(deny file-read-data file-link {hidden} {logged})"] if hidden else []),
                 *self._prepared(limits),
             ]
         )
 
-    def wrap_trial(self, command: str, tag: str) -> str:
+    def wrap_trial(self, command: str, tag: str, *, check: bool = False) -> str:
         return shlex.join(
             [
                 *_environment(self.limits, self.limits.tmp),
+                *_java_options(self.limits.tmp),
                 # Both write only to be faster the next time.
                 "GIT_OPTIONAL_LOCKS=0",
                 "PYTHONDONTWRITEBYTECODE=1",
                 SEATBELT,
                 "-p",
-                self.trial_profile(tag),
+                self.trial_profile(tag, check=check),
                 "/bin/sh",
                 "-c",
                 command,
@@ -502,7 +512,12 @@ class Bubblewrap:
         shared = "/tmp" if limits.shared_tmp else limits.tmp
         closed = limits.read_only_workspace or limits.only is not None
         workspace = "--ro-bind" if closed else "--bind"
-        out += ["--bind", shared, "/tmp", workspace, limits.workspace, limits.workspace]
+        out += ["--bind", shared, "/tmp"]
+        if limits.overlay:
+            changes = [f"{limits.overlay}/upper", f"{limits.overlay}/work"]
+            out += ["--overlay-src", limits.workspace, "--overlay", *changes, limits.workspace]
+        else:
+            out += [workspace, limits.workspace, limits.workspace]
         if limits.shared_tmp:
             out += ["--bind", limits.tmp, limits.tmp]
             if os.path.isdir("/tmp/.X11-unix"):
@@ -514,7 +529,8 @@ class Bubblewrap:
                 os.makedirs(path, exist_ok=True)
             if os.path.exists(path):  # a file that is not there cannot be made in the sandbox
                 out += ["--bind", path, path]
-        for path in () if limits.read_only_workspace else limits.pinned:
+        # A pinned path is written in place, and with an overlay nothing is.
+        for path in () if limits.read_only_workspace or limits.overlay else limits.pinned:
             out += ["--bind", path, path]  # a mount point cannot be moved
         for path in limits.read_only:
             if os.path.exists(path):
@@ -568,6 +584,11 @@ class Bubblewrap:
                 command,
             ]
         )
+
+    def wrap_check(self, command: str, overlay: str) -> str:
+        """The command line for a check: changes to the workspace go to `overlay`."""
+        limits = replace(self.limits, overlay=overlay)
+        return Bubblewrap(limits, self.denied_file).wrap(command, interactive=True)
 
 
 def _works(kind: type[Seatbelt | Bubblewrap]) -> bool:
@@ -631,6 +652,30 @@ def can_try() -> bool:
                 output = shell.execute(command).output
             outcomes.append((trial.clean, bool(trial.denied), output.strip() == "works"))
         return outcomes == [(True, False, True), (False, True, False)]
+
+
+@cache
+def can_check() -> bool:
+    """Whether tests and linters can be run here so that everything they write is known and only
+    caches and build output stay: Seatbelt with its log, or a `bwrap` with overlays (0.11)."""
+    kind = available_sandbox()
+    if kind is None or (kind is Seatbelt and not can_try()):
+        return False
+    with tempfile.TemporaryDirectory(prefix="harness-probe-") as directory:
+        workspace = Path(os.path.realpath(directory)) / "ws"
+        workspace.mkdir()
+        sandbox = make_sandbox(workspace)
+        if sandbox is None:
+            return False
+        shell = SandboxedShellBackend(root_dir=workspace, sandbox=sandbox, inherit_env=True)
+        outcomes = []
+        for name in (".ruff_cache", "made"):
+            trial = Trial(check=True)
+            with shell_access(ShellAccess(trial=trial)):
+                output = shell.execute(f"mkdir {name} 2>/dev/null; echo works").output
+            made = (workspace / name).exists()
+            outcomes.append((trial.clean, made, trial.clean and output.strip() != "works"))
+        return outcomes == [(True, True, False), (False, False, False)]
 
 
 def _git_limits(workspace: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -787,6 +832,8 @@ def _hardened(command: str) -> str:
 
 _DENIED = r"Operation not permitted|Permission denied|\bEPERM\b|\bEACCES\b|PermissionError"
 _BLOCKED = re.compile(rf"{_DENIED}|Read-only file system", re.IGNORECASE)
+# On an overlay a directory of the workspace cannot be renamed, only copied.
+_NOT_MOVED = re.compile(r"\bEXDEV\b|cross-device link", re.IGNORECASE)
 # `huggingface_hub`, which is told not to try (`_model_cache`).
 _HUB_OFFLINE = r"\bOfflineModeIsEnabled\b|outgoing traffic has been disabled"
 # How programs report that they have no network. A guess: programs word it as they like.
@@ -795,6 +842,7 @@ _NO_NETWORK = re.compile(
     r"Could not resolve|Couldn't connect to server|Failed to connect to|name resolution|"
     r"nodename nor servname|Network is unreachable|failed to lookup address|\bdns error|"
     r"\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|\b(connect|listen|bind) (EPERM|EACCES)\b|"
+    r"\bUnknownHostException\b|"
     r"Failed to establish a new connection|not permitted \(while attempting to bind|"
     r"error while attempting to bind [^\n]*not permitted|"
     # Python: the call that failed, then an error that names no file.
@@ -837,6 +885,16 @@ def _refusals(route: Route) -> str:
     return out
 
 
+def _discard(overlay: str) -> None:
+    # The kernel leaves a directory in `work` that nobody may enter.
+    for directory, names, _ in os.walk(overlay):
+        for name in names:
+            path = os.path.join(directory, name)
+            if not os.path.islink(path):
+                os.chmod(path, 0o700)
+    shutil.rmtree(overlay, ignore_errors=True)
+
+
 class PlainShellBackend(LocalShellBackend):
     """The local shell without a sandbox. What scripts are run without still applies."""
 
@@ -868,19 +926,29 @@ class SandboxedShellBackend(LocalShellBackend):
         """Run the command read-only. Its result counts only if `trial.clean` is set, which
         takes proof that the log was followed to the end."""
         no_result = ExecuteResponse(output="", exit_code=1, truncated=False)
+        if trial.check:
+            # As in the run after a yes. `Prepared()`: a check has no route to the registries.
+            with self._gradle(command, ShellAccess(interactive=True), Prepared()) as settings:
+                command = settings + command
+        if trial.check and isinstance(self.sandbox, Bubblewrap):
+            return self._check(
+                command, trial, timeout=timeout, cancellation_event=cancellation_event
+            )
         if not isinstance(self.sandbox, Seatbelt):
             trial.problem = "it cannot be tried on this machine"
             return no_result
         seconds = min(timeout or TRIAL_SECONDS, TRIAL_SECONDS)
+        if trial.check:
+            seconds = timeout or self._default_timeout
         try:
-            with DenialLog(os.path.dirname(self.sandbox.limits.tmp)) as log:
+            with DenialLog(os.path.dirname(self.sandbox.limits.tmp), seconds) as log:
                 if not log.reaches(3):
                     trial.problem = "the system's log could not be followed"
                     return no_result
                 stop = StopSignal(cancellation_event, log)
                 try:
                     response = super()._execute(
-                        self.sandbox.wrap_trial(command, log.tag),
+                        self.sandbox.wrap_trial(command, log.tag, check=trial.check),
                         timeout=seconds,
                         cancellation_event=stop,
                     )
@@ -895,7 +963,12 @@ class SandboxedShellBackend(LocalShellBackend):
             return no_result
         if trial.denied:
             return no_result
-        if response.exit_code == 124:
+        if trial.check:
+            trial.problem = self._missed(response.output)
+            if not trial.problem and not followed:
+                trial.problem = "the system's log could not be followed"
+            trial.clean = not trial.problem
+        elif response.exit_code == 124:
             trial.problem = f"it did not finish in {seconds} seconds"
         elif _BLOCKED.search(response.output):
             trial.problem = "something in it was not permitted"
@@ -903,6 +976,52 @@ class SandboxedShellBackend(LocalShellBackend):
             trial.problem = "the system's log could not be followed"
         else:
             trial.clean = True
+        return response
+
+    def _missed(self, output: str) -> str:
+        """What a check lacked, by its output: then its result is not the one it would have."""
+        limits = self.sandbox.limits
+        needs = lacking(output, network=False, unreadable=limits.unreadable)
+        if needs:
+            return f"it seems to need {describe_access(needs)}"
+        if self.sandbox.own_loopback and _REFUSED.search(output):
+            return "it did not reach a server on this machine"
+        if _BLOCKED.search(output) or _NOT_MOVED.search(output):
+            return "something in it was not permitted"
+        return ""
+
+    def _check(
+        self, command: str, trial: Trial, *, timeout: int | None, cancellation_event
+    ) -> ExecuteResponse:
+        """Run the command on an overlay of the workspace, and keep its changes only if all of them
+        are to caches and build output."""
+        limits = self.sandbox.limits
+        no_result = ExecuteResponse(output="", exit_code=1, truncated=False)
+        overlay = tempfile.mkdtemp(prefix="check-", dir=os.path.dirname(limits.tmp))
+        upper = f"{overlay}/upper"
+        try:
+            os.mkdir(upper)
+            os.mkdir(f"{overlay}/work")
+            response = super()._execute(
+                self.sandbox.wrap_check(command, overlay),
+                timeout=timeout,
+                cancellation_event=cancellation_event,
+            )
+            paths = changed(upper, limits.workspace)
+            zones = fillable(limits.workspace, default_tables().ephemeral, paths)
+            trial.denied = [f"it changed `{p}`" for p in paths if p not in zones]
+            if trial.denied:
+                return no_result
+            trial.problem = self._missed(response.output)
+            if trial.problem:
+                return no_result
+            keep(upper, limits.workspace, set(zones.values()))
+        except (OSError, subprocess.SubprocessError) as error:
+            trial.problem = f"it could not be tried ({type(error).__name__})"
+            return no_result
+        finally:
+            _discard(overlay)
+        trial.clean = True
         return response
 
     @staticmethod
@@ -951,15 +1070,42 @@ class SandboxedShellBackend(LocalShellBackend):
             own_loopback=self.sandbox.own_loopback,
         )
 
+    @contextmanager
+    def _gradle(self, command: str, access: ShellAccess, prepared: Prepared) -> Iterator[str]:
+        """The shell text that gives Gradle a home it can write, if the command may start it."""
+        limits = self.sandbox.limits
+        if not uses_gradle(command, limits.workspace):
+            yield ""
+            return
+        own_tmp = self.sandbox.own_loopback and not (limits.shared_tmp or access.interactive)
+        shown_as = "/tmp" if own_tmp else limits.tmp
+        settings = gradle_settings(limits.tmp, shown_as)
+        if prepared.route is None:
+            yield settings
+            return
+        with routed_home(limits.tmp, shown_as, prepared.directory) as home:
+            yield settings + home
+
     def _run(
         self, command: str, access: ShellAccess, prepared: Prepared, **kwargs: Any
+    ) -> ExecuteResponse:
+        with self._gradle(command, access, prepared) as settings:
+            return self._run_with(settings, command, access, prepared, **kwargs)
+
+    def _run_with(
+        self,
+        settings: str,
+        command: str,
+        access: ShellAccess,
+        prepared: Prepared,
+        **kwargs: Any,
     ) -> ExecuteResponse:
         limits = self.sandbox.limits
         # The files in the home directory stay closed.
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
         readable = access.readable | frozenset(own if access.credentials else ())
         wrapped = self.sandbox.wrap(
-            prepared.prefix + _hardened(command),
+            settings + prepared.prefix + _hardened(command),
             readable,
             network=access.network,
             interactive=access.interactive,
