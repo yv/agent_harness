@@ -15,6 +15,8 @@
 #   max_args      more arguments than this that are not options: unknown
 #   paths         all | last: these arguments are write or delete targets and are checked
 #                 against the workspace
+#   zones         free: if all targets are ephemeral, the policy row `ephemeral` decides;
+#                 moves: taking something else to an ephemeral place is destructive
 #   subcommands   NAME: entry. The first argument selects the entry; a name that is not listed
 #                 is unknown
 #   skip_options  options that may stand before the subcommand
@@ -40,6 +42,27 @@ tool_dirs: [node_modules/.bin, .venv/bin, venv/bin]
 # profile does not count these as inside its workspace. (/tmp is a link to /private/tmp on
 # macOS.)
 temp_dirs: [/tmp, /private/tmp]
+
+# Directories that tools fill and can fill again. Changing or deleting them is allowed in every
+# mode, if git agrees (`permissions/zones.py`): `caches` hold nothing that git tracks, `outputs`
+# are ignored by git with everything in them. `node_modules` and `.venv` are not on the list:
+# making them again needs the network, and may need logins (proposals/zones_concept.md, Q2).
+ephemeral:
+  caches: [__pycache__, .pytest_cache, .mypy_cache, .ruff_cache, .hypothesis]
+  outputs:
+    - build
+    - dist
+    - target
+    - coverage
+    - htmlcov
+    - .next
+    - .nuxt
+    - .svelte-kit
+    - .turbo
+    - .gradle
+    - node_modules/.cache
+    - node_modules/.vite
+  not_below: [.git, node_modules, .venv, venv, site-packages]
 
 # Redirect targets that change nothing.
 null_targets: [/dev/null, /dev/stdout, /dev/stderr, /dev/tty]
@@ -309,16 +332,16 @@ commands:
   date: {effect: read, options: {-s: unknown, --set: unknown}, patterns: {'^[0-9]': unknown}}
 
   # --- changes --------------------------------------------------------------------------
-  mkdir: {effect: write, paths: all}
-  touch: {effect: write, paths: all}
+  mkdir: {effect: write, paths: all, zones: free}
+  touch: {effect: write, paths: all, zones: free}
   tee: {effect: write, paths: all}
   chmod: {effect: write, paths: all}
-  rmdir: {effect: write, paths: all}
+  rmdir: {effect: write, paths: all, zones: free}
   cp: {effect: write, paths: last, options: {-t: unknown, --target-directory: unknown}}
   # Both ends are checked: a link to a place outside would let a later write leave.
   ln: {effect: write, paths: all, options: {-t: unknown, --target-directory: unknown}}
-  mv: {effect: write, paths: all, options: {-t: unknown, --target-directory: unknown}}
-  rm: {effect: destructive, paths: all}
+  mv: {effect: write, paths: all, zones: moves, options: {-t: unknown, --target-directory: unknown}}
+  rm: {effect: destructive, paths: all, zones: free}
   truncate: {effect: destructive, paths: all}
   shred: {effect: destructive}  # also below /tmp: it writes through a link, unlike `rm`
 

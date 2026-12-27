@@ -100,7 +100,8 @@ both itself.
 - The file tools and the sandbox refuse to write anything else in the project, `.git` included. Its shell has no network, and a
   command you would be asked about, such as `rm`, is refused. That holds for the check too.
 - Its shell and the check can also write caches (`__pycache__`, `.pytest_cache` and the like) and the usual build directories
-  (`build`, `dist`, `target`, ...) in the directories above its files, the latter only where git ignores them. On Linux a build directory
+  (`build`, `dist`, `target`, ...) in the directories above its files, the latter only where git ignores them with everything in them, so
+  name them in `.gitignore`. On Linux a build directory
   has to exist already. A tool that writes elsewhere needs that directory among the files.
 - It cannot read `.env`. So that tests do not stop there, `load_dotenv()` does nothing in its shell (`python-dotenv` 1.2 or later). A
   test that needs a value from `.env` fails for the worker; the orchestrator can run it.
@@ -155,17 +156,19 @@ when the tables cannot tell), and the mode decides what is asked:
 |---|---|---|---|
 | file edits | ask | run | run |
 | `read` commands (`grep`, `ls`, `git status`) | run | run | run |
+| making and deleting files that can be made again (`rm -rf build`, `rm -r __pycache__`, `rm /tmp/x`) | run | run | run |
 | `write` commands (`mkdir`, `git commit`, `pytest`) | ask | run | run |
 | `unknown` commands (`python -c` with `subprocess`, `./script.sh`) | try, then ask | try, then ask | run |
-| `destructive` commands (`rm`, `git reset --hard`, a script that calls `os.remove`, a write outside the workspace and `/tmp`) | ask | ask | ask |
+| `destructive` commands (`rm`, `mv data /tmp/x`, `git reset --hard`, a script that calls `os.remove`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
 | commands of a plugin that only look something up at the service (`gh pr view`, `hf models info`) | run | run | run |
 | those that change something there, or are not listed (`gh pr merge`, `gh pr view --web`) | ask | ask | ask |
 | other commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
-| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`) | ask | ask | ask |
+| anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`), or takes one out of protection (`mv .env notes.txt`) | ask | ask | ask |
 
-You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already
-made, and requests that are open, stay in the mode in which they were made.
+Files that can be made again are caches (`__pycache__`, `.pytest_cache`, ...) without tracked files, build directories (`build`, `dist`, `target`, ...) that git
+ignores with everything in them, by a rule that is committed, and files below `/tmp`. `node_modules` and `.venv` are not among them: use `npm ci` or `uv sync`.
+The names are in `commands.yaml`, the rules in [the proposal](proposals/zones_concept.md).
 
 You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already
 made, and requests that are open, stay in the mode in which they were made.

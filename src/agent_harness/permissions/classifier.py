@@ -55,9 +55,11 @@ from agent_harness.permissions.shell_text import (
     with_exact_heredocs,
     without_continuations,
 )
+from agent_harness.permissions.zones import EphemeralNames, Zones
 
 PROTECTED = "protected"
 SECRET = "secret"
+EPHEMERAL = "ephemeral"
 GIT_CONFIG = "git_config"
 TABLES_PATH = Path(__file__).with_name("commands.yaml")
 
@@ -108,10 +110,14 @@ class Part:
     touches: tuple[str, ...] = ()
     # It is the first command of a pipe, whose exit code is that of the last one.
     piped: bool = False
+    # It only makes or deletes files that can be made again.
+    ephemeral: bool = False
 
     @property
     def rows(self) -> tuple[str, ...]:
         """The rows of the policy that decide about the effect: of the place where it is."""
+        if self.ephemeral and self.effect == Effect.WRITE:
+            return (EPHEMERAL,)
         if self.remote is None:
             return (self.effect.value,)
         here = (self.remote.here.value,) if self.remote.here else ()
@@ -242,6 +248,7 @@ class Tables:
     tool_dirs: tuple[str, ...]
     null_targets: frozenset[str]
     temp_dirs: tuple[str, ...] = ()
+    ephemeral: EphemeralNames = field(default_factory=EphemeralNames)
     credentials: CredentialRules = field(default_factory=CredentialRules)
     # What a command prints, by level (`Shape`), and the filters that keep it.
     shapes: dict[str, tuple[re.Pattern[str], ...]] = field(default_factory=dict)
@@ -275,6 +282,7 @@ class Tables:
             tool_dirs=tuple(data.get("tool_dirs") or ()),
             null_targets=frozenset(data.get("null_targets") or ()),
             temp_dirs=tuple(posixpath.normpath(d) for d in data.get("temp_dirs") or ()),
+            ephemeral=EphemeralNames.from_dict(data.get("ephemeral") or {}),
             credentials=CredentialRules.from_dict(data.get("credentials") or {}),
             shapes={
                 name: tuple(re.compile(p) for p in patterns)
@@ -299,6 +307,7 @@ _ENTRY_FIELDS = {
     "with_args",
     "max_args",
     "paths",
+    "zones",
     "subcommands",
     "skip_options",
     "default",
@@ -342,6 +351,8 @@ def _validate_entry(name: str, entry: Any) -> None:
         re.compile(pattern)
     if entry.get("paths") not in (None, "all", "last"):
         raise ValueError(f"{name}: paths must be all or last")
+    if entry.get("zones") not in (None, "free", "moves"):
+        raise ValueError(f"{name}: zones must be free or moves")
     for sub, sub_entry in (entry.get("subcommands") or {}).items():
         _validate_entry(f"{name} {sub}", sub_entry)
 
@@ -367,6 +378,8 @@ class ClassifierConfig:
     # what their text does not say. Without `look` every such script is `unknown`.
     scripts: ScriptRules = field(default_factory=default_script_rules)
     look: Look | None = None
+    # Which files can be made again. Without it only temporary directories count.
+    zones: Zones | None = None
     # Whether the sandbox can close the credential files to a script that reads unnamed files.
     hides_credentials: bool = False
 
@@ -483,6 +496,9 @@ class _Stage:
 
 # Runners that a project has as a file of its own, usually in its root.
 _PROJECT_SCRIPTS = ("gradlew",)
+# In the rule of a move that only looks harmless: `mv data /tmp/x`, then `rm -rf /tmp/x`.
+_TO_EPHEMERAL = "into a directory whose files may be deleted without a question"
+
 # The name by which a `curl` that only asks a server on this machine is known.
 LOCAL_CURL = "curl localhost"
 
@@ -1390,7 +1406,23 @@ class _Walker:
             )
         if not standard:
             return None
-        return "kept" if where == "inside" else "sent"
+        return "sent" if self._leaves_protection(arg, st) else "kept"
+
+    def _leaves_protection(self, arg: Arg, st: _State) -> bool:
+        """Whether a credential written to `arg` is no longer known as one by its name, or lies
+        where files are deleted without a question."""
+        paths = self._resolve(arg, st)
+        if paths is None or self._locate([arg], st) != "inside":
+            return True
+        rules, zones = self.rules.rules, self.config.zones
+        if any(self._is_ephemeral(p) for p in paths):
+            return True
+        if all(rules.is_file(p) or rules.is_settings(p) for p in paths):
+            return False
+        value = arg.value or ""
+        into = value.endswith("/") or value in (".", "..")
+        into = into or (zones is not None and all(zones.is_directory(p) for p in paths))
+        return not into  # in a directory it keeps its name
 
     def _is_null_target(self, path: str) -> bool:
         return path in self.tables.null_targets or path.startswith("/dev/fd/")
@@ -1446,7 +1478,10 @@ class _Walker:
         return path == self.workspace or path.startswith(self.workspace.rstrip("/") + "/")
 
     def _in_temp(self, path: str) -> bool:
-        # Below a temporary directory, not the directory itself.
+        # Below a temporary directory, not the directory itself, and not one that holds the
+        # workspace.
+        if self.workspace.startswith(path.rstrip("/") + "/"):
+            return False
         return any(path.startswith(d.rstrip("/") + "/") for d in self.tables.temp_dirs)
 
     def _all_temp(self, args: list[Arg], st: _State) -> bool:
@@ -1542,6 +1577,7 @@ class _Walker:
             args,
             resolve=self._reader(st),
             outside=lambda arg: self._locate([arg], st) != "inside",
+            unprotected=lambda arg: self._leaves_protection(arg, st),
             piped=st.piped,
             fed=self.fed if stdin_args else (),
         )
@@ -1908,11 +1944,50 @@ class _Walker:
         if depends_on_args and (stdin_args or any(a.may_expand_to_option for a in args)):
             raise_to("unknown", f"{label}: an argument may hide an option")
 
-        confined = None
+        confined, ephemeral = None, False
         if entry.get("paths"):
             targets = positionals[-1:] if entry["paths"] == "last" else positionals
+            before = effect
             confined, effect, rule = self._targets(targets, st, effect, rule, stdin_args)
-        return Part(text, effect, rule, confined=confined)
+            zones = entry.get("zones")
+            if stdin_args:
+                pass  # targets that the line does not show
+            elif zones == "free" and self._all_ephemeral(targets, st):
+                # An option may have made it worse than the command is.
+                if before == Effect(base) and effect in (Effect.WRITE, Effect.DESTRUCTIVE):
+                    ephemeral, effect = True, Effect.WRITE
+                    rule = rule if "temporary" in rule else f"{label}: can be made again"
+            elif zones == "moves" and effect == Effect.WRITE and self._takes_away(targets, st):
+                effect, rule = Effect.DESTRUCTIVE, f"{label}: {_TO_EPHEMERAL}"
+        return Part(text, effect, rule, confined=confined, ephemeral=ephemeral)
+
+    def _all_ephemeral(self, targets: list[Arg], st: _State) -> bool:
+        zones = self.config.zones
+        if zones is None or not targets:
+            return False
+        for arg in targets:
+            paths = self._resolve(arg, st)
+            value = arg.value or ""
+            # `..` behind a link is not where the text says, and `build/*/` follows links.
+            if not paths or ".." in value.split("/") or (arg.glob and value.endswith("/")):
+                return False
+            if not all(zones.is_ephemeral(p) for p in paths):
+                return False
+        return True
+
+    def _is_ephemeral(self, path: str) -> bool:
+        if not self._inside(path) and self._in_temp(path):
+            return True
+        return self.config.zones is not None and self.config.zones.is_ephemeral(path)
+
+    def _takes_away(self, targets: list[Arg], st: _State) -> bool:
+        """Whether a move takes something to a place where the next command may delete it."""
+        resolved = [self._resolve(arg, st) or [] for arg in targets]
+        # Also the temporary directory itself, which `_in_temp` leaves out.
+        temp = self.tables.temp_dirs
+        if len(resolved) < 2 or not any(p in temp or self._is_ephemeral(p) for p in resolved[-1]):
+            return False
+        return not all(self._is_ephemeral(p) for paths in resolved[:-1] for p in paths)
 
     def _targets(
         self, targets: list[Arg], st: _State, effect: Effect, rule: str, stdin_args: bool
@@ -2375,6 +2450,9 @@ class _Walker:
         reached = self.rules.find_reaches(origins, args[len(starts) :])
         self.stage = replace(self.stage, names=reached)
         find_stage = self.stage
+        if self._removes_caches([p for _, p in origins], args[len(starts) :]):
+            rule = "find -exec rm: can be made again"
+            return Part(text, Effect.WRITE, rule, confined=True, ephemeral=True)
         i = len(starts)
         while i < len(args):
             value = args[i].value
@@ -2413,6 +2491,20 @@ class _Walker:
                     effect, rule = Effect.UNKNOWN, f"find {value}"
         remote = _together([*inside, Part(text, own, "find")])
         return Part(text, effect, rule, confined=confined, remote=remote)
+
+    def _removes_caches(self, starts: list[str], tests: list[Arg]) -> bool:
+        zones = self.config.zones
+        if zones is None or not starts or any(a.value is None or a.glob for a in tests):
+            return False
+        match = _REMOVES_NAMED.fullmatch(" ".join(a.value for a in tests))
+        return match is not None and all(zones.only_caches(s, match["name"]) for s in starts)
+
+
+# `find . -type d -name __pycache__ -exec rm -rf {} +`, and no other test in it.
+_REMOVES_NAMED = re.compile(
+    r"(?:-type d )?-name (?P<name>[\w.]+) (?:-type d )?(?:-prune )?"
+    r"-exec rm (?:-[rRf]+ )+\{\} [+;]"
+)
 
 
 def _together(parts: list[Part]) -> RemoteUse | None:

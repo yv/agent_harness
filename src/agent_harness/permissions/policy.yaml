@@ -6,6 +6,9 @@
 # its flags. `ask` exists only where somebody can be asked. The flags: `secret` shows a
 # credential, `protected` writes a policy file, `git_config` writes git hooks or configuration.
 #
+# `ephemeral` is for making and deleting files that can be made again: caches, build output that git
+# ignores, temporary files (`permissions/zones.py`).
+#
 # The `remote_` rows are for commands that do something at a service elsewhere, with the user's
 # login (the programs of the plugins). The sandbox cannot hold that, and git cannot take it back.
 # One that also writes here (a download) gets the stricter decision of `remote_read` and `write`.
@@ -15,6 +18,7 @@
 orchestrator:
   ask:
     read: allow
+    ephemeral: allow
     write: ask
     unknown: ask
     destructive: ask
@@ -27,6 +31,7 @@ orchestrator:
     git_config: ask
   accept_edits:
     read: allow
+    ephemeral: allow
     write: allow
     unknown: ask
     destructive: ask
@@ -39,6 +44,7 @@ orchestrator:
     git_config: ask
   auto:
     read: allow
+    ephemeral: allow
     write: allow
     unknown: allow
     destructive: ask
@@ -51,6 +57,7 @@ orchestrator:
     git_config: ask
   strict:
     read: allow
+    ephemeral: allow
     write: allow
     unknown: refuse
     destructive: refuse
@@ -65,6 +72,7 @@ orchestrator:
   # are those of `strict`, since the sandbox does not hold what happens elsewhere.
   liberal:
     read: allow
+    ephemeral: allow
     write: allow
     unknown: allow
     destructive: allow

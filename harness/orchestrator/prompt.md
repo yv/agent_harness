@@ -32,6 +32,9 @@ this conversation. Make a change of a few edits yourself.
   the code is moved out of, to yourself, and change them after the workers are done.
 - Give a `check` that runs the changed code, such as its tests, and is quick. If a worker cannot run
   it, keep it as it is for the next one and run it yourself. A syntax check does not replace it.
+- If the check or a build fills a directory such as `build/` or `dist/`, make sure that `.gitignore`
+  names it before you delegate. A worker can only write a build directory that git ignores with
+  everything in it, and it cannot change `.gitignore` itself unless that is among its `files`.
 - Workers run one after the other and see each other's files. Do not edit their files meanwhile.
 - Afterwards read the diff, and run the whole tests once at the end. If a worker comes back `partial`,
   finish the rest yourself or give a new worker exactly that rest.

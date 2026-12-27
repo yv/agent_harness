@@ -35,6 +35,7 @@ from agent_harness.permissions.access import (
     runs_code,
 )
 from agent_harness.permissions.classifier import (
+    EPHEMERAL,
     GIT_CONFIG,
     LOCAL_CURL,
     PROTECTED,
@@ -65,6 +66,7 @@ from agent_harness.permissions.plugins import (
     read_plugin,
 )
 from agent_harness.permissions.scripts import SCRIPTS_PATH, ScriptRules, default_script_rules
+from agent_harness.permissions.zones import DiskZones
 
 POLICY_PATH = Path(__file__).with_name("policy.yaml")
 
@@ -73,6 +75,7 @@ HEADLESS = ("strict", "liberal")
 PROFILES = ("none", "read", "files", "scratch")
 # Effects on this machine, those at a service elsewhere, and the flags.
 ROWS = (
+    EPHEMERAL,
     *(e.value for e in Effect),
     *(f"remote_{e.value}" for e in Effect),
     SECRET,
@@ -372,6 +375,7 @@ class Verdict:
                     "flags": sorted(p.flags),
                     "confined": p.confined,
                     **({"touches": list(p.touches)} if p.touches else {}),
+                    **({"zone": EPHEMERAL} if p.ephemeral else {}),
                     **({"remote": p.remote.effect.value} if p.remote else {}),
                     **({"exposes": p.exposure.what} if p.exposure else {}),
                 }
@@ -403,6 +407,10 @@ _HINTS = (
     ("inline code", _SCRIPT_HINT),
     ("standard input", _SCRIPT_HINT),
     ("outside the workspace", "Only paths inside the workspace can be written or deleted."),
+    (
+        "may be deleted without a question",
+        "Move it to another place in the workspace, or copy it.",
+    ),
     ("is not literal", "Write the path out literally, without variables or substitutions."),
     ("may hide an option", "Write the arguments out literally, without variables."),
     ("command given by path", "Call the command by its name."),
@@ -454,6 +462,9 @@ def _describe(part: Part) -> str:
     if GIT_CONFIG in part.flags:
         return f"`{text}` {_GIT_REASON}"
     if part.exposure is not None:
+        if part.exposure.unprotected:
+            what = part.exposure.what
+            return f"`{text}` puts `{what}` where it is no longer protected as a credential file"
         if part.exposure.opened:
             return f"`{text}` lets other users of this machine read `{part.exposure.what}`"
         if part.exposure.included:
@@ -533,8 +544,14 @@ class Gate:
             scripts=self.policy.scripts,
             look=DiskLook(self.workspace),
             hides_credentials=hides_credentials,
+            zones=self._zones,
         )
         return classify(command, cwd or self.workspace, config)
+
+    @property
+    def _zones(self) -> DiskZones:
+        tables = self.policy.tables
+        return DiskZones(self.workspace, tables.ephemeral, tables.temp_dirs, self.credentials.paths)
 
     def check(self, command: str, requested: frozenset[str] = frozenset()) -> Verdict:
         """The decision for a shell command. `requested` is the access the agent asks for."""
@@ -918,18 +935,21 @@ class Gate:
         root = os.path.normpath(self.workspace)
         inside = absolute == root or absolute.startswith(root + "/")
         # A workspace may itself be below /tmp; what is in it is not temporary.
-        temporary = not inside and any(
+        holds_workspace = root.startswith(absolute.rstrip("/") + "/")
+        temporary = not (inside or holds_workspace) and any(
             absolute.startswith(d + "/") for d in self.policy.tables.temp_dirs
         )
-        effect = Effect.WRITE if temporary else Effect.DESTRUCTIVE
-        part = Part(f"delete {path}", effect, "delete")
+        ephemeral = self._zones.is_ephemeral(absolute)
+        effect = Effect.WRITE if temporary or ephemeral else Effect.DESTRUCTIVE
+        part = Part(f"delete {path}", effect, "delete", ephemeral=ephemeral)
         reason = _describe(part)
         if self.setting is None:
             return Verdict(Decision.REFUSE, part=part, reason=reason + ".")
-        decision = self.policy.orchestrator[self.setting][effect.value]
+        decision = self.policy.orchestrator[self.setting][part.rows[0]]
         if decision == Decision.REFUSE:
             reason += f", which is refused in a `{self.setting}` run."
-        marker = effect.value if self.setting == "liberal" and not temporary else None
+        found = self.setting == "liberal" and effect == Effect.DESTRUCTIVE
+        marker = effect.value if found else None
         return Verdict(decision, part=part, reason=reason, marker=marker, asked=(part,))
 
     def check_file(self, path: str) -> Verdict | None:
@@ -1002,7 +1022,8 @@ class Gate:
                 effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
             if candidate in held:
                 effect = Effect.WRITE
-            rows = candidate.rows if candidate.remote else (effect.value,)
+            plain = effect == candidate.effect  # not judged as another class above
+            rows = candidate.rows if plain or candidate.remote else (effect.value,)
             for key in (*rows, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
                 uses_network = self.contained and rules.uses_network(candidate)

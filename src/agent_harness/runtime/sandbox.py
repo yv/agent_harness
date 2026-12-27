@@ -34,6 +34,7 @@ from deepagents.backends.protocol import ExecuteResponse
 
 from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_tables
 from agent_harness.permissions.registries import Reach, SettingsError
+from agent_harness.permissions.zones import only_ignored
 from agent_harness.runtime import forwarder
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
 from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_gradle
@@ -101,23 +102,6 @@ _TRIAL_IGNORED = (
     # The launcher of Java in /usr/bin, which finds the installed JDK without them.
     "com.apple.CoreServices.coreservicesd",
     "com.apple.DiskArbitration.diskarbitrationd",
-)
-# What tools write beside the source. Caches are never source; the others only count where git
-# ignores them and has no file in them.
-_CACHES = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis")
-_OUTPUTS = (
-    "build",
-    "dist",
-    "target",
-    "coverage",
-    "htmlcov",
-    ".next",
-    ".nuxt",
-    ".svelte-kit",
-    ".turbo",
-    ".gradle",
-    "node_modules/.cache",
-    "node_modules/.vite",
 )
 # Longer than nearly every read; a command that waits for something ends here.
 TRIAL_SECONDS = 30
@@ -266,23 +250,6 @@ def _lifted(limits: Limits, network: bool, interactive: bool, localhost: bool) -
     )
 
 
-def _git_paths(workspace: str, paths: list[str], *arguments: str) -> list[str]:
-    """What a git command with `-z` lists for `paths`."""
-    try:
-        done = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", *arguments],
-            cwd=workspace,
-            capture_output=True,
-            input="\0".join(paths),
-            text=True,
-            timeout=20,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return [line for line in done.stdout.split("\0") if line]
-
-
 def by_products(workspace: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """The directories for caches and build results in the directories above `paths`, whether
     they exist or not. Tools write them when they check the files at `paths`."""
@@ -292,18 +259,13 @@ def by_products(workspace: str, paths: tuple[str, ...]) -> tuple[str, ...]:
         while directory != workspace and directory.startswith(workspace + os.sep):
             directory = os.path.dirname(directory)
             above[directory] = None
-    caches = [f"{d}/{name}" for d in above for name in _CACHES]
-    outputs = [os.path.relpath(f"{d}/{name}", workspace) for d in above for name in _OUTPUTS]
-    if outputs:
-        # The slash says that it is a directory, also where it does not exist yet.
-        ignored = _git_paths(workspace, [f"{p}/" for p in outputs], "check-ignore", "--stdin", "-z")
-        outputs = [line.rstrip("/") for line in ignored]
-    if outputs:
-        tracked = _git_paths(workspace, [], "ls-files", "-z", "--", *outputs)
-        outputs = [p for p in outputs if not any(t.startswith(f"{p}/") for t in tracked)]
-    found = (*caches, *(f"{workspace}/{p}" for p in outputs))
-    # Not through a link, which could lead anywhere.
-    return tuple(p for p in found if os.path.realpath(p) == p)
+    names = default_tables().ephemeral
+    caches = [f"{d}/{name}" for d in above for name in names.caches]
+    outputs = [os.path.relpath(f"{d}/{name}", workspace) for d in above for name in names.outputs]
+    # Not through a link, which could lead anywhere. Git gives no answer about one either.
+    outputs = [p for p in outputs if os.path.realpath(f"{workspace}/{p}") == f"{workspace}/{p}"]
+    caches = [p for p in caches if os.path.realpath(p) == p]
+    return (*caches, *(f"{workspace}/{p}" for p in only_ignored(workspace, outputs)))
 
 
 def _narrowed(limits: Limits, only: tuple[str, ...] | None) -> Limits:
