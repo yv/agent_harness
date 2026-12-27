@@ -16,7 +16,8 @@ from agent_harness.bundle import Bundle
 from agent_harness.capabilities import McpConnections, load_capabilities
 from agent_harness.contracts import CONTRACTS, ExplorerTask, SubagentResult
 from agent_harness.models import ModelSet, exa_key
-from agent_harness.permissions import default_policy
+from agent_harness.permissions import CredentialSources, default_policy
+from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime import (
     HarnessContext,
     build_orchestrator,
@@ -25,6 +26,7 @@ from agent_harness.runtime import (
     session_sandbox,
     workspace_credentials,
 )
+from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.trace import TraceRecorder, git_commit, state_dir
 from agent_harness.trace.show import read_events, total_usage
@@ -97,6 +99,9 @@ async def run_orchestrator(ctx: HarnessContext, text: str) -> tuple[str, str]:
     session_id, config = new_session(
         ctx, "headless", permissions=ctx.permissions, **{"sandbox": False, **stamp}
     )
+    if ctx.secrets is not None and (kinds := ctx.secrets.kinds(text)):
+        print(f"harness: replaced a credential in the task ({', '.join(kinds)})", file=sys.stderr)
+        text = ctx.secrets.clean(text)
     graph = build_orchestrator(ctx, checkpointer=MemorySaver())
     ctx.emit("user_message", agent="orchestrator", thread_id=session_id, text=text)
     state = await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config)
@@ -115,6 +120,14 @@ def find_handoff(reference: str) -> Path | None:
         return as_path
     candidate = state_dir() / "handoffs" / f"{reference.removesuffix('.json')}.json"
     return candidate if candidate.is_file() else None
+
+
+def _filter(recorder: TraceRecorder, credentials: CredentialSources) -> CredentialFilter:
+    """The filter for one run, also in use for its trace."""
+    secrets = CredentialFilter(default_policy().tables.credentials)
+    learn_credentials(secrets, default_policy(), credentials)
+    recorder.clean = secrets.clean_tree
+    return secrets
 
 
 async def _add_capabilities(ctx: HarnessContext, connections: McpConnections) -> None:
@@ -150,7 +163,12 @@ async def replay_command(bundle: Bundle, args: Any, role_models: dict[str, str])
     task = CONTRACTS[bundle.subagents[name].input].model_validate(recorded["task"])
     recorder = TraceRecorder(prices=bundle.prices, base_meta=base_meta(bundle))
     ctx = HarnessContext(
-        bundle=bundle, models=models, cwd=cwd, recorder=recorder, exa_key=exa_key()
+        bundle=bundle,
+        models=models,
+        cwd=cwd,
+        recorder=recorder,
+        secrets=_filter(recorder, workspace_credentials(default_policy(), cwd)),
+        exa_key=exa_key(),
     )
     connections = McpConnections()
     try:
@@ -208,6 +226,7 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         models=models,
         cwd=cwd,
         recorder=recorder,
+        secrets=_filter(recorder, credentials),
         permissions=permissions,
         credentials=credentials,
         sandbox=sandbox,

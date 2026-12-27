@@ -179,6 +179,15 @@ only be allowed once. Commands that mask the values (`cut -d= -f1 .env`) are ord
 run in a sandbox where the machine has one, so that a wrong table entry cannot write. The API keys of
 the harness itself are not in the shell's environment.
 
+Credentials are also kept out of the conversation wherever they turn up: in a log, a test fixture, or a message you
+paste. API keys of the common providers, AWS and GitHub keys, private keys and the values of your own `.env` files are
+replaced by a placeholder such as `[credential: openrouter #41db]` before the model gets the text and before it is written to the
+trace. The same value has the same placeholder until the harness is restarted. This holds after you have allowed `cat .env` too: the model sees the names and that
+a value is there. It cannot write a placeholder into a file or a command, and it cannot send a credential to a website or an MCP server.
+The formats are in the section `credentials` of `commands.yaml`. A password without a known format that is in none of these files,
+or a key that is encoded, is not recognized. `harness eval` runs without the filter, so that results stay comparable.
+Traces from before the filter are cleaned by `harness trace scrub`.
+
 Scripts in the command line (`python3 -c`, `python3 - <<'EOF'`, `node -e`) and `sqlite3 FILE "select ..."` are classified by
 their text. One that only computes, reads files and prints is a `read`, and one that writes files whose
 paths are all known is a `write`. Anything that is not on the lists in `scripts.yaml` makes it `unknown`, and the request
@@ -334,6 +343,7 @@ uv run harness trace list
 uv run harness trace show <session-id-prefix> --events
 uv run harness trace replay <handoff-id>        # rerun a subagent on a recorded task
 uv run harness trace permissions                # what the shell policy does with recorded commands, and what followed a declined one
+uv run harness trace scrub                      # credentials in what earlier sessions stored; --apply replaces them
 ```
 
 `harness run` without `--subagent` runs the orchestrator. Nobody can be asked, so a
