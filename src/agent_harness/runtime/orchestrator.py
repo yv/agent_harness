@@ -23,6 +23,7 @@ from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
 from agent_harness.runtime.sandbox import can_check, can_try
+from agent_harness.runtime.secrets import CredentialMiddleware
 from agent_harness.runtime.shell import shell_backend
 from agent_harness.runtime.subagent import IMPLS, delegation_tool
 from agent_harness.runtime.web import web_tools
@@ -160,6 +161,7 @@ def build_orchestrator(
             text=bundle.orchestrator_check_in,
             emit=emit,
         ),
+        *([CredentialMiddleware(ctx.secrets)] if ctx.secrets else []),
         permissions,
         TodoListMiddleware(),
         # Takes the place of deepagents' own, which goes by the same name.

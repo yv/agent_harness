@@ -94,6 +94,8 @@ class CredentialRules:
     settings: tuple[str, ...] = ()
     keyed: tuple[str, ...] = ()
     variables: tuple[str, ...] = ()
+    # Name and pattern of what a credential looks like in a text (`permissions.secrets`).
+    formats: tuple[tuple[str, str], ...] = ()
     skip_dirs: frozenset[str] = frozenset()
     no_content: frozenset[str] = frozenset()
     silent: frozenset[str] = frozenset()
@@ -111,6 +113,7 @@ class CredentialRules:
             settings=tuple(data.get("settings") or ()),
             keyed=tuple(data.get("keyed") or ()),
             variables=tuple(data.get("variables") or ()),
+            formats=tuple((data.get("formats") or {}).items()),
             skip_dirs=frozenset(data.get("skip_dirs") or ()),
             no_content=frozenset(data.get("no_content") or ()),
             silent=frozenset(data.get("silent") or ()),

@@ -49,6 +49,7 @@ from agent_harness.permissions import (
 )
 from agent_harness.permissions.access import describe_access
 from agent_harness.permissions.registries import Reach
+from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime import (
     DEFAULT_MODE,
     MODES,
@@ -64,6 +65,7 @@ from agent_harness.runtime.permissions import leaves_sandbox
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.registries import Registries
 from agent_harness.runtime.sandbox import Sandbox
+from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.runtime.terminal import terminal_path
 from agent_harness.tools.web import WEB_TOOLS
@@ -135,6 +137,9 @@ class HarnessServer(AgentServerACP):
         self._policy = policy or default_policy()
         self._default_profile = bundle.profile(profile).name
         self._recorder = recorder
+        self._secrets = CredentialFilter(self._policy.tables.credentials)
+        if recorder is not None:
+            recorder.clean = self._secrets.clean_tree
         self._model_overrides = models
         self._handoff_dir = handoff_dir
         self._history_dir = history_dir
@@ -194,6 +199,7 @@ class HarnessServer(AgentServerACP):
     def _workspace(self, cwd: str) -> _Workspace:
         if cwd not in self._workspaces:
             credentials = workspace_credentials(self._policy, cwd)
+            learn_credentials(self._secrets, self._policy, credentials)
             sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True)
             env = shell_env()
             path = terminal_path(cwd, env) or env.get("PATH", "")
@@ -213,6 +219,7 @@ class HarnessServer(AgentServerACP):
             policy=self._policy,
             credentials=workspace.credentials,
             sandbox=workspace.sandbox,
+            secrets=self._secrets,
             registries=workspace.registries,
             approver=self,
             session_mode=self,
@@ -325,7 +332,14 @@ class HarnessServer(AgentServerACP):
                 f"`{missing[0]}=...` in `{env_file()}`, then start a new session.",
             )
             return PromptResponse(stop_reason="end_turn")
+        prompt, kinds = self._without_credentials(prompt)
         notices = self._notices.pop(session_id, ())
+        if kinds:
+            note = (
+                f"A credential in your message ({', '.join(kinds)}) was replaced by a placeholder, "
+                "and the model does not get it. If a program needs it, put it into `.env`."
+            )
+            notices = (*notices, note)
         if notices:
             await self._log_text(session_id, "\n".join(f"- {n}" for n in notices) + "\n\n")
         self._stopped.pop(session_id, None)
@@ -349,6 +363,25 @@ class HarnessServer(AgentServerACP):
         usage = self._recorder.usage(session_id) if self._recorder else {}
         self._emit(session_id, "turn_end", stop_reason=response.stop_reason, usage=usage)
         return response
+
+    def _without_credentials(self, prompt: list) -> tuple[list, tuple[str, ...]]:
+        """The blocks of a prompt with placeholders, and the kinds of what was replaced."""
+        kinds: dict[str, None] = {}
+
+        def cleaned(block: Any) -> Any:
+            text = getattr(block, "text", None)
+            if not isinstance(text, str) or not (found := self._secrets.kinds(text)):
+                return block
+            kinds.update(dict.fromkeys(found))
+            return block.model_copy(update={"text": self._secrets.clean(text)})
+
+        blocks = []
+        for block in prompt:
+            resource = getattr(block, "resource", None)  # a file that the user attached
+            if resource is not None:
+                block = block.model_copy(update={"resource": cleaned(resource)})
+            blocks.append(cleaned(block))
+        return blocks, tuple(kinds)
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
         self._emit(session_id, "cancel")
