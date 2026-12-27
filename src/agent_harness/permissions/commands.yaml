@@ -409,12 +409,23 @@ runners:
   tsc: {runner: true}
   eslint: {runner: true}
   make: {runner: true, options: {-C: unknown, --directory: unknown, -f: unknown, --file: unknown, --makefile: unknown}}
-  npm: &npm
+  npm:
     subcommands:
       test: {runner: true}
       run: {runner: true}
-  pnpm: *npm
-  yarn: *npm
+      ls: {effect: read}
+      list: {effect: read}
+      why: {effect: read}
+      explain: {effect: read}
+      -v: {effect: read}
+      --version: {effect: read}
+  # Not even `pnpm ls` and `pnpm -v` are reads: `pnpm` and `yarn` may first fetch and start the version
+  # that the project names.
+  pnpm: &pnpm
+    subcommands:
+      test: {runner: true}
+      run: {runner: true}
+  yarn: *pnpm
   # `npx` downloads a package that is not installed, so only named tools are listed.
   npx:
     subcommands:
@@ -447,6 +458,7 @@ access:
   network:
     [curl, wget, ssh, scp, sftp, rsync, glab, nc, git push, git fetch, git pull, git clone,
      git ls-remote, npm audit, npm view, npm info, npm show, npm outdated, npm search, npm publish, npm install, npm i, npm add, npm update, pnpm add, pnpm publish,
+     pnpm audit, pnpm view, pnpm info, pnpm show, pnpm outdated,
      yarn add, uv add, uv publish, uv pip, pip install, pip3 install, python -m pip,
      python3 -m pip, brew, cargo publish, cargo install, docker, podman, kubectl, aws, gcloud, az]
   # Fetch what a lock file or manifest of the project names: get the network without a question,
@@ -458,6 +470,20 @@ access:
     pnpm install: [--frozen-lockfile, --ignore-scripts, --silent, --prefer-offline, --prod]
     yarn install: [--frozen-lockfile, --immutable, --ignore-scripts, --silent]
     uv sync: [--frozen, --locked, --dev, --no-dev, --all-extras, --all-groups, --all-packages, -q, --quiet]
+  # Ask the package index something and change nothing: the network without a question too, and no
+  # credential file. `options` as above; `arguments` is what every other word has to match as a whole.
+  # A package name with a version and the names of fields, but no address, directory or variable.
+  lookups:
+    npm audit: {options: [--json, --omit=dev, --production, --audit-level=low, --audit-level=moderate, --audit-level=high, --audit-level=critical]}
+    pnpm audit: {options: [--json, --prod, -P, --dev, -D, --audit-level=low, --audit-level=moderate, --audit-level=high, --audit-level=critical]}
+    npm view: &view {options: [--json], arguments: '(@[a-z0-9][\w.-]*/)?[A-Za-z0-9][\w.-]*(\[\d+\])?(@[\w.^~<>=*|+-]+)?'}
+    npm info: *view
+    npm show: *view
+    pnpm view: *view
+    pnpm info: *view
+    pnpm show: *view
+    npm outdated: &outdated {options: [--json, --long], arguments: '(@[a-z0-9][\w.-]*/)?[A-Za-z0-9][\w.-]*'}
+    pnpm outdated: *outdated
   # May run twice: after a failure in the sandbox the user is asked to allow a second run.
   # Patterns. Any other command is given back to the agent, which decides what to repeat.
   repeatable:

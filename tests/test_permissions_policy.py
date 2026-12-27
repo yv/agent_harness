@@ -391,6 +391,23 @@ def _contained(mode="accept_edits"):
         ("npm install left-pad", "ask", set(), ()),
         ("npm ci $X", "ask", set(), ()),
         ("npm() { ./x; }; npm ci", "ask", set(), ()),
+        # So do questions to the package index, about packages that the text names.
+        ("cd web && npm audit --json 2>&1 | head -50", "allow", {"network"}, ("npm audit",)),
+        ("pnpm audit --prod", "allow", {"network"}, ("pnpm audit",)),
+        ("npm view next@16.5.3 peerDependencies --json", "allow", {"network"}, ("npm view",)),
+        ("npm view '@types/node@^22' version", "allow", {"network"}, ("npm view",)),
+        ("npm outdated", "allow", {"network"}, ("npm outdated",)),
+        ("npm audit && npm test", "ask", {"network"}, ("npm audit", "npm test")),
+        ("npm audit fix", "ask", set(), ()),
+        ("pnpm audit --fix", "ask", set(), ()),
+        ("npm audit --registry=http://x", "ask", set(), ()),
+        ('npm view "$KEY"', "ask", set(), ()),
+        ("npm view $(cat notes.txt)", "ask", set(), ()),
+        ("npm view next@$V", "ask", set(), ()),
+        ("npm view http://x/y.tgz", "ask", set(), ()),
+        ("npm view ./package", "ask", set(), ()),
+        ("npm view owner/repo", "ask", set(), ()),
+        ("npm view next --registry http://x", "ask", set(), ()),
     ],
 )
 def test_what_a_command_starts_with(command, decision, access, keys):
@@ -398,9 +415,33 @@ def test_what_a_command_starts_with(command, decision, access, keys):
     assert (verdict.decision, verdict.access, verdict.access_keys) == (decision, access, keys)
 
 
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [
+        ('npm audit 2>&1 | tail; echo "exit=$?"', "allow"),
+        ('npm ci; echo "exit=$?"', "allow"),
+        ("export PATH=/opt/node/bin:$PATH && npm audit", "allow"),
+        ("export PATH=/opt/other/bin:$PATH && npm audit", "ask"),
+        ("export PATH=/opt/node/bin:$PATH A=1 && npm audit", "ask"),
+        ("export npm_config_registry=http://x; echo a=b; npm audit", "ask"),
+        ("echo $(export A=1); export 'A=1'; npm audit", "ask"),
+        ("export NODE_PATH=/opt/node/bin; npm audit", "ask"),
+    ],
+)
+def test_a_line_that_sets_a_variable_gives_no_network(command, decision):
+    gate = default_policy().orchestrator_gate(
+        "accept_edits", "/ws", contained=True, path="/opt/node/bin:/usr/bin:/bin"
+    )
+    verdict = gate.check(command)
+    assert (verdict.decision, verdict.access) == (
+        decision,
+        {"network"} if decision == "allow" else verdict.access,
+    )
+
+
 def test_installers_and_network_commands_without_a_sandbox_are_as_before():
     policy = default_policy()
-    for command in ("npm ci", "uv sync"):
+    for command in ("npm ci", "uv sync", "npm audit", "npm view next"):
         assert policy.orchestrator_gate("accept_edits", "/ws").check(command).decision == "ask"
         assert policy.orchestrator_gate("strict", "/ws").check(command).decision == "refuse"
         assert _contained("ask").check(command).decision == "ask"

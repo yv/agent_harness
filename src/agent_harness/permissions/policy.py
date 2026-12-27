@@ -559,7 +559,7 @@ class Gate:
                 p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE)
                 or p.effect == Effect.WRITE
                 or access.uses_network(p)
-                or access.is_installer(p)
+                or access.gets_network(p)
                 for p in result.parts
             )
         )
@@ -800,7 +800,7 @@ class Gate:
     ) -> Verdict:
         """The sandbox for a line whose code the mode runs without a question.
 
-        The limits hold for the line as a whole. So an installer gets the network by itself
+        The limits hold for the line as a whole. So an installer or a lookup gets the network by itself
         only if nothing else in the line runs code or sets a variable.
         """
         code = tuple(p for p in result.parts if runs_code(p))
@@ -811,8 +811,8 @@ class Gate:
         code = tuple(p for p in code if p not in stops) or code
         verdict = replace(verdict, code=code)
         wants = requested
-        if any(self.policy.access.is_installer(p) for p in code):
-            alone = all(self.policy.access.is_installer(p) for p in code)
+        if any(self.policy.access.gets_network(p) for p in code):
+            alone = all(self.policy.access.gets_network(p) for p in code)
             if alone and not sets_variables(result):
                 verdict = replace(verdict, access=frozenset({NETWORK}))
             else:
@@ -953,7 +953,7 @@ class Gate:
         rules = self.policy.access
         for candidate in result.parts:
             effect = candidate.effect
-            if self.contained and effect == Effect.UNKNOWN and rules.is_installer(candidate):
+            if self.contained and effect == Effect.UNKNOWN and rules.gets_network(candidate):
                 effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
             if candidate in held:
                 effect = Effect.WRITE

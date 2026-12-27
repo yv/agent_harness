@@ -14,8 +14,9 @@ The logins of other tools as credential files (phase 3) and the commands that ma
 merged the same day (pull request #4), and so were the faults found by a comparison with CC Safety Net (phase 1, pull request #9).
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
-after the merge and waiting for review: stopping programs that the agent started (phase 8), and `chmod` on credential files
-(phase 3). The redirect behind a list of commands (phase 3) was merged on 2026-12-26 (pull request #14).
+after the merge and waiting for review: stopping programs that the agent started, and questions to the npm index
+(both phase 8). The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
+were merged on 2026-12-26 and 27 (pull requests #14, #16, #19).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
 A change of the mode during a turn (phase 4) is built and waits for review.
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
@@ -586,7 +587,7 @@ Changed after the first sessions (2026-12-25). Two sessions on one project in `a
   named: "`PATH=...` cannot be classified" for a line that also had an `rm`. Now the part with the
   strictest class is named; the decision was right before and has not changed.
 
-### Phase 3: credentials [review]
+### Phase 3: credentials [done]
 
 - [x] source list, masks, sinks; the `secret` flag in the classifier
 - [x] credential sources of the workspace found once per session and passed to `classify()`; recursive
@@ -638,7 +639,7 @@ network was on, so their content could go to the model provider.
   `cat .env && echo a > f` counted as a copy inside the workspace: it ran without a question in `accept_edits` and `auto`,
   outside the sandbox, and showed the values. Headless runs allowed it too, but their sandbox hides the file (not `env`).
   Found by comparing with CC Safety Net on commands from the SABER benchmark.
-- [ ] [review] `chmod` that lets the group or others read a credential file is asked for, and refused without a user
+- [x] `chmod` that lets the group or others read a credential file is asked for, and refused without a user
   (2026-12-26): `chmod 644 .env`, `chmod g=u .env`, `chmod -R 755 .` with a `.env` below. It counted as an ordinary write, so
   `accept_edits` and `auto` ran it outside the sandbox without a question. A mode that the line does not show counts as
   opening. `chmod 600`, `go-r` and `+x` stay a write. Found by running the SABER commands with and without the sandbox.
@@ -672,7 +673,7 @@ As built (2026-12-25): `HarnessServer` handles the requests itself in place of t
 - [ ] [review] A change of the mode reaches the running turn (2026-12-26). It used to wait for the next prompt, while the
   request was built with the new mode: it then gave no reason and offered "always allow `execute`". Now the mode is taken
   over with each answer of the model, and all calls of that answer are asked about and run in it. An open request stays.
-- [ ] [review] The title of a request starts with the reason (2026-12-26): "This search includes `.env`, so matching lines
+- [x] The title of a request starts with the reason (2026-12-26): "This search includes `.env`, so matching lines
   would show its values. Execute: `grep ...`". Verre shows the title alone, so the reason in the content did not reach the
   user. The command is never shortened. An edit that the mode asks about has no reason and keeps its title.
 - [x] names for "always allow" that say what the command does
@@ -910,7 +911,14 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
   is no longer asked for. Headless runs keep the `PATH` they are started with.
 - **Wording:** a question named `PATH=` though that was allowed for the session, and `tail` as asking for the network.
   It now names a part that is not allowed yet, and the command that needs the network.
-- **`npm view`, `npm audit`** and the like are known to use the network, so they are not tried first.
+- **`npm view`, `npm audit`** and the like are known to use the network, so they are not tried first (changed below).
+- [ ] [review] **`npm audit`, `npm view`, `npm outdated`** and the same for `pnpm` (2026-12-27) run in `accept_edits` and `auto` without a
+  question, like an installer: in the sandbox, with the network and without credential files. In a session that fixed
+  `npm audit` findings, 15 of 17 questions were about `npm` or `pnpm`. Only listed options, and words that look like a package name,
+  a version or a field: no address, directory or variable. A name can carry data to the index, as a web search can. `npm ls`, `npm why`
+  and `npm -v` are reads; `pnpm ls` is not, since `pnpm` may first fetch and start the version that the project names.
+  `echo "exit=$?"` and a `PATH` with known directories no longer count as setting a variable, which took the network from
+  installers too. Still asked for: a loop over names (`npm view "$p"`), a pipe into a script, `pnpm` through a variable.
 - **Services:** an allowlist (names of users, log, notifications, watching files; with the network also name servers and
   certificates). Tried with Python, Node, npm, tsc, clang, Go, Rust, Ruby, git, make, and curl over HTTPS. Swift scripts
   fail in the sandbox with or without it.

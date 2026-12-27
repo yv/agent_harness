@@ -195,7 +195,8 @@ Without a sandbox accepted scripts run too, but one that reads such a file is as
 Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`) also run in the sandbox: no network
 except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
 are asked whether it may run again with it, once or for the session. `npm ci`, `uv sync` and similar get the network
-without a question, but no credentials. Which commands get what is in the section `access` of `commands.yaml`.
+without a question, but no credentials, and so do questions to the package index about packages named in the
+command (`npm audit`, `npm view next version`). Which commands get what is in the section `access` of `commands.yaml`.
 
 What the harness knows about programs that work with a service elsewhere comes from plugins; `gh` and `hf` have one. Commands that
 only look something up run without a question and with the login of the tool, outside the sandbox, and `hf download` does where the

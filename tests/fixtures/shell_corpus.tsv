@@ -116,6 +116,9 @@ write	git reset	git reset HEAD a.py
 write	git branch	git branch feature
 write	runner: pytest	pytest -q tests
 write	runner: make	make test
+read	npm -v	npm -v
+read	npm ls	npm ls --depth=0
+read	npm why	npm why esbuild
 write	runner: npm run	npm run lint
 write	runner: npx tsc	npx tsc --noEmit
 write	runner: tsc	./node_modules/.bin/tsc --noEmit
@@ -331,7 +334,10 @@ unknown	git remote	git remote add x y
 unknown	not in the tables	git $SUB
 unknown	not in the tables	npm install
 unknown	not in the tables	npx next dev
-unknown	npm	npm -v
+unknown	not in the tables	pnpm ls --depth 0
+unknown	pnpm	pnpm -v
+unknown	not in the tables	npm audit
+unknown	not in the tables	npm view next version
 unknown	make -C	make -C /tmp
 unknown	uv run	uv run -m http.server
 unknown	arithmetic	(( x++ ))

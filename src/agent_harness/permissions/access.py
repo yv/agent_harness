@@ -26,37 +26,64 @@ OUTSIDE = "outside"
 ACCESS = (NETWORK, CREDENTIALS, OUTSIDE)
 
 _ASSIGNMENT = re.compile(r"(?:^|[\s;&|({\"'])[A-Za-z_]\w*\+?=")
+_PATH = re.compile(r"(?<![\w-])PATH=")
 _NEW_FILE = re.compile(r"\d*&?>(?!>)")
+
+
+@dataclass(frozen=True)
+class Lookup:
+    """A command that only asks a package index something."""
+
+    options: frozenset[str] = frozenset()
+    arguments: re.Pattern[str] | None = None
+
+    @classmethod
+    def from_dict(cls, name: str, data: dict[str, Any]) -> Lookup:
+        extra = set(data) - {"options", "arguments"}
+        if extra:
+            raise ValueError(f"access: lookups: {name}: unknown keys {sorted(extra)}")
+        pattern = data.get("arguments")
+        return cls(frozenset(data.get("options") or ()), re.compile(pattern) if pattern else None)
+
+    def accepts(self, word: str) -> bool:
+        return word in self.options or bool(self.arguments and self.arguments.fullmatch(word))
 
 
 @dataclass(frozen=True)
 class AccessRules:
     network: tuple[str, ...] = ()
     installers: dict[str, frozenset[str]] = field(default_factory=dict)
+    lookups: dict[str, Lookup] = field(default_factory=dict)
     repeatable: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AccessRules:
-        extra = set(data) - {"network", "installers", "repeatable"}
+        extra = set(data) - {"network", "installers", "lookups", "repeatable"}
         if extra:
             raise ValueError(f"access: unknown keys {sorted(extra)}")
         return cls(
             network=tuple(data.get("network") or ()),
             installers={k: frozenset(v or ()) for k, v in (data.get("installers") or {}).items()},
+            lookups={
+                k: Lookup.from_dict(k, v or {}) for k, v in (data.get("lookups") or {}).items()
+            },
             repeatable=tuple(data.get("repeatable") or ()),
         )
 
-    def is_installer(self, part: Part) -> bool:
-        """The text itself is compared, so an assignment or a wrapper in front, an argument
+    def gets_network(self, part: Part) -> bool:
+        """Whether the part is a listed installer or lookup, which has the network without a
+        question. The text itself is compared, so an assignment or a wrapper in front, an argument
         that is not literal and an option that is not listed all make it an ordinary command."""
         try:
             words = shlex.split(part.text)
         except ValueError:
             return False
+        accepted = {name: options.__contains__ for name, options in self.installers.items()}
+        accepted |= {name: lookup.accepts for name, lookup in self.lookups.items()}
         return any(
             words[: len(name.split())] == name.split()
-            and all(word in options for word in words[len(name.split()) :])
-            for name, options in self.installers.items()
+            and all(map(accepts, words[len(name.split()) :]))
+            for name, accepts in accepted.items()
         )
 
     def uses_network(self, part: Part) -> bool:
@@ -65,7 +92,7 @@ class AccessRules:
         key = part.key or ""
         if key == LOCAL_CURL:
             return False
-        return not self.is_installer(part) and any(
+        return not self.gets_network(part) and any(
             key == name or key.startswith(name + " ") for name in self.network
         )
 
@@ -122,8 +149,17 @@ def only_scripts(result: Classification) -> bool:
 
 
 def sets_variables(result: Classification) -> bool:
-    """Whether the line may set a variable (an index address, say) for the commands in it."""
-    return bool(_ASSIGNMENT.search(result.command))
+    """Whether the line may set a variable (an index address, say) for the commands in it.
+
+    Not what `echo` prints (`echo "exit=$?"`), nor a `PATH` that only has directories that were in
+    it already: the classifier leaves no part for one."""
+    text = result.command
+    for part in result.parts:
+        if part.key == "echo" and part.effect == Effect.READ:
+            text = text.replace(part.text, " ")
+    if not any(part.key == "PATH=" for part in result.parts):
+        text = _PATH.sub(" ", text)
+    return bool(_ASSIGNMENT.search(text))
 
 
 def keys_of(parts: Iterable[Part]) -> tuple[str, ...]:
