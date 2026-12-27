@@ -394,6 +394,7 @@ class PermissionMiddleware(AgentMiddleware):
             result="ok" if trial.clean else "stopped",
             reason=None if trial.clean else trial.reason,
             denied=trial.denied,
+            check=trial.check,
         )
         if trial.clean:
             event = {"tool": call["name"], **verdict.event()}
@@ -408,7 +409,7 @@ class PermissionMiddleware(AgentMiddleware):
             return self._refuse(request, verdict)
         if self.approver.allowed_before(call, verdict):
             return None
-        trial = Trial()
+        trial = Trial(check=verdict.check)
         with shell_access(ShellAccess(trial=trial)):
             result = await handler(self._without_access(request))
         self._tried(request, verdict, trial)

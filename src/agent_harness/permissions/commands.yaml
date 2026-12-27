@@ -62,6 +62,10 @@ ephemeral:
     - .gradle
     - node_modules/.cache
     - node_modules/.vite
+    # Files, for which the same holds.
+    - .coverage
+    - .eslintcache
+    - tsconfig.tsbuildinfo
   not_below: [.git, node_modules, .venv, venv, site-packages]
 
 # Redirect targets that change nothing.

@@ -496,6 +496,7 @@ class _Stage:
 
 # Runners that a project has as a file of its own, usually in its root.
 _PROJECT_SCRIPTS = ("gradlew",)
+TO_TEMPORARY = "redirect to a temporary file"
 # In the rule of a move that only looks harmless: `mv data /tmp/x`, then `rm -rf /tmp/x`.
 _TO_EPHEMERAL = "into a directory whose files may be deleted without a question"
 
@@ -1378,7 +1379,7 @@ class _Walker:
             part = Part(
                 text,
                 Effect.WRITE,
-                "redirect to a temporary file",
+                TO_TEMPORARY,
                 flags,
                 confined=False,
                 key="> FILE",

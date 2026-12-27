@@ -109,11 +109,11 @@ class AccessRules:
             or p.untainted == Effect.READ
             or is_assignment(p)
             or _NEW_FILE.match(p.text)
-            or self._repeats(p)
+            or self.repeats(p)
             for p in result.parts
         )
 
-    def _repeats(self, part: Part) -> bool:
+    def repeats(self, part: Part) -> bool:
         if _is_gradle(part):
             return True  # only with tasks from the list, in any combination
         key = (part.key or "").removeprefix("uv run ")

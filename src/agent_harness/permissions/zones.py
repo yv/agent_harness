@@ -35,6 +35,22 @@ class EphemeralNames:
             not_below=frozenset(data.get("not_below") or ()),
         )
 
+    def directory_of(self, relative: str, *, in_packages: bool = False) -> tuple[str, bool] | None:
+        """The outermost directory in `relative` that has one of the names, and whether it is a
+        cache. `in_packages`: also a cache among installed packages."""
+        parts = relative.split("/")
+        packages = False
+        for i in range(1, len(parts) + 1):
+            if _ends_with(parts[:i], self.caches) and (in_packages or not packages):
+                return "/".join(parts[:i]), True
+            if _ends_with(parts[:i], self.outputs):
+                # `node_modules/.cache`, but not `node_modules/pkg/dist`.
+                named = max(len(n.split("/")) for n in self.outputs if _ends_with(parts[:i], (n,)))
+                if not any(p in self.not_below for p in parts[: i - named]):
+                    return "/".join(parts[:i]), False
+            packages = packages or parts[i - 1] in self.not_below
+        return None
+
 
 class Zones(Protocol):
     """What the classifier asks about a path. All paths are absolute and normalized."""
@@ -74,18 +90,11 @@ class DiskZones:
         parent = os.path.dirname(path)
         if os.path.islink(path) or os.path.realpath(parent) != self._as_real(parent):
             return False
-        parts = relative.split("/")
-        for i in range(1, len(parts) + 1):
-            if parts[i - 1] in self.names.not_below and not _ends_with(
-                parts[: i + 1], self.names.outputs
-            ):
-                return False
-            directory = "/".join(parts[:i])
-            if _ends_with(parts[:i], self.names.caches):
-                return self._is_cache(directory)
-            if _ends_with(parts[:i], self.names.outputs):
-                return self._is_output(directory)
-        return False
+        found = self.names.directory_of(relative)
+        if found is None:
+            return False
+        directory, is_cache = found
+        return self._is_cache(directory) if is_cache else self._is_output(directory)
 
     def only_caches(self, start: str, name: str) -> bool:
         relative = _below(self.workspace, start, itself=True)

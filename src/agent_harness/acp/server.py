@@ -619,7 +619,12 @@ class HarnessServer(AgentServerACP):
                 self._gate(session_id),
                 call["id"],
                 {**call, "description": question.reason},
-                f"Tried read-only first, and stopped: {tried}.",
+                (
+                    "Tried first where it can only write caches and build output, and discarded: "
+                    if question.check
+                    else "Tried read-only first, and stopped: "
+                )
+                + f"{tried}.",
             )
 
 

@@ -41,6 +41,7 @@ from agent_harness.permissions.classifier import (
     PROTECTED,
     SECRET,
     TABLES_PATH,
+    TO_TEMPORARY,
     Classification,
     ClassifierConfig,
     Effect,
@@ -176,6 +177,7 @@ class Policy:
         writable: tuple[str, ...] | None = None,
         contained: bool = False,
         trial: bool = False,
+        checks: bool = False,
         path: str = "",
         unsandboxed: tuple[str, ...] = (),
         targets: Callable[[str], Targets | None] | None = None,
@@ -192,6 +194,7 @@ class Policy:
             writable=writable,
             contained=contained,
             trial=trial,
+            checks=checks,
             path=path,
             unsandboxed=unsandboxed,
             targets=targets,
@@ -262,6 +265,8 @@ class Verdict:
     # The question can wait: nothing in the line is known to do more than read, so it can be
     # tried where it cannot do more.
     trial: bool = False
+    # Such a try may write what can be made again: caches and build output. For tests and linters.
+    check: bool = False
     # A read that has to run outside the sandbox. If it is asked for, that is why.
     outside: bool = False
 
@@ -514,6 +519,9 @@ class Gate:
     contained: bool = False
     # Commands that cannot be classified are tried read-only before the user is asked.
     trial: bool = False
+    # Tests and linters are run where they can only write caches and build output, before the user
+    # is asked, in the mode that asks for writes.
+    checks: bool = False
     # `PATH` of the shell that runs the commands.
     path: str = ""
     # Reads that give no result, or a wrong one, in the sandbox of this session, by their key.
@@ -567,7 +575,34 @@ class Gate:
             verdict = self._decide(result, requested)
         if verdict.decision == Decision.ASK and not requested and self._may_only_read(result):
             return replace(verdict, trial=True)
+        if verdict.decision == Decision.ASK and not requested and self._is_check(result):
+            return replace(verdict, trial=True, check=True)
         return verdict
+
+    def _is_check(self, result: Classification) -> bool:
+        """Whether the line runs tests, a linter or a build, and otherwise only reads. It has to be
+        one that can run twice: if it writes more than it may, the user is asked and it starts
+        again."""
+        access = self.policy.access
+
+        def is_runner(part: Part) -> bool:
+            return part.effect == Effect.WRITE and runs_code(part) and access.repeats(part)
+
+        return (
+            self.checks
+            and result.effect == Effect.WRITE
+            and not result.flags
+            and not _BACKGROUND.search(result.command)
+            and any(is_runner(p) for p in result.parts)
+            and all(
+                (p.effect == Effect.READ or p.ephemeral or is_runner(p) or p.rule == TO_TEMPORARY)
+                and p.remote is None
+                and not access.uses_network(p)
+                and not access.is_installer(p)
+                for p in result.parts
+            )
+            and self._needs_outside(result) is None
+        )
 
     def _may_only_read(self, result: Classification) -> bool:
         """Whether trying the line read-only makes sense. A line with a part that is known to

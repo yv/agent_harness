@@ -157,7 +157,8 @@ when the tables cannot tell), and the mode decides what is asked:
 | file edits | ask | run | run |
 | `read` commands (`grep`, `ls`, `git status`) | run | run | run |
 | making and deleting files that can be made again (`rm -rf build`, `rm -r __pycache__`, `rm /tmp/x`) | run | run | run |
-| `write` commands (`mkdir`, `git commit`, `pytest`) | ask | run | run |
+| tests, linters and builds (`pytest`, `ruff check`, `npm run build`) | try, then ask | run | run |
+| other `write` commands (`mkdir`, `git commit`, `python3 main.py`) | ask | run | run |
 | `unknown` commands (`python -c` with `subprocess`, `./script.sh`) | try, then ask | try, then ask | run |
 | `destructive` commands (`rm`, `mv data /tmp/x`, `git reset --hard`, a script that calls `os.remove`, a write outside the workspace and `/tmp`) | ask | ask | ask |
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
@@ -165,6 +166,9 @@ when the tables cannot tell), and the mode decides what is asked:
 | those that change something there, or are not listed (`gh pr merge`, `gh pr view --web`) | ask | ask | ask |
 | other commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
 | anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`), or takes one out of protection (`mv .env notes.txt`) | ask | ask | ask |
+
+In `Ask`, tests, linters and builds are tried first where only files that can be made again stay changed. If they change anything else, or
+lack the network, nothing of it is kept and you are asked. This needs macOS, or Linux with `bwrap` 0.11 or later; elsewhere you are asked at once.
 
 Files that can be made again are caches (`__pycache__`, `.pytest_cache`, ...) without tracked files, build directories (`build`, `dist`, `target`, ...) that git
 ignores with everything in them, by a rule that is committed, and files below `/tmp`. `node_modules` and `.venv` are not among them: use `npm ci` or `uv sync`.
@@ -198,7 +202,7 @@ Without a sandbox accepted scripts run too, but one that reads such a file is as
 Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`) also run in the sandbox: no network
 except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
 are asked whether it may run again with it, once or for the session. Which commands get what is in the section `access` of `commands.yaml`.
-In `ask` mode you are asked before they start, and a yes lets them write, in the same sandbox; anything more is a second question.
+In `ask` mode a yes lets them write, in the same sandbox; anything more is a second question. Tests, linters and builds are tried before you are asked, as described above.
 The build and test tasks of Gradle (`./gradlew build`) run there as well, with a Gradle home of their own for the session: it has your installed
 distributions and downloaded dependencies, but not your `gradle.properties` or `init.d`. If a dependency, a plugin or a version of Gradle is missing, you are
 asked whether the build may reach the package registries, through the gateway described below.

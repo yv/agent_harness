@@ -9,7 +9,7 @@ related: [shell_permissions_concept.md, infrastructure_plugins_concept.md, worke
 # Zones for permission decisions
 
 Status: written on 2026-12-27. The user decided Q1, Q4 and Q5 the same day; Q2 is open, and Q3 (one file for zones and environments) waits for review. Phase 1, the local
-zones without configuration, is built and tested on Linux and waits for review and for a test on macOS. The other phases are not started: Kubernetes is put off until there is a
+zones without configuration, and phase 2, tests and linters in `ask`, are built and tested on Linux and wait for review and for a test on macOS. The other phases are not started: Kubernetes is put off until there is a
 cluster to try it on, and AWS gets a proposal of its own that also covers Terraform and CDK. "What was tried" describes the policy before phase 1.
 
 ## Problem
@@ -312,10 +312,28 @@ As built (2026-12-27):
 - **Found on the way:** `rm -rf` on a directory below `/tmp` that contains the workspace counted as removing temporary files, and ran in `accept_edits` and `auto`. Fixed.
 - **Asked for that was not before:** `cat .env > copy.txt`, which phase 3 of `shell_permissions_concept.md` let pass as a copy inside the workspace.
 
-### Phase 2: checks in `ask` [todo]
+### Phase 2: checks in `ask` [review]
 
-- [ ] runners with only ephemeral zones writable (macOS); a longer limit than the 30 seconds of a trial
-- [ ] [open] Linux: an overlay where `bwrap` offers it, otherwise the question as today
+- [ ] [review] Linux: on an overlay, where `bwrap` offers it (0.11 or later), otherwise the question as today
+- [ ] [review] macOS: on the read-only trial of phase 8, with ephemeral zones writable. Written, not tried
+- [ ] test on macOS, by the user
+
+As built (2026-12-27), `runtime/checks.py`:
+
+- **What counts as a check:** a line in which every part is a read, an ephemeral change, a redirect to `/tmp`, or a runner on the list of commands that can run twice (`access.repeatable`: `pytest`, `ruff`,
+  `tsc`, `npm run test`, `make build`, ...). `python3 main.py`, `npm run dev` and installers are asked for as before.
+- **Linux:** the command sees its changes, the workspace does not. Afterwards the harness looks at what is in the overlay. If all of it belongs to ephemeral zones it is taken over, deletions included, and the
+  output is the result. Otherwise everything is dropped, and the user is asked with the name of a file that changed. A file that was only opened or touched does not count.
+- **macOS:** the command is stopped at the first denied write, as in a trial. `/tmp` and servers on this machine are allowed.
+- **No result either** if the output shows that the network, a credential file or a server outside the sandbox was missing. A failed test is a result.
+- **After a yes the command starts again,** in the sandbox, where it may write to the workspace (phase 2 of [java_projects_concept.md](java_projects_concept.md)). A long test run that writes a file at its end therefore runs twice.
+- **The time limit** is that of the command, not the 30 seconds of a trial.
+- **`.coverage`, `.eslintcache` and `tsconfig.tsbuildinfo`** joined the build output: single files, for which git has to agree in the same way.
+- **The machine decides once:** a probe writes a cache and another directory, and checks are only used if the first stays and the second does not. Ubuntu 24.04 has `bwrap` 0.9, so there the question stays.
+- **Limit:** on an overlay an existing directory cannot be renamed, only copied. A tool that reports this costs a question.
+
+Tried with `bwrap` 0.11.0 on this repository: `uv run pytest`, `uv run ruff check`, `uv run ruff format` with nothing to change, and `compileall` ran without a question; `uv build` was stopped, since this repository
+does not ignore `dist/`.
 
 ### Phase 3: `zones.yaml` for local paths [todo]
 
