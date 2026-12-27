@@ -98,8 +98,12 @@ both itself.
 - In `ask` mode you are asked once per worker, with its files, check and goal. Its edits in these files are then not asked for. In the
   other modes there is no question.
 - The file tools and the sandbox refuse to write anything else in the project, `.git` included. Its shell has no network, and a
-  command you would be asked about, such as `rm`, is refused. That holds for the check too: one that writes elsewhere, like a build,
-  needs that directory among the files.
+  command you would be asked about, such as `rm`, is refused. That holds for the check too.
+- Its shell and the check can also write caches (`__pycache__`, `.pytest_cache` and the like) and the usual build directories
+  (`build`, `dist`, `target`, ...) in the directories above its files, the latter only where git ignores them. On Linux a build directory
+  has to exist already. A tool that writes elsewhere needs that directory among the files.
+- It cannot read `.env`. So that tests do not stop there, `load_dotenv()` does nothing in its shell (`python-dotenv` 1.2 or later). A
+  test that needs a value from `.env` fails for the worker; the orchestrator can run it.
 - Without a sandbox its shell only reads, and the orchestrator runs the check.
 
 The settings are in `harness/subagents/worker/`. To do without it, take it out of `subagents` in `harness/harness.yaml` and out of

@@ -3,7 +3,7 @@ title: Automatic permission checks for shell commands
 kind: concept
 status: active
 created: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 # Automatic permission checks for shell commands
 

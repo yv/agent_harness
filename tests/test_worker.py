@@ -3,6 +3,8 @@
 import asyncio
 import dataclasses
 import json
+import os
+import subprocess
 
 import pytest
 from acp.schema import TextContentBlock
@@ -17,7 +19,7 @@ from agent_harness.permissions import default_policy
 from agent_harness.runtime import HarnessContext, render_handoff, run_subagent
 from agent_harness.runtime.compaction import recorded_state
 from agent_harness.runtime.context import session_sandbox, workspace_credentials
-from agent_harness.runtime.sandbox import available_sandbox
+from agent_harness.runtime.sandbox import available_sandbox, by_products
 from agent_harness.subagents.worker import scope
 from agent_harness.trace import TraceRecorder
 
@@ -33,6 +35,11 @@ def workspace(tmp_path):
     (root / "pkg" / "old.py").write_text("def f(x):\n    return x\n")
     (root / "main.py").write_text("from pkg.old import f\n")
     return root
+
+
+def git_init(workspace):
+    (workspace / ".git").rmdir()
+    subprocess.run(["git", "init", "-q"], cwd=workspace, check=True)
 
 
 def work(tmp_path, workspace, replies, *, sandbox=True, steps=None, permissions=None, **task):
@@ -136,6 +143,62 @@ async def test_a_directory_can_be_filled_from_the_shell(tmp_path, workspace):
         tmp_path, workspace, [call("execute", command=command), DONE], files=["pkg"]
     )
     assert result.payload["files_changed"] == {"pkg/made.py": "new"}
+
+
+@needs_sandbox
+async def test_a_check_can_write_caches_and_ignored_build_directories(tmp_path, workspace):
+    git_init(workspace)
+    (workspace / ".gitignore").write_text("build/\ndist/\n")
+    (workspace / "build").mkdir()
+    (workspace / "coverage").mkdir()  # not ignored, so it may be source
+    (workspace / ".env").write_text("KEY=value\n")
+    write = "python3 -c \"open('{}/x','w').write('X')\""
+    result, model = await work(
+        tmp_path,
+        workspace,
+        [
+            call("write_file", call_id="own", file_path="pkg/new.py", content="X = 1\n"),
+            call("execute", call_id="build", command=write.format("build")),
+            call("execute", call_id="source", command=write.format("coverage")),
+            call("execute", call_id="env", command="python3 -c \"open('.env').read()\""),
+            call(
+                "execute",
+                call_id="off",
+                command="python3 -c \"import os; print(os.environ['PYTHON_DOTENV_DISABLED'])\"",
+            ),
+            DONE,
+        ],
+        check="python3 -m py_compile pkg/new.py",
+    )
+    seen = results(model)
+    assert result.status == "ok" and result.payload["check"]["passed"] is True
+    assert result.payload["files_changed"] == {"pkg/new.py": "new"}
+    assert (workspace / "build" / "x").read_text() == "X"
+    assert not (workspace / "coverage" / "x").exists()
+    assert "caches" in seen["source"].text and "will be asked" not in seen["source"].text
+    assert seen["env"].status == "error" and "KEY=value" not in seen["env"].text
+    assert seen["off"].text.startswith("1")
+
+
+def test_by_products_are_ignored_untracked_and_no_links(workspace, tmp_path):
+    git_init(workspace)
+    (workspace / ".gitignore").write_text("build/\n/dist/\ntarget\n")
+    for name in ("build", "dist"):
+        (workspace / name).mkdir()
+        (workspace / name / "a").write_text("a")
+    subprocess.run(["git", "add", "-f", "build/a"], cwd=workspace, check=True)
+    (workspace / "target").symlink_to(tmp_path)
+    root = os.path.realpath(workspace)
+    found = {os.path.relpath(p, root) for p in by_products(root, (f"{root}/pkg/new.py",))}
+    assert {"__pycache__", "pkg/__pycache__", ".pytest_cache"} <= found
+    assert {p for p in found if "cache" not in p} == {
+        "dist",
+        "pkg/build",
+        "pkg/target",
+        ".hypothesis",
+        "pkg/.hypothesis",
+    }
+    assert by_products(root, (root,)) == ()
 
 
 @needs_sandbox

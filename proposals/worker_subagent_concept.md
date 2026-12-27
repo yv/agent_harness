@@ -8,7 +8,8 @@ related: [implementation_stages.md, shell_permissions_concept.md, compaction_con
 ---
 # A subagent that edits
 
-Status: phase 1 is built and waits for review; tested with scripted models and the Linux sandbox, not yet with a real model or on macOS. Asked for on
+Status: phase 1 is merged (PR 20) and was used in a first real run on macOS, which showed that the worker could write and read too little for its checks; the
+fix waits for review. Asked for on
 2026-12-27, after a refactoring run spent most of its calls on reading single spans and making single edits: is a subagent missing that takes over
 self-contained portions, and can the orchestrator run general subagents? Decided the same day: build it, and ask once per worker in the mode `ask`.
 
@@ -91,16 +92,15 @@ Built with `strong`, as recommended; `model` in `harness/subagents/worker/subage
 
 Recommended: `strong`, since it writes code. In the default set all tags are the same model. The alternative is `weak`, with the orchestrator checking more.
 
-## Phase 1: worker, one at a time [review]
+## Phase 1: worker, one at a time [done]
 
 - [x] contracts, tools, write limits, permissions as decided in Q2
 - [x] prompt of the orchestrator: when to delegate a portion, and that shared files stay with it
 - [x] files that a worker changed are in the message after a compaction
-- [ ] [todo] run the sandbox tests on macOS
 
 As built, where it differs from the text above or was not settled there:
 
-- The check runs in the worker's sandbox. A build that writes elsewhere fails, unless its directory is among `files`.
+- The check runs in the worker's sandbox. What else it may write is in the next section.
 - `rm` and the like are refused, so a worker cannot delete a file. It says so, and the orchestrator does it.
 - On Linux the sandbox cannot make a new file that is named singly in `files`; `write_file` can, and so can the shell inside a directory that is named.
 - The worker gets the project's `AGENTS.md`; the explorer still does not.
@@ -108,6 +108,24 @@ As built, where it differs from the text above or was not settled there:
 - A stored run of a worker cannot be replayed with `harness replay`, because it would edit the files again.
 - Found on the way and fixed for all agents: `deepagents` took a relative path in a file tool as one from the root of the file system (`src/a.py` as `/src/a.py`),
   while the policy had checked the file in the workspace.
+
+## What checks need [review]
+
+First real run, 2026-12-27, same refactoring, on macOS. Of the first three workers two came back `partial`, for no fault in their code:
+
+- `py_compile` could not write `__pycache__` beside the worker's own file.
+- `pytest` stopped in `conftest.py`, because the project calls `load_dotenv()` and `.env` cannot be read. All three met this; they copied the project
+  to `$TMPDIR`, replaced the configuration by a stub, or replaced `load_dotenv`. The orchestrator then ran each test file again itself.
+
+Changed:
+
+- [x] The shell of a worker can write caches in the directories above its files, and the usual build directories there if git ignores them and has no
+  file in them. Not everything that git ignores: that includes `.env`, `.venv` and data.
+- [x] `PYTHON_DOTENV_DISABLED=1` in its shell, so that `load_dotenv()` does nothing (`python-dotenv` 1.2 or later). The worker still sees no value of `.env`.
+- [x] The note after a failed command no longer tells a worker that the user will be asked.
+- [ ] [todo] run the sandbox tests on macOS (a real run there kept the workers to their files)
+
+Not changed: tests that need values from `.env` fail for a worker, and the orchestrator runs them.
 
 ## Phase 2: does it help? [todo]
 
