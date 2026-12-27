@@ -47,6 +47,7 @@ PROGRAMS = {
     # Not below /tmp, which these commands may write.
     "outside": "open(open('target').read(), 'w').write('x')",
     "plain": "print('fine')",
+    "fails": "raise SystemExit('one test failed')",
     "sleep": "import time\ntime.sleep(30)",
 }
 
@@ -103,6 +104,56 @@ async def test_a_command_that_needs_nothing_runs_once_without_a_question(tmp_pat
     assert client.requests == [] and runs == 1 and "fine" in results[0].text
     (event,) = [e for e in events if e["type"] == "permission"]
     assert event["contained"] is True and event["access"] == []
+
+
+HIDDEN = "[Exit code 0 does not say whether `make test"
+
+
+@pytest.mark.parametrize("mode", ["accept_edits", "ask"])
+async def test_a_failure_behind_a_pipe_is_not_reported_as_a_success(tmp_path, mode):
+    line = "make test 2>&1 | tail -5"
+    _, results, _, _ = await session(tmp_path, "fails", [run(line)], ["approve"], mode=mode)
+    text = results[0].text
+    assert "one test failed" in text and "with exit code 0]" in text and HIDDEN in text
+
+
+async def test_an_exit_code_that_counts_needs_no_note(tmp_path):
+    lines = ["make test", "set -o pipefail; make test | tail", "ls | head"]
+    _, results, _, _ = await session(
+        tmp_path, "fails", [run(line, f"c{i}") for i, line in enumerate(lines)], ["approve"] * 3
+    )
+    assert not any("Exit code 0 does not say" in r.text for r in results)
+    assert "with exit code 0]" not in results[0].text + results[1].text
+
+
+GRADLEW = """echo x >> runs
+grep -q proxyHost "$GRADLE_USER_HOME/gradle.properties" && echo routed && exit 0
+echo "Could not resolve a:b:1"; exit 1
+"""
+
+
+async def test_gradle_is_offered_the_registries_and_not_the_network(tmp_path):
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "gradlew").write_text(GRADLEW)
+    (tmp_path / "ws" / "gradlew").chmod(0o755)
+    lines = [run("./gradlew build"), run("./gradlew build", "c2"), run("./gradlew test", "c3")]
+    client, results, _, _ = await session(tmp_path, "plain", lines, ["approve_always", "reject"])
+    first, second = client.requests
+    assert "`./gradlew build` asks for" not in second.title
+    assert "asks for the package registries" in first.title
+    assert client.options[0]["approve_always"].startswith("Always allow `gradlew build` to use")
+    assert "routed" in results[0].text and "routed" in results[1].text
+    assert "routed" not in results[2].text
+
+
+async def test_gradle_that_asks_for_the_network_gets_the_registries(tmp_path):
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "gradlew").write_text(GRADLEW)
+    (tmp_path / "ws" / "gradlew").chmod(0o755)
+    line = run("./gradlew build", access=["network"])
+    client, results, _, _ = await session(tmp_path, "plain", [line], ["approve"])
+    assert "asks for the package registries" in client.requests[0].title
+    assert "routed" in results[0].text
 
 
 async def test_a_test_with_a_local_server_needs_no_question(tmp_path):
@@ -265,6 +316,41 @@ async def test_outside_is_only_by_request(tmp_path, outside):
     )
     assert runs == 3 and outside.exists()
     assert "argument `access`" not in results[2].text
+
+
+async def test_in_ask_mode_an_approved_test_stays_in_the_sandbox(tmp_path, outside):
+    client, results, events, runs = await session(
+        tmp_path, "outside", [run("make test")], ["approve"], mode="ask"
+    )
+    (request,) = client.requests
+    assert "If you approve, it runs in the sandbox." in request.title
+    assert "ran in a sandbox" in results[0].text and runs == 1 and not outside.exists()
+    (event,) = [e for e in events if e["type"] == "permission"]
+    assert event["contained"] is True and event["decided_by"] == "user"
+
+
+async def test_in_ask_mode_more_than_writing_is_a_second_question(tmp_path):
+    client, results, _, runs = await session(
+        tmp_path,
+        "network",
+        [run("make test"), run("make test", "c2")],
+        ["approve_always", "approve", "reject"],
+        mode="ask",
+    )
+    first, second, third = client.requests
+    assert "asks for the network" not in first.title
+    assert client.options[0]["approve_always"] == "Always allow `make test` in this session"
+    assert "asks for the network" in second.title and "reached" in results[0].text
+    # The write was allowed for the session, the network only once.
+    assert "asks for the network" in third.title and runs == 3
+
+
+async def test_in_ask_mode_the_credentials_stay_closed(tmp_path):
+    client, results, _, _ = await session(
+        tmp_path, "env", [run("make test")], ["approve", "reject"], mode="ask"
+    )
+    assert "credential files" in client.requests[1].title
+    assert "hunter2" not in results[0].text
 
 
 async def test_a_remembered_path_does_not_lift_the_sandbox(tmp_path, outside):

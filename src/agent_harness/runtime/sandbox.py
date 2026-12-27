@@ -36,6 +36,7 @@ from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_
 from agent_harness.permissions.registries import Reach, SettingsError
 from agent_harness.runtime import forwarder
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
+from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_gradle
 from agent_harness.runtime.registries import Prepared, Registries
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
@@ -97,6 +98,9 @@ _TRIAL_IGNORED = (
     "com.apple.SystemConfiguration.DNSConfiguration",
     # Every program tries it while somebody follows the system's log, as a trial does.
     "com.apple.diagnosticd",
+    # The launcher of Java in /usr/bin, which finds the installed JDK without them.
+    "com.apple.CoreServices.coreservicesd",
+    "com.apple.DiskArbitration.diskarbitrationd",
 )
 # What tools write beside the source. Caches are never source; the others only count where git
 # ignores them and has no file in them.
@@ -221,6 +225,18 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
             ]
         ),
     ]
+
+
+def _java_options(tmp: str) -> list[str]:
+    """On macOS Java takes the temporary directory from the system and not from `TMPDIR`, and that
+    one cannot be written. The file with its performance data is there whatever the option says, so
+    it is turned off. Every JVM reads this variable, also those that a build tool starts; each says
+    so in a line on stderr."""
+    directory = f"-Djava.io.tmpdir={tmp}"
+    if any(c.isspace() for c in tmp):
+        directory = f'"{directory}"'
+    options = [os.environ.get("JAVA_TOOL_OPTIONS", ""), directory, "-XX:-UsePerfData"]
+    return ["JAVA_TOOL_OPTIONS=" + " ".join(o for o in options if o)]
 
 
 def _model_cache(limits: Limits) -> list[str]:
@@ -400,6 +416,7 @@ class Seatbelt:
         return shlex.join(
             [
                 *_environment(limits, limits.tmp),
+                *_java_options(limits.tmp),
                 *_model_cache(limits),
                 SEATBELT,
                 "-p",
@@ -445,6 +462,9 @@ class Seatbelt:
                 "(allow ipc-posix-sem ipc-posix-shm-read*)",
                 # `du` turns off downloads from iCloud for itself.
                 '(allow sysctl-write (sysctl-name "vfs.nspace.prevent_materialization"))',
+                # A question in the form of a write: whether this machine runs programs for a
+                # processor. The launcher of Java finds no JDK without the answer.
+                '(allow sysctl-write (sysctl-name "kern.grade_cputype"))',
                 "(allow signal (target same-sandbox))",
                 f"(allow mach-lookup {_names(_SERVICES)})",
                 f"(deny mach-lookup {_names(_TRIAL_IGNORED)} (with no-log))",
@@ -461,6 +481,7 @@ class Seatbelt:
         return shlex.join(
             [
                 *_environment(self.limits, self.limits.tmp),
+                *_java_options(self.limits.tmp),
                 # Both write only to be faster the next time.
                 "GIT_OPTIONAL_LOCKS=0",
                 "PYTHONDONTWRITEBYTECODE=1",
@@ -795,6 +816,7 @@ _NO_NETWORK = re.compile(
     r"Could not resolve|Couldn't connect to server|Failed to connect to|name resolution|"
     r"nodename nor servname|Network is unreachable|failed to lookup address|\bdns error|"
     r"\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|\b(connect|listen|bind) (EPERM|EACCES)\b|"
+    r"\bUnknownHostException\b|"
     r"Failed to establish a new connection|not permitted \(while attempting to bind|"
     r"error while attempting to bind [^\n]*not permitted|"
     # Python: the call that failed, then an error that names no file.
@@ -951,15 +973,42 @@ class SandboxedShellBackend(LocalShellBackend):
             own_loopback=self.sandbox.own_loopback,
         )
 
+    @contextmanager
+    def _gradle(self, command: str, access: ShellAccess, prepared: Prepared) -> Iterator[str]:
+        """The shell text that gives Gradle a home it can write, if the command may start it."""
+        limits = self.sandbox.limits
+        if not uses_gradle(command, limits.workspace):
+            yield ""
+            return
+        own_tmp = self.sandbox.own_loopback and not (limits.shared_tmp or access.interactive)
+        shown_as = "/tmp" if own_tmp else limits.tmp
+        settings = gradle_settings(limits.tmp, shown_as)
+        if prepared.route is None:
+            yield settings
+            return
+        with routed_home(limits.tmp, shown_as, prepared.directory) as home:
+            yield settings + home
+
     def _run(
         self, command: str, access: ShellAccess, prepared: Prepared, **kwargs: Any
+    ) -> ExecuteResponse:
+        with self._gradle(command, access, prepared) as settings:
+            return self._run_with(settings, command, access, prepared, **kwargs)
+
+    def _run_with(
+        self,
+        settings: str,
+        command: str,
+        access: ShellAccess,
+        prepared: Prepared,
+        **kwargs: Any,
     ) -> ExecuteResponse:
         limits = self.sandbox.limits
         # The files in the home directory stay closed.
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
         readable = access.readable | frozenset(own if access.credentials else ())
         wrapped = self.sandbox.wrap(
-            prepared.prefix + _hardened(command),
+            settings + prepared.prefix + _hardened(command),
             readable,
             network=access.network,
             interactive=access.interactive,

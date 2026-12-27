@@ -484,8 +484,11 @@ class HarnessServer(AgentServerACP):
         return {"type": "reject", **({"message": message} if message else {})}
 
     def _outside_note(self, session_id: str, gate: Gate, verdict: Verdict | None) -> str:
-        """For a command that nobody can classify: that it runs without the sandbox, and what
+        """For code that the mode only asks about because it may write: that the sandbox holds it.
+        For a command that nobody can classify: that it runs without the sandbox, and what
         the sandbox has kept from commands before it. Other questions name what the command does."""
+        if verdict is not None and verdict.writes and not verdict.wants:
+            return "If you approve, it runs in the sandbox."
         if verdict is None or not gate.contained or not leaves_sandbox(verdict):
             return ""
         if not any(p.effect == Effect.UNKNOWN for p in verdict.asked):
@@ -627,6 +630,7 @@ def _always_label(verdict: Verdict | None, keys: tuple[tuple[str, Effect], ...])
         names += verdict.access_keys
         what = describe_access(verdict.wants)
         suffix = f" {what}" if verdict.wants == {OUTSIDE} else f" to use {what}"
+    names = list(dict.fromkeys(names))
     return f"Always allow {', '.join(f'`{name}`' for name in names)}{suffix} in this session"
 
 

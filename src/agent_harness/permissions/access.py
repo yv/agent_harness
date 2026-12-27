@@ -35,6 +35,7 @@ class AccessRules:
     network: tuple[str, ...] = ()
     installers: dict[str, frozenset[str]] = field(default_factory=dict)
     repeatable: tuple[str, ...] = ()
+    tried: tuple[str, ...] = ()
     # What the gateway lets through: hosts of registries, hosts that only serve downloads, and
     # patterns for the paths to which a POST only asks something.
     registries: tuple[str, ...] = ()
@@ -43,7 +44,7 @@ class AccessRules:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AccessRules:
-        extra = set(data) - {"network", "installers", "repeatable", "gateway"}
+        extra = set(data) - {"network", "installers", "repeatable", "tried", "gateway"}
         if extra:
             raise ValueError(f"access: unknown keys {sorted(extra)}")
         gateway = data.get("gateway") or {}
@@ -58,6 +59,7 @@ class AccessRules:
             network=tuple(data.get("network") or ()),
             installers={k: frozenset(v or ()) for k, v in (data.get("installers") or {}).items()},
             repeatable=tuple(data.get("repeatable") or ()),
+            tried=tuple(data.get("tried") or ()),
             registries=tuple(gateway.get("registries") or ()),
             downloads=tuple(gateway.get("downloads") or ()),
             posts=tuple(gateway.get("posts") or ()),
@@ -89,6 +91,17 @@ class AccessRules:
             key == name or key.startswith(name + " ") for name in self.network
         )
 
+    def often_reads(self, part: Part) -> bool:
+        """Whether a program that may write is still worth a read-only attempt before the user is
+        asked. The attempt notices a write, so a wrong guess costs a moment."""
+        return part.key in self.tried and "runner" in part.rule
+
+    def asks_registries(self, parts: Iterable[Part]) -> bool:
+        """Whether what the code lacks, if it lacks the network, is most likely a package. The way
+        to the registries is then the next thing to ask for, and not the whole network."""
+        parts = tuple(parts)
+        return bool(parts) and all(_is_gradle(p) for p in parts)
+
     def is_repeatable(self, result: Classification) -> bool:
         """Whether the whole line can run a second time after it failed the first time."""
         return all(
@@ -101,8 +114,14 @@ class AccessRules:
         )
 
     def _repeats(self, part: Part) -> bool:
+        if _is_gradle(part):
+            return True  # only with tasks from the list, in any combination
         key = (part.key or "").removeprefix("uv run ")
         return any(fnmatch.fnmatchcase(key, pattern) for pattern in self.repeatable)
+
+
+def _is_gradle(part: Part) -> bool:
+    return "runner: gradle" in part.rule
 
 
 def is_assignment(part: Part) -> bool:
@@ -132,6 +151,23 @@ def runs_code(part: Part) -> bool:
     if part.effect == Effect.WRITE:
         return "runner" in part.rule or part.rule.startswith("uv run")
     return part.effect.rank >= Effect.UNKNOWN.rank
+
+
+# With these the author of the line has thought of it.
+_KEEPS_EXIT_CODE = re.compile(r"\bpipefail\b|\bPIPESTATUS\b")
+
+
+def hidden_exits(result: Classification) -> tuple[str, ...]:
+    """The commands of a line whose failure a pipe hides: `npm test` in `npm test | tail`. Only
+    those that run code, and no accepted script, which can only fail with a message."""
+    if _KEEPS_EXIT_CODE.search(result.command):
+        return ()
+    found = (
+        p.text
+        for p in result.parts
+        if p.piped and runs_code(p) and not p.script and p.untainted != Effect.READ
+    )
+    return tuple(dict.fromkeys(found))
 
 
 def only_scripts(result: Classification) -> bool:

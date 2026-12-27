@@ -476,6 +476,7 @@ def test_tmp_is_writable_in_an_interactive_session(workspace):
         ),
         ("getaddrinfo ENOTFOUND registry.npmjs.org", {"network"}),
         ("curl: (6) Could not resolve host: example.com", {"network"}),
+        ("java.net.UnknownHostException: services.gradle.org", {"network"}),
         (
             "    sock.connect(sa)\n    ~~~~^^^^\nPermissionError: [Errno 1] Operation not permitted",
             {"network"},
@@ -514,6 +515,14 @@ def test_seatbelt_profile():
     assert '(deny network-outbound (literal "/etc/shells"))' in online
     odd = Seatbelt(dataclasses.replace(LIMITS, workspace='/w"s')).profile()
     assert '(subpath "/w\\"s")' in odd
+
+
+def test_java_options_of_the_user_are_kept(monkeypatch):
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Xmx1g")
+    ours = "-Djava.io.tmpdir=/run-dir/tmp -XX:-UsePerfData"
+    assert f"JAVA_TOOL_OPTIONS=-Xmx1g {ours}" in shlex.split(Seatbelt(LIMITS).wrap("java"))
+    monkeypatch.delenv("JAVA_TOOL_OPTIONS")
+    assert f"JAVA_TOOL_OPTIONS={ours}" in shlex.split(Seatbelt(LIMITS).wrap_trial("java", "t"))
 
 
 def test_logins_are_closed_while_the_network_is_on():

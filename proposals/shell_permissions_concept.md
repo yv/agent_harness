@@ -794,7 +794,8 @@ As built (2026-12-25): `permissions/access.py`, section `access` of `commands.ya
 
 - **What is held:** in `accept_edits` and `auto`, every line with code that nobody was asked about: runners, scripts
   and, in `auto`, commands that are not classified. What the user approved by its command line runs outside as
-  before, and so do plain writes (`git commit`, `mkdir`).
+  before, and so do plain writes (`git commit`, `mkdir`). Changed on 2026-12-27: a line with code that `ask` mode asks about only
+  because it may write stays in the sandbox after a yes ([java_projects_concept.md](java_projects_concept.md), phase 2).
 - **`PATH=...`:** allowing it does not let the code after it out of the sandbox.
 - **One line, one sandbox:** `npm ci && npm test` is asked for, because the tests would get the network too.
 - **An installer** is recognized by its text: with an unlisted option, a package name or a variable set in front
