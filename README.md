@@ -165,7 +165,9 @@ when the tables cannot tell), and the mode decides what is asked:
 | writing `.git/hooks` or `.git/config`, `git config` | ask | ask | ask |
 | commands of a plugin that only look something up at the service (`gh pr view`, `hf models info`) | run | run | run |
 | those that change something there, or are not listed (`gh pr merge`, `gh pr view --web`) | ask | ask | ask |
-| other commands known to use the network (`curl`, `git push`), where there is a sandbox | ask | ask | ask |
+| `curl` that sends something to `localhost` | ask | run | run |
+| `curl` that only gets something from a package repository (Maven Central, PyPI, npm, crates.io), where there is a sandbox | ask | run | run |
+| other commands known to use the network (`curl` to any other host, `git push`), where there is a sandbox | ask | ask | ask |
 | anything that shows a credential (`cat .env`, `echo $API_KEY`, `env`, reading `.env` with a file tool, `cat ~/.kube/config`) or lets other users read one (`chmod 644 .env`), or takes one out of protection (`mv .env notes.txt`) | ask | ask | ask |
 
 In `Ask`, tests, linters and builds are tried first where only files that can be made again stay changed. If they change anything else, or
@@ -255,7 +257,12 @@ terminal has there, whichever version manager selects it. The shell is asked onc
 
 Looking at this machine is a read: `lsof`, `ps` without the environment of the programs, and `curl` that gets something from
 `localhost`. Where the sandbox cannot serve them (`ps` on macOS, all three on Linux) a line that only reads runs outside it,
-and any other line with them is asked for.
+and any other line with them is asked for, unless all it does besides is a plain write that the mode allows.
+
+`curl` is judged by its host. "Always allow" remembers that host, and the method if it sends something (`curl example.com`, `curl POST example.com`).
+From a package repository it gets its answer through the gateway, which refuses other hosts, also after a redirect. Options that hide where a
+request goes (`-K`, `--proxy`, `--unix-socket`), a variable in the address of another host, and output outside `/tmp` are asked for each time.
+The repositories are listed in `commands.yaml`; GitHub is not one of them.
 
 Stopping a program that the agent started (`pkill`, `kill`) is asked for only where writes are; one that it did not start is
 always asked about, by name. On Linux nothing that a sandboxed command leaves in the background outlives the command.

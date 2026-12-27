@@ -77,6 +77,8 @@ class Zones(Protocol):
 
     def is_link(self, path: str) -> bool: ...
 
+    def exists(self, path: str) -> bool: ...
+
     def leads_to(self, path: str, *, itself: bool = False, pattern: bool = False) -> list[str]:
         """Where `path` leads through symbolic links, with `..` as the system takes it. `itself`: a
         link at its end is meant, and not what it names. For a pattern, also where its matches
@@ -101,6 +103,9 @@ class DiskZones:
 
     def is_link(self, path: str) -> bool:
         return os.path.islink(path)
+
+    def exists(self, path: str) -> bool:
+        return os.path.lexists(path)
 
     def leads_to(self, path: str, *, itself: bool = False, pattern: bool = False) -> list[str]:
         if not pattern:

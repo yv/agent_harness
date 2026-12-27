@@ -910,10 +910,11 @@ class Gate:
         return found[0] if found else None
 
     def _outside(self, verdict: Verdict, result: Classification, part: Part) -> Verdict:
-        """Without a question only if the whole line is known to read, and what it reads can be
-        seen: a file behind a variable is one that only the sandbox keeps closed."""
-        plain = result.effect == Effect.READ and not result.flags
-        plain = plain and not any(p.script for p in result.parts)
+        """Without a question only if the whole line is known to read, or to write without running
+        code, which the mode allows and which runs outside anyway. What it reads has to be seen: a
+        file behind a variable is one that only the sandbox keeps closed."""
+        plain = result.effect in (Effect.READ, Effect.WRITE) and not result.flags
+        plain = plain and not any(runs_code(p) for p in result.parts)
         if plain and not re.search(r"[$`]|[<>]\(", result.command):
             return replace(verdict, outside=True)
         reason = f"`{shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"

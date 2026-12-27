@@ -3,7 +3,7 @@ title: Automatic permission checks for shell commands
 kind: concept
 status: active
 created: 2026-12-25
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 # Automatic permission checks for shell commands
 
@@ -15,7 +15,7 @@ merged the same day (pull request #4), and so were the faults found by a compari
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
 after the merge and waiting for review: stopping programs that the agent started, and questions to the npm index
-(both phase 8), and what two long runs on Python and Java projects showed (phase 9, 2026-12-27). The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
+(both phase 8), what two long runs on Python and Java projects showed (phase 9, 2026-12-27), and `curl` by host (phase 10, 2026-12-28). The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
 were merged on 2026-12-26 and 27 (pull requests #14, #16, #19).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
 A change of the mode during a turn (phase 4) is built and waits for review.
@@ -878,6 +878,34 @@ Replayed in `accept_edits`, the questions per turn go from 15.4 to 8.4.
 Still asked for: scripts that change `sys.path` or import `tempfile`, installed programs by path (`/tmp/env/bin/tool`), and `rm` after `cd /tmp/x && a; `,
 where the `cd` may have failed.
 
+### Phase 10: `curl` by host, and programs behind a `cd` [review]
+
+2026-12-28, from session `724c8a4e` (a viewer built with Tauri, then with Kotlin), 29 questions.
+
+- [ ] [review] **`curl` by host** (decided by the user on 2026-12-28: this machine is usually fine, getting something from package repositories is
+  common, a random other server is asked for). "Always allow" for a POST to `localhost` was remembered as `curl`, and so covered uploads to any host.
+
+  | Host | Class | Remembered as |
+  |---|---|---|
+  | this machine, only getting | `read`, as before | `curl localhost` |
+  | this machine, sending (`-X`, `-d`, `-F`, `-T`) | `write` | `curl localhost` |
+  | a package repository, GET or HEAD over HTTPS | a lookup like `npm view`: in the sandbox, through the gateway | `curl HOST` |
+  | any other host | asked for | `curl HOST`, or `curl POST HOST` if it sends something |
+  | cannot be told, or several hosts | asked for | not remembered |
+
+  Code of the project may talk to servers on this machine without a question already, so `curl` gets nothing that `npm test` does not have.
+  The gateway enforces the second half: a redirect to another host and any method but GET and HEAD are refused there.
+  The repositories are a list of their own in `commands.yaml` (`access.gateway.repositories`), without GitHub: anybody can put a file there.
+  A proxy variable in the line (`http_proxy=... curl localhost`) was not noticed, and is asked for now.
+  As built: `permissions/curl.py`, `_curl` in `permissions/classifier.py`. Tried on macOS with the real gateway: Maven Central, npm and PyPI
+  answer, `example.com` and a PUT are refused. Not tried on Linux.
+- [ ] [review] **`../../gradlew build` on the line after `cd server && ...`** was "given by path", and a yes let it run outside the sandbox. The `cd` may
+  have failed, and then the path leads out of the workspace. If there is no such file outside, nothing else can start, so it counts as the
+  project's own (`_starts_inside`). The same for `node_modules/.bin`.
+
+Limits: a service on this machine can have power of its own (a Docker API on a TCP port, `kubectl proxy`), which a POST now reaches without a question
+where writes run. `wget` is still remembered for all hosts.
+
 ### Phase 8: fewer questions about commands that only read [doing]
 
 Asked for by the user on 2026-12-25, after a question about `git grep x $(git rev-list --all)`: nothing in it is
@@ -950,7 +978,7 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
   fail in the sandbox with or without it.
 - **`curl` to this machine** is a read if every address is literally `localhost`, `127.0.0.1` or `[::1]` up to the slash after
   the port, the method is GET or HEAD, and every option is on a short list. Not `-L`, which follows a redirect elsewhere. A
-  GET counts as a read, also where a development server does more on one. `-o` only to /tmp, as a write.
+  GET counts as a read, also where a development server does more on one. `-o` only to /tmp, as a write. Sending something: phase 10.
 - **`ps`** is asked for with `-E` or `e`, which show the environment of programs. Command lines are shown, and with them a key
   that somebody passed as an argument.
 - **Outside the sandbox:** `ps` cannot start in Seatbelt. In `bwrap`, `ps` and `lsof` show only the sandbox's own processes

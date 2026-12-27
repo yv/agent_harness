@@ -37,6 +37,7 @@ from agent_harness.permissions.credentials import (
     mask_of,
     variable_exposure,
 )
+from agent_harness.permissions.curl import LOCAL_CURL, is_redirected, read_request
 from agent_harness.permissions.effects import Effect, strictest
 from agent_harness.permissions.lookups import split_statements
 from agent_harness.permissions.plugins import merge, packaged_plugins
@@ -274,6 +275,8 @@ class Tables:
     no_subcommands: frozenset[str] = frozenset()
     # Programs that work with a service elsewhere, from the plugins.
     remote: dict[str, RemoteProgram] = field(default_factory=dict)
+    # Hosts from which `curl` may get something like a lookup does (`access.gateway`).
+    repositories: frozenset[str] = frozenset()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Tables:
@@ -312,6 +315,9 @@ class Tables:
             },
             no_subcommands=frozenset((data.get("always_allow") or {}).get("no_subcommands") or ()),
             remote=dict(data.get("remote") or {}),
+            repositories=frozenset(
+                ((data.get("access") or {}).get("gateway") or {}).get("repositories") or ()
+            ),
         )
 
 
@@ -526,30 +532,6 @@ _PROJECT_SCRIPTS = ("gradlew",)
 TO_TEMPORARY = "redirect to a temporary file"
 # In the rule of a move that only looks harmless: `mv data /tmp/x`, then `rm -rf /tmp/x`.
 _TO_EPHEMERAL = "into a directory whose files may be deleted without a question"
-
-# The name by which a `curl` that only asks a server on this machine is known.
-LOCAL_CURL = "curl localhost"
-
-# The address ends at a slash, so that nothing after it can name another machine
-# (`http://127.0.0.1:3000$p` with `@example.com` in `p`).
-_LOCAL_URL = re.compile(r"(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:/|$)")
-_CURL_FLAGS = frozenset("sSfiIvkgN46")
-_CURL_LONG_FLAGS = frozenset(
-    ["--silent", "--show-error", "--fail", "--include", "--head", "--verbose", "--insecure"]
-    + ["--globoff", "--no-buffer", "--compressed", "--fail-with-body", "--ipv4", "--ipv6"]
-    + ["--http1.1", "--no-progress-meter", "--path-as-is"]
-)
-_CURL_VALUES = {
-    "m": "--max-time",
-    "w": "--write-out",
-    "H": "--header",
-    "A": "--user-agent",
-    "e": "--referer",
-    "X": "--request",
-    "o": "--output",
-    "D": "--dump-header",
-}
-_CURL_LONG_VALUES = frozenset(_CURL_VALUES.values()) | {"--connect-timeout"}
 
 # `ps` shows the environment of programs, with their keys, for `-E` and for `e` without a dash.
 _PS_FLAGS = frozenset("AacdefjLlMmrSTvwxy")
@@ -1926,8 +1908,20 @@ class _Walker:
         return (
             (self.tables.commands.get(base) or {}).get("runner") is True
             and any(f"/{directory}".endswith(f"/{d}") for d in self.tables.tool_dirs)
-            and self._locate([name_arg], st) == "inside"
+            and self._starts_inside(name_arg, st)
         )
+
+    def _starts_inside(self, name_arg: Arg, st: _State) -> bool:
+        """Whether a program given by path can only be one of the workspace. After `cd server && x`
+        on a line of its own the shell may still be where it was, since the `cd` may have failed.
+        From there `../gradlew` is outside, but if no such file exists, nothing would start."""
+        paths = None if name_arg.glob else self._resolve(name_arg, st)
+        inside = [p for p in paths or () if self._inside(p)]
+        return bool(inside) and all(p in inside or not self._may_exist(p) for p in paths or ())
+
+    def _may_exist(self, path: str) -> bool:
+        zones = self.config.zones
+        return path in self.links or zones is None or zones.exists(path)
 
     def _argv(
         self, name_arg: Arg, args: list[Arg], st: _State, text: str, stdin_args: bool
@@ -1945,12 +1939,12 @@ class _Walker:
             directory, base = posixpath.split(name)
             if self._is_project_tool(name_arg, st):
                 self.key, self.once = base, False
-            elif base in _PROJECT_SCRIPTS and self._locate([name_arg], st) == "inside":
+            elif base in _PROJECT_SCRIPTS and self._starts_inside(name_arg, st):
                 pass  # named by its tasks
             elif directory not in tables.standard_dirs:
                 python = None if stdin_args else self._environment_python(name_arg, st)
                 self.key, self.once = name, False
-                if self._locate([name_arg], st) != "inside":
+                if not self._starts_inside(name_arg, st):
                     # Not a script of the project: the same rule as for a program by name.
                     words = _leading_words(args)
                     self.once = words is None or stdin_args
@@ -2018,11 +2012,8 @@ class _Walker:
             return self._sed(args, st, text, stdin_args)
         if name == "find":
             return self._find(args, st, text)
-        if name == "curl" and not stdin_args:
-            effect = self._local_curl(args, st)
-            if effect is not None:
-                self.key, self.once = LOCAL_CURL, False
-                return Part(text, effect, LOCAL_CURL)
+        if name == "curl":
+            return self._curl(args, st, text, stdin_args)
         if name == "ps":
             if not stdin_args and _ps_is_read(args):
                 return Part(text, Effect.READ, "ps")
@@ -2099,61 +2090,32 @@ class _Walker:
                 )
         return Part(text, Effect.UNKNOWN, "dd is not in the tables")
 
-    def _local_curl(self, args: list[Arg], st: _State) -> Effect | None:
-        """The effect of a `curl` that only gets something from a server on this machine; None
-        for any other one, and with every option that is not known here."""
-        effect = Effect.READ
-        urls = 0
-        rest = list(args)
-        while rest:
-            arg = rest.pop(0)
-            if arg.glob or (arg.value is None and not arg.quoted):
-                return None
-            # Without the quote; what is expanded later shows as `$...`.
-            shown = arg.value if arg.value is not None else arg.text[1:-1]
-            if not shown.startswith("-"):
-                if not _LOCAL_URL.match(shown):
-                    return None
-                urls += 1
-                continue
-            if arg.value is None:
-                return None
-            if shown.startswith("--"):
-                if shown in _CURL_LONG_FLAGS:
-                    continue
-                option, value = shown, None
-                if option not in _CURL_LONG_VALUES:
-                    return None
-            else:
-                letters = shown[1:].lstrip("".join(_CURL_FLAGS))
-                if not letters:
-                    continue
-                if letters[0] not in _CURL_VALUES:
-                    return None
-                option, value = _CURL_VALUES[letters[0]], letters[1:] or None
-            if value is not None:
-                target = Arg(value, value)
-            elif rest:
-                target = rest.pop(0)
-                if target.glob or (target.value is None and not target.quoted):
-                    return None
-                value = target.value if target.value is not None else target.text[1:-1]
-            else:
-                return None
-            if option in ("--output", "--dump-header"):
-                if value in ("-", "/dev/null"):
-                    continue
-                if self._locate([target], st, written=True) != "temp":
-                    return None
-                effect = Effect.WRITE
-            elif option == "--request":
-                if value not in ("GET", "HEAD"):
-                    return None
-            elif value[:1] in ("@", "$", "`"):
-                return None  # `@` reads a file
-            elif option == "--write-out" and (target.value is None or "%output" in value):
-                return None
-        return effect if urls else None
+    def _curl(self, args: list[Arg], st: _State, text: str, stdin_args: bool) -> Part:
+        """By the host that it talks to. This machine: a read, or a write if it sends something, as a
+        program of the project could do as well. A package repository, only getting something: a
+        lookup, which the gateway holds to that, also behind a redirect. Any other: `unknown`, and
+        an answer is remembered for this host."""
+        request = None if stdin_args or is_redirected(self.source) else read_request(args)
+        # Without a name that says where it goes, an answer is for this command alone.
+        self.key, self.once = "curl", True
+        if request is None:
+            return Part(text, Effect.UNKNOWN, "curl: the line does not show all that it does")
+        if request.writes and self._locate(list(request.writes), st, written=True) != "temp":
+            return Part(text, Effect.UNKNOWN, "curl writes a file outside /tmp")
+        if request.local and not request.hosts and not request.follows:
+            self.key, self.once = LOCAL_CURL, False
+            changes = request.writes or not request.only_gets
+            return Part(text, Effect.WRITE if changes else Effect.READ, LOCAL_CURL)
+        if request.name is not None:
+            self.key, self.once = request.name, False
+        lookup = (
+            not request.local
+            and request.only_gets
+            and request.secure
+            and request.literal
+            and all(host in self.tables.repositories for host in request.hosts)
+        )
+        return Part(text, Effect.UNKNOWN, "curl uses the network", lookup=lookup)
 
     @staticmethod
     def _lookup(label: str, spec: dict, args: list[Arg], text: str, stdin_args: bool) -> Part:

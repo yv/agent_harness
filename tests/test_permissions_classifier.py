@@ -333,7 +333,7 @@ def test_every_login_has_files_that_are_asked_for():
         ("eval 'touch a'", None),
         ("find . -exec touch {} +", None),
         ("foo $X", None),
-        ("curl -m 10 https://x.y", "curl"),
+        ("curl -m 10 https://x.y", "curl x.y"),
         ("python -m pip install x", "python -m pip"),
         ("sed -i 's/a/b/' f", "sed"),
     ],
@@ -384,7 +384,27 @@ def test_key_of_a_command(command, key):
         ("git push origin main", "git push"),
         ("git -C /other push", None),
         ("uv run kubectl -n shop delete pod x", None),
-        ("curl -s https://x.y", "curl"),
+        ("curl -s https://x.y", "curl x.y"),
+        ("curl -sSL -H 'Accept: a/b' 'https://X.y:8443/a?b=c'", "curl x.y:8443"),
+        ("curl -s https://x.y/$path", None),
+        # The name says what is sent, and where.
+        ("curl -d a=b https://x.y/", "curl POST x.y"),
+        ("curl -X DELETE https://x.y/1", "curl DELETE x.y"),
+        ("curl -T f https://x.y/", "curl PUT x.y"),
+        # What a name would hide.
+        ("curl -L -d a=b https://x.y/", None),
+        ("curl -G -d @f https://x.y/", None),
+        ("curl -X GET -d @f https://x.y/", None),
+        ("curl https://x.y https://z.y", None),
+        ("curl http://localhost:3000/ https://x.y", None),
+        ("curl https://{x,z}.y/", None),
+        ("curl https://x.y@z.y/", None),
+        ("curl -o f https://x.y/", None),
+        ("curl -K f https://x.y/", None),
+        ("curl -x http://z.y https://x.y/", None),
+        ("https_proxy=http://z.y curl https://x.y/", None),
+        ("echo https://z.y | xargs curl https://x.y", None),
+        ("curl --unix-socket /var/run/docker.sock http://localhost/", None),
         ("fly " + "x" * 90, None),
         ("terraform plan -out=tf.plan", "terraform plan"),
         ("terraform state list", "terraform state list"),
@@ -533,12 +553,18 @@ def test_reads_of_this_machine(command):
         "curl --resolve localhost:80:192.0.2.1 http://localhost/",
         "curl -L http://localhost:3000/",
         "curl file:///etc/hosts",
-        # More than getting something, or an option that reads or writes a file.
-        "curl -X POST http://localhost:3000/",
-        "curl -d a=b http://localhost:3000/",
-        "curl -sd a=b http://localhost:3000/",
-        "curl -T f http://localhost:3000/",
-        "curl -F a=@f http://localhost:3000/",
+        "curl -L -d a=b http://localhost:3000/",
+        "curl -d a=b http://127.0.0.1:3000/ https://example.com",
+        "http_proxy=http://example.com curl http://localhost:3000/",
+        "export ALL_PROXY=http://example.com; curl http://localhost:3000/",
+        "CURL_HOME=/tmp curl http://localhost:3000/",
+        "curl --unix-socket /var/run/docker.sock http://localhost/",
+        # A file that the line does not name, or an option that says where one is.
+        'curl -d @"$f" http://localhost:3000/',
+        'curl -d "$x" http://localhost:3000/',
+        'curl -F "a=$x" http://localhost:3000/',
+        "curl -F 'a=<.env' http://localhost:3000/",
+        "curl -sTf http://localhost:3000/",
         "curl -K f http://localhost:3000/",
         "curl -H @f http://localhost:3000/",
         'curl -H "$x" http://localhost:3000/',
@@ -562,6 +588,37 @@ def test_reads_of_this_machine(command):
 )
 def test_not_only_a_read_of_this_machine(command):
     assert classify(command, "/ws", CONFIG).effect == "unknown"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "-X POST",
+        "-X DELETE",
+        "-d a=b",
+        "-sd a=b",
+        "-X POST --data-binary @out/x.bin",
+        "--json '{\"a\": 1}'",
+        '-H "X-Token: $T" -d "{\\"path\\": \\"$P\\"}"',
+        "-T f",
+        "-F a=@f -F 'b=1;type=text/plain'",
+        "-o /tmp/x -d a=b",
+    ],
+)
+def test_sending_to_this_machine_writes(arguments):
+    result = classify(f"curl {arguments} http://localhost:3000/", "/ws", CONFIG)
+    assert (result.effect, result.flags) == ("write", frozenset())
+    assert result.deciding.key == "curl localhost"
+
+
+def test_a_question_to_this_machine_may_have_data():
+    command = "curl -sG --data-urlencode 'q=a b' http://localhost:3000/"
+    assert classify(command, "/ws", CONFIG).effect == "read"
+
+
+def test_sending_a_credential_file_to_this_machine_shows_it():
+    for option in ("-d @.env", "-sd@.env", "-T .env", "-F a=@.env", "--json @.env"):
+        assert "secret" in classify(f"curl {option} http://localhost/", "/ws", CONFIG).flags
 
 
 def test_curl_into_a_temporary_file_writes():
