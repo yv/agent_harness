@@ -4,12 +4,13 @@ kind: concept
 status: active
 created: 2026-12-27
 updated: 2026-12-27
-related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
+related: [zones_concept.md, infrastructure_plugins_concept.md, content_filters_concept.md, shell_permissions_concept.md]
 ---
 # AWS, Terraform and CDK
 
 Status: written on 2026-12-27, the design is still a draft. Only phase 0, faults in today's code, is built and waits for review. The findings under "What was tried" were made that day with Terraform 1.17.3, CDK 2.1152.0 and the policy on `main`, against a simulated AWS (moto), not
-a real account. Four questions wait for a decision. Builds on the statuses and scopes of `zones_concept.md` (pull request 27, not merged yet) and on "Large tools" and phase 4 of
+a real account. The user answered the four questions on the same day; what follows from two of the answers, the status `careful` and the setting `contents`, waits for review, and Q5 is new. All names and
+numbers in the examples are invented. Builds on the statuses and scopes of `zones_concept.md` and on "Large tools" and phase 4 of
 `infrastructure_plugins_concept.md`.
 
 ## Problem
@@ -28,29 +29,33 @@ A third point holds for both: Terraform and CDK run the project's code with the 
 2. **For Terraform and CDK the plan is judged, not the command.** Each change in it gets a class and a zone, like a command of its own. The strictest one decides.
 3. **Only a saved plan is applied,** and only the one that was judged. `terraform apply` without one is refused, with the two commands that work instead.
 4. **An account is named by its number, not by a profile.** A profile is a name in a file, and the file can change.
-5. **"Update" is not a safe word.** Shortening the retention of a log group is an update and deletes logs. Changes that can lose data are listed by hand; what is not listed is not called safe.
+5. **How much a loss matters is said per zone.** An update can lose data too: a shorter retention of a log group deletes logs. In a `durable` zone that is accepted, like overwriting a file. In a
+   `careful` zone the harness warns and asks first.
+6. **Contents are separate from the thing that holds them.** A zone can let the agent see that a table exists and how it is built, but not its rows.
 
 ## Zones in AWS
 
-Same file and same four statuses as in `zones_concept.md`. The keys for AWS:
+Same file and same statuses as in `zones_concept.md`, with one more (`careful`) and one new setting (`contents`), both explained below. The keys for AWS:
 
 ```yaml
 zones:
   - name: production
     scope: [account=111111111111]
     status: readonly
-    read_as: {aws: {profile: shop-prod-read}}
-    notes: Changes go through the pipeline in `infra/`, never from here.
+    read_as: {aws: {profile: example-prod-read}}
+    contents: closed
+    notes: Changes go through the pipeline, never from here.
   - name: staging
     scope: [account=222222222222, region=eu-central-1]
     status: durable
-    read_as: {aws: {profile: shop-staging-read}}
-    apply_as: {aws: {profile: shop-staging-deploy}}
+    read_as: {aws: {profile: example-staging-read}}
+    apply_as: {aws: {profile: example-staging-deploy}}
     zones:
       - scope: [stack=preview-*]
         status: ephemeral
-      - scope: [bucket=shop-uploads-staging]
-        status: readonly
+        contents: open
+      - scope: [bucket=example-uploads]
+        status: careful
   - name: sandbox
     scope: [account=333333333333]
     status: ephemeral
@@ -62,7 +67,7 @@ zones:
 | `profile` | short for the account that the profile leads to at the start of the session | the same |
 | `region` | narrows an account; global services (IAM, Route 53, CloudFront) belong to no region, only to the account | the line, the profile, or the provider in the plan |
 | `stack` | a CloudFormation stack, or a Terraform state (`stack=s3://bucket/key`) | the plan |
-| `bucket`, `arn` | one resource, or several with `*` | the line or the plan |
+| `bucket`, `table`, `logs`, `arn` | one resource, or several with `*`: a bucket, a DynamoDB table, a log group, anything | the line or the plan |
 | `tag` | resources with a tag | only from the plan or a lookup; see below |
 
 **A resource can lie in two zones at once:** in its stack, and in one that names it directly. The bucket above may belong to the stack `preview-7`. Neither contains the other, so the stricter counts, as for a pod and a volume.
@@ -75,6 +80,58 @@ account, and what is shown as `secret`.
 **Deletes that take more with them.** An instance takes the volumes marked `DeleteOnTermination`, a database its automatic backups. If the thing itself is in a `durable` zone the delete is
 asked for anyway; the plugin adds the hint to the question.
 
+### `careful`: durable, but warn before a loss
+
+`durable` treats a change like one to a local file: a write may overwrite something, and that is accepted in `accept_edits` and `auto`. For a staging area that is right. For a database that is tedious to fill again it is
+not, and `readonly` would be too much. So there is a status between the two:
+
+| Status | Create | Update that is known to be harmless | Any other update | Delete, replace | Who may do what |
+|---|---|---|---|---|---|
+| `readonly` | refused | refused | refused | refused | refused |
+| `careful` | as in `durable` | as in `durable` | **asked, with what may be lost** | asked | asked |
+| `durable` | asked in `ask`, else runs | the same | the same | asked | asked |
+| `ephemeral` | asked in `ask`, else runs | the same | the same | the same | asked |
+
+- **A status, not a switch beside it.** The statuses stay in one order, `closed`, `readonly`, `careful`, `durable`, `ephemeral`, so "the stricter counts" needs no new rule.
+- **In `careful` the list is one of harmless updates,** such as tags, descriptions, environment variables, memory and time limits. What is not on it is asked for. A list of dangerous ones would have to be complete to
+  protect anything; this one may be short, and costs a question where it lacks something.
+- **In `durable` a loss that is known is still reported,** in the trace and in the result that the agent gets, after the fact.
+- **Not only for AWS.** For Kubernetes it would cover changes to volumes and stateful sets; for local files, overwriting a file that git does not have. It belongs into `zones_concept.md` once it is agreed.
+
+### `contents`: what the agent may see of the data
+
+A status says what may be changed. What may be seen of the data inside is another question: production logs may be readable and customer records not, in the same account and with the same status.
+
+```yaml
+  - scope: [account=222222222222, table=customers]
+    contents: summary
+  - scope: [account=222222222222, logs=/app/*]
+    contents: open
+```
+
+| `contents` | The agent sees | Example |
+|---|---|---|
+| `open` | everything a read returns | the rows |
+| `summary` | how many, how large, which fields of which type, how long the values are | `1,204 items; id: text of 36, email: text of 9 to 41, age: number, sometimes missing` |
+| `closed` | that the thing exists, and its configuration | name, key, size in bytes |
+
+**`summary` works like credentials today.** The content may be used where it is, but not shown and not carried off:
+
+- **The harness makes the summary,** not the agent. It runs the read with its own login, outside the agent's sandbox, and passes on only counts, types and lengths. It takes a sample (the first 1,000 rows, say) and says so.
+- **Reads that return no content run as they are:** `s3 ls`, `head-object`, `describe-table`, `scan --select COUNT`. Others (`s3 cp` to here, `get-item`, `scan`, `athena get-query-results`) are refused, and the refusal names
+  the summary.
+- **Copies count as showing.** From a `summary` zone, data may go only to a zone whose `contents` are at least as strict. A copy to another server, an open bucket, a file in the workspace or a pipe into `curl` is
+  refused, with the same rule that keeps `cat .env` out of a pipe. A local directory can be declared `contents: summary` as well; then the project's code may work on a copy there.
+- **Computing where the data is:** a query that returns only a count or an average is still a query with a free text. At first it is asked for.
+- **The login enforces it.** The session policy denies the operations that return contents, for `summary` and `closed` alike, so a mistake in our tables ends in `AccessDenied`. Only the harness's own call for the
+  summary goes without that part of the policy.
+- **Plans are filtered too.** A Terraform plan can hold contents (the value of a parameter, an uploaded text). In the summary of a plan such attributes appear by name only.
+
+**Limits.** Names can be contents: an object called `invoices/jane-doe.pdf` tells something, and `s3 ls` shows it; only `closed` hides names of objects. A field with few rows can give a person away by its length. And a
+program that runs at the service (a Lambda function) can print contents into a log that is `open`.
+
+This is separate from the filter in `content_filters_concept.md`, which replaces keys wherever they turn up, also in contents that are `open`.
+
 ## Reads: a login that can only read
 
 A table of 20,954 operations will have mistakes. AWS's own MCP server had one of this kind in 2026: if its list of read-only operations did not load, the check was skipped without a word
@@ -82,19 +139,19 @@ A table of 20,954 operations will have mistakes. AWS's own MCP server had one of
 
 - **Every command judged as a read runs with `read_as`,** every other with `apply_as` or the normal login. A wrong guess then ends in `AccessDenied` instead of a change.
 - **Short-lived.** The harness calls `sts assume-role` itself and passes on the temporary keys, valid for at most one hour if the user's own login is already a role. The user's login never enters the sandbox.
-- **Narrowed further by a session policy** on the call. It can only take rights away. Its text is limited to 2,048 characters, enough to deny a short list.
+- **Narrowed further by a session policy** on the call, which follows `contents`. It can only take rights away. Its text is limited to 2,048 characters, enough to deny a short list.
 - **The session name** says `agent-harness` and the session. It appears in CloudTrail, so the account's owner can see what the agent did.
 - **The user makes the role once.** The plugin's guide prints it; the harness does not create it. Without one, reads run with the normal login after the usual question per target, and `terraform plan` and
   `cdk diff` are asked for each time.
 
-**Which rights** (Q2). AWS offers two ready-made policies:
+**Which rights.** `ReadOnlyAccess`, minus what `contents` closes. AWS offers two ready-made policies:
 
 | | Shows configuration | Shows data | Enough for `terraform plan` |
 |---|---|---|---|
 | `ReadOnlyAccess` | yes | yes: objects in S3, rows in DynamoDB, logs; not the values in Secrets Manager | expected |
 | `ViewOnlyAccess` | names and some settings | no: neither objects nor rows nor log lines | no: it lacks, for example, `lambda:GetFunction` |
 
-What the agent reads goes to the model provider, so this is about customer data, not only about damage.
+What the agent reads goes to the model provider, so this is about customer data, not only about damage. The state of Terraform lies in S3 as well; the login of a plan may read that one object, the agent may not.
 
 ## Terraform
 
@@ -138,7 +195,7 @@ checksum was not in the lock file (tried). So a change of `.terraform.lock.hcl` 
 |---|---|---|
 | `no-op`, `read` | read | |
 | `create` | remote write | the resource's, or that of the stack if it has none yet |
-| `update` | remote write; destructive if the attribute is on the list of losing ones | the resource's |
+| `update` | remote write, with the mark "may lose data" unless every changed attribute is on the list of harmless ones. The mark matters in `careful` | the resource's |
 | `delete`, `delete` + `create` in either order | destructive | the resource's |
 | `forget` | destructive, like `state rm` | |
 | any change to IAM, or to a policy on a resource | destructive ("who may do what") | |
@@ -146,14 +203,14 @@ checksum was not in the lock file (tried). So a change of `.terraform.lock.hcl` 
 | a provider other than AWS, unless a plugin knows it | `unknown` | |
 | an action or format version that is not known | `unknown` | |
 
-**The list of losing updates** starts with: a shorter retention (log groups, backups, Kinesis), a lifecycle rule that expires objects, versioning or deletion protection switched off, `force_destroy` switched on, a smaller
-number of days before a KMS key is deleted, `skip_final_snapshot`. It will never be complete, which is the reason for Q1.
+**Known losses** get their own words in the question instead of "may lose data": a shorter retention (log groups, backups, streams), a lifecycle rule that expires objects, versioning or deletion protection switched off,
+`force_destroy` switched on, a smaller number of days before a key is deleted, `skip_final_snapshot`. This list only makes the text better. Nothing depends on its being complete.
 
 **Kinds that hold data** (buckets, tables, databases, volumes, file systems, log groups, user pools, keys, secrets, image repositories) are named first in the question. Terraform does not say
 whether they are empty: in the trial a bucket with `force_destroy` and an object in it appeared as an ordinary deletion, and was gone afterwards. A count from a read (`KeyCount`, `ItemCount`) can be added.
 
 ```
-Apply to staging (account 222222222222, eu-central-1)?
+Apply to staging (account 222222222222, eu-central-1, careful)?
   Loses data:   aws_dynamodb_table.orders     replaced, because hash_key changes; about 48,000 items
   Loses data:   aws_cloudwatch_log_group.api  retention 365 -> 1 days
   Changes:      aws_lambda_function.api       environment, code
@@ -193,7 +250,7 @@ must not be allowed to take the deploy role.
 
 | In the change set | Class |
 |---|---|
-| `Add`, `Modify` with `Replacement: False` | as `create` and `update` above, with the same list of losing updates |
+| `Add`, `Modify` with `Replacement: False` | as `create` and `update` above, with the same mark |
 | `Modify` with `Replacement: True` or `Conditional`, `Remove` | destructive; with `Retain` or `Snapshot` a write, since the data stays |
 | `Import` | write |
 | `Dynamic`, or anything unknown | unknown |
@@ -262,7 +319,7 @@ deny them deletes; requests of the ordinary CLI do not seem to carry the mark, s
 ## Limits
 
 - An approved apply can fail half way. What it did until then stays, and the agent has to make a new plan.
-- An update can interrupt a service without losing data. The harness does not know which ones do, and says only "changes".
+- An update can interrupt a service without losing data. The harness does not know which ones do, and says only "changes". In `durable` it runs without a question.
 - Costs are not judged. A new cluster of GPU machines is a `create`. A budget with an alarm on the account is the better tool; the guide says so.
 - A provider can do something else than its plan says.
 - The code that a plan deploys (a Lambda function, a start script) is not read. It runs later with rights of its own.
@@ -270,26 +327,31 @@ deny them deletes; requests of the ordinary CLI do not seem to carry the mark, s
 
 ## Questions
 
-### Q1: May an apply run without a question in a `durable` zone? [open]
+### Q1: May an apply run without a question in a `durable` zone? [review]
 
-The decision of 2026-12-25 says that staging may be changed in `accept_edits` and `auto`. Taken literally, a plan with only creates and updates would run there.
+Answered 2026-12-27: yes, also with updates. An update can lose data, but so can writing a local file in a durable zone, and in a staging area the loss would be acceptable. Where it would not be, a stricter status should warn of
+what may lose data (the user's working name: `durable_careful`).
 
-Recommended: at first only plans that create and nothing else. A plan with an update is asked for, because an update can lose data and the list of those that do starts out short. The harness records what it would have
-decided, and after some real plans the updates can be freed. In `ephemeral`, everything but IAM runs. The alternatives are to follow the decision literally, or to ask for every apply.
+Written down above as `careful`. Deleting or replacing a whole resource stays asked for in `durable`, as decided on 2026-12-25, like `rm` on a local file.
 
-### Q2: May the reading login see data? [open]
+### Q2: May the reading login see data? [review]
 
-Recommended: `ReadOnlyAccess`, with a session policy that denies the contents of S3 objects (except the state), DynamoDB rows and parameter values. Logs stay readable, since diagnosing without them is hardly possible. A
-zone can open the rest for a scratch account. The alternative is plain `ReadOnlyAccess`, which is simpler, and sends whatever the agent looks at to the model provider.
+Answered 2026-12-27: that should be a setting of its own for the contents. They may be off limits, or treated like credentials: a summary (length, count, shape) may be seen, but the content goes neither into the output nor to another
+server. Written down above as `contents`.
 
-### Q3: Terraform or CDK first? [open]
+### Q3: Terraform or CDK first? [done]
 
-Recommended: Terraform. Its plan is a file on this machine, and nearly everything can be tested without an account. CDK needs a real account to see a change set. If your own projects use CDK, the order should be the other way round; both share
-the judgement and the question.
+Decided 2026-12-27: either order is fine. So Terraform first, since nearly all of it can be tested without an account; CDK follows with the same judgement and question.
 
-### Q4: Is there an account to test with? [open]
+### Q4: Is there an account to test with? [done]
 
-The simulation does not check rights, and the reading login is the most important protection here. Recommended: an account of its own with nothing in it and a budget alarm, from phase 2 on. Phases 0 and 1 do not need one.
+Decided 2026-12-27: an IAM user for trials is made when it is needed, which is phase 2. The guide will say which rights it needs. Its account, names and keys stay out of this repository, which is public: tests read them from the
+environment, and notes on trials say what was found, not where.
+
+### Q5: What are `contents` if nobody has said? [open]
+
+Recommended: `summary` for objects, rows, messages and the values of parameters, and `open` for logs, because diagnosing without them is hardly possible. `closed` where the status is `closed`. In an `ephemeral` zone `open`. The alternatives
+are `summary` for logs too, which is safer and makes the agent nearly blind, or `open` for everything that is not declared, which is what a plain reading login gives.
 
 ## Phases
 
@@ -306,7 +368,7 @@ Built on 2026-12-27 in pull request 29, apart from this proposal.
 
 Tested against the simulation; needs no zones.
 
-- [ ] reader for `show -json`, table above, list of losing updates; examples as fixtures
+- [ ] reader for `show -json`, table above, list of harmless updates, words for known losses; examples as fixtures
 - [ ] copy, hash, changed files; `apply` without a file refused with a hint
 - [ ] question with the summary; class and counts in the trace
 - [ ] hostile tests: file exchanged after the plan, `TF_CLI_ARGS`, unknown actions, a provisioner, a second provider
@@ -315,15 +377,17 @@ Tested against the simulation; needs no zones.
 
 Together with phase 4 of `infrastructure_plugins_concept.md`, after zones for remote things exist.
 
-- [ ] keys `account`, `region`, `stack`, `bucket`, `arn`; the account behind a profile
+- [ ] keys `account`, `region`, `stack`, `bucket`, `table`, `logs`, `arn`; the account behind a profile
 - [ ] `read_as` and `apply_as` with temporary keys and a session policy; the role as a text to copy
+- [ ] status `careful`, in `zones_concept.md` too
+- [ ] `contents`: refusals, session policy, the summary for S3 and DynamoDB; for others `summary` acts like `closed` at first
 - [ ] plans in the sandbox, with the gateway open to AWS only
-- [ ] tried in a real account: a delete judged as a read ends in `AccessDenied`; `terraform plan` works with the reading login
+- [ ] tried with the test user: a delete judged as a read ends in `AccessDenied`; `terraform plan` works with the reading login; a read of contents that our tables miss is denied
 
 ### Phase 3: CDK [todo]
 
 - [ ] frozen `cdk.out`, change set by ARN, same judgement and question
-- [ ] tried in a real account: `Retain`, `Snapshot`, `Conditional`, an outdated change set
+- [ ] tried with the test user: `Retain`, `Snapshot`, `Conditional`, an outdated change set
 
 ### Later [parked]
 
