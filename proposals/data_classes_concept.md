@@ -8,7 +8,7 @@ related: [zones_concept.md, aws_iac_concept.md, content_filters_concept.md, shel
 ---
 # Data classes: what may be seen and where it may go
 
-Status: draft of 2026-12-27, nothing is built. The split into what may be seen, a primary place and allowed secondary places is the user's; the rules are a proposal. The examples are made up. Two questions wait for a decision. Grew out of the setting `contents` in `aws_iac_concept.md`, which this
+Status: written on 2026-12-27, nothing is built. The two questions were decided that day; the design waits for review. The split into what may be seen, a primary place and allowed secondary places is the user's; the rules are a proposal. The examples are made up. Grew out of the setting `contents` in `aws_iac_concept.md`, which this
 replaces. All names in the examples are invented.
 
 ## Problem
@@ -93,7 +93,17 @@ In `auto`. "As the zone says" means that the class has no objection and the stat
 | copy `~/private/letter.pdf` to `/tmp` or into the workspace | not on the list | | refused |
 | overwrite `~/private/letter.pdf` | no objection | careful | asked |
 
-A refusal names the class and the places that are allowed. That gives nothing away, since both are the user's words.
+### When something is refused
+
+The refusal says that the user has forbidden it, names the class and the places that are allowed, and gives the way on:
+
+> The user has forbidden this: data of the class `personal` may not be copied to `/scratch/analysis/`. No other place is allowed for it. Do not try another way. If the work needs this copy, stop and propose a change of the
+> classification to the user.
+
+- **The agent stops that work** and does not look for a detour. What does not depend on the copy may go on.
+- **It may propose the change itself,** as an edit of `zones.yaml` that adds the one place. This is a policy file, so the edit is a question in every mode, never remembered, and shows the class, the new place and what is then possible there.
+  A run without a user cannot change it, and ends with the proposal in its report.
+- **Two separate steps.** The yes is for the classification, not for the copy. The copy is judged again afterwards, by the new file.
 
 ## Rules
 
@@ -103,7 +113,7 @@ A refusal names the class and the places that are allowed. That gives nothing aw
 4. **A place in the list needs a zone of its own** if it is to be deleted freely. The class does not make it `ephemeral`.
 5. **What the agent sees is a copy too:** it goes to the model provider, and into the trace. That is why `read` stands beside the places, and why it cannot be looser for a copy than for the original.
 6. **A class only tightens.** It never allows what a zone or the mode refuses.
-7. **The user's file.** The agent may not change it, and a repository cannot bring one, as for zones.
+7. **The user's file.** The agent may change it only with a yes to that very edit, and a repository cannot bring one, as for zones.
 
 ### Copies and extracts
 
@@ -167,15 +177,13 @@ What a class changes in practice, tried with today's policy in `auto`:
 
 ## Questions
 
-### Q1: A copy to a place that is not on the list, refused or asked for? [open]
+### Q1: A copy to a place that is not on the list, refused or asked for? [done]
 
-Recommended: refused in every mode, naming the allowed places. "Forbid" was the word in the example, and a question in the middle of other work is easily answered with yes. The way to allow it is a line in the file. The alternative is to ask, which is
-more convenient while the list is still incomplete.
+Decided 2026-12-27: refused, and the refusal says that the user has forbidden it. If the copy is needed, the agent stops the work and the classification is changed ("When something is refused").
 
-### Q2: Does the release of an extract need a yes each time? [open]
+### Q2: Does the release of an extract need a yes each time? [done]
 
-Recommended: yes, with the summary of the result and the file. The harness cannot know whether totals are really totals. The alternative is to trust a place once it is listed under `extracts`, which suits a report that is made every day by the same
-script; that could be allowed later for a script that has not changed.
+Decided 2026-12-27: yes. A closer look at extracts, such as trusting the same unchanged script for a daily report, is left to a later proposal.
 
 ## Phases
 
@@ -185,13 +193,13 @@ After phase 3 of `zones_concept.md` (the file `zones.yaml`).
 
 - [ ] `data:` in the file, validation, class of a path
 - [ ] `read` for the file tools, searches and reading commands; `summary` for CSV and JSON lines
-- [ ] copies with known commands, git included; refusals that name the allowed places
+- [ ] copies with known commands, git included; refusals as above, and the question for a change of the classification
 - [ ] hostile tests: links, a copy of a copy, `tar`, a pipe, `mv` of the directory above, two classes in one place
 
 ### Phase 2: programs [todo]
 
 - [ ] the two forms of the sandbox, output held back, on Linux and macOS
-- [ ] release of extracts
+- [ ] release of extracts, with a yes each time
 
 ### Phase 3: services [todo]
 
@@ -200,6 +208,7 @@ After phase 3 of `zones_concept.md` (the file `zones.yaml`).
 
 ### Later [parked]
 
+- [ ] [parked] a proposal for extracts: when a release needs no question, checks for what a result reveals
 - [ ] [parked] another `read` for a model that runs on this computer, since nothing leaves it
 - [ ] [parked] a hint when a file without a class looks like personal data
 - [ ] [parked] a date until which a copy may exist, and a list of copies that are left
