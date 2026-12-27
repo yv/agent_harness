@@ -198,6 +198,13 @@ def tools():
         ("timeout 60 env gh pr view 3", "ask"),
         ("timeout 60 npm ci", "allow"),
         ("timeout 60 npm install evil", "ask"),
+        ("cargo --version", "allow"),
+        ("timeout 60 cargo fetch", "allow"),
+        ("cargo doc --no-deps", "allow"),
+        ("cargo add evil", "ask"),
+        ("cargo update", "ask"),
+        ("cargo install evil", "ask"),
+        ("cargo publish", "ask"),
     ],
 )
 def test_timeout_changes_nothing(command, decision, tools):

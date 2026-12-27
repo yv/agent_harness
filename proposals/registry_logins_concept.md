@@ -10,7 +10,7 @@ related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
 
 Status: agreed on 2026-12-27 (Q1 to Q4 decided). Phases 1 and 2, the uv part of phase 3 and the gateway on Linux are done: closed on 2026-12-27 after tests
 with the real tools on macOS and Linux (section "Acceptance"). Bun (phase 5) and models for Python code (phase 6) are built and wait for review. pip is not done; `hf download` stays outside the sandbox. Where pnpm's
-store goes on Linux is open.
+store goes on Linux is open. Cargo (phase 7) is built and waits for review; it was tried on Linux and macOS.
 
 ## The problem
 
@@ -255,6 +255,39 @@ As built (2026-12-27, `_model_cache` in `runtime/sandbox.py`), for commands with
 Tried with `transformers` and `datasets` on macOS and Ubuntu 26.04, with a tiny model and a tiny dataset. On Ubuntu also as a session of the harness with a
 scripted model, in `accept_edits`: `hf download` of SmolLM2-135M-Instruct (1.8 GB with all its files) outside, then `pytest` in the sandbox, which generated text with it.
 There was no question, and the tests could not write to the cache.
+
+### Phase 7: Cargo [review]
+
+A `cargo build` that needed a new package failed in the sandbox, and the user was asked for the whole network. A yes would not have helped: Cargo
+unpacks what it downloads in `~/.cargo`, which cannot be written.
+
+As built (2026-12-27): `runtime/cargo.py`, `access.packages` in `commands.yaml`, tests in `tests/test_cargo.py` and `tests/test_access_runtime.py`.
+
+- **Two attempts.** A build starts without a route and with the user's `~/.cargo`. If a package is missing it fails before it compiles anything, and
+  runs again with the route. `cargo build`, `check`, `clippy`, `doc`, `fetch`, `tree` and `metadata` get it without a question, as `npm ci` does: the code they
+  run is build scripts and macros. `cargo test`, `run` and `bench` run the project itself, so they ask, as the build of Gradle does.
+  `cargo add` and `cargo update` ask as `uv pip install` does.
+- **A step of its own for downloads** (asked for by the user on 2026-12-27). Cargo does not check unpacked sources again, so a build script that could write to
+  `~/.cargo` could change later builds outside the sandbox. `cargo fetch` runs no code of packages, so before the second attempt the harness runs it in a
+  sandbox that may write to `registry` and `git` there. The build then runs with `~/.cargo` closed.
+- **What the project cannot do to that step.** It runs in `/`, so Cargo and rustup do not see `.cargo/config.toml` and `rust-toolchain.toml`, which can name
+  programs; only the name of a toolchain is taken over. Programs come from no directory that the agent can write. The project is read-only,
+  since a link in it could lead to `~/.cargo`. If `Cargo.lock` lacks something, an ordinary sandboxed `cargo update --workspace` completes it first.
+- **Last resort.** If a package is still missing (a source or target that the step does not know), the session gets a home of its own in `$TMPDIR/cargo`:
+  links to the user's crates, a copy of the sparse index, no `credentials.toml`. It is not the rule because Cargo compiles a dependency again when the
+  path of its source changes, which costs minutes in a large project, and again for the user's next build in a terminal.
+- **Hosts:** `index.crates.io` and `static.crates.io`, which never get a login, and `api.github.com`, which Cargo asks for the newest commit of a git
+  dependency. Any other host is asked for by name.
+
+Tried with the real Cargo on Linux (1.100, `bwrap`) and macOS (1.93): a build with everything in `~/.cargo` compiles nothing again; new packages, also those that
+`cargo add x && cargo build` adds, come through the gateway into `~/.cargo`, and only they are compiled; tests and a build in a terminal after that compile
+no dependency again; a dependency from GitHub works. With settings and a toolchain of the project that name programs, `cargo fetch` from `/` started none of
+them, while the same command in the project's directory did.
+
+With the user's read-only home Cargo can warn that it `failed to save last-use data`; that is harmless.
+
+Limits: logins for private Cargo registries, and toolchains that rustup would download, are not covered. Cargo behind another tool (`npm run tauri build`)
+gets no step of its own, since the harness does not know the project; packages that are already there are found.
 
 ### Later [parked]
 

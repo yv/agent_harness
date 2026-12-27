@@ -36,6 +36,9 @@ class AccessRules:
     installers: dict[str, frozenset[str]] = field(default_factory=dict)
     repeatable: tuple[str, ...] = ()
     tried: tuple[str, ...] = ()
+    # Builds that get the registries if a package is missing, without a question or with one.
+    given: tuple[str, ...] = ()
+    asked: tuple[str, ...] = ()
     # What the gateway lets through: hosts of registries, hosts that only serve downloads, and
     # patterns for the paths to which a POST only asks something.
     registries: tuple[str, ...] = ()
@@ -44,9 +47,12 @@ class AccessRules:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AccessRules:
-        extra = set(data) - {"network", "installers", "repeatable", "tried", "gateway"}
+        extra = set(data) - {"network", "installers", "repeatable", "tried", "packages", "gateway"}
         if extra:
             raise ValueError(f"access: unknown keys {sorted(extra)}")
+        packages = data.get("packages") or {}
+        if extra := set(packages) - {"given", "asked"}:
+            raise ValueError(f"access.packages: unknown keys {sorted(extra)}")
         gateway = data.get("gateway") or {}
         if extra := set(gateway) - {"registries", "downloads", "posts"}:
             raise ValueError(f"access.gateway: unknown keys {sorted(extra)}")
@@ -60,6 +66,8 @@ class AccessRules:
             installers={k: frozenset(v or ()) for k, v in (data.get("installers") or {}).items()},
             repeatable=tuple(data.get("repeatable") or ()),
             tried=tuple(data.get("tried") or ()),
+            given=tuple(packages.get("given") or ()),
+            asked=tuple(packages.get("asked") or ()),
             registries=tuple(gateway.get("registries") or ()),
             downloads=tuple(gateway.get("downloads") or ()),
             posts=tuple(gateway.get("posts") or ()),
@@ -103,7 +111,17 @@ class AccessRules:
         """Whether what the code lacks, if it lacks the network, is most likely a package. The way
         to the registries is then the next thing to ask for, and not the whole network."""
         parts = tuple(parts)
-        return bool(parts) and all(_is_gradle(p) for p in parts)
+        names = (*self.given, *self.asked)
+        return bool(parts) and all(_is_gradle(p) or p.key in names for p in parts)
+
+    def is_given_registries(self, result: Classification) -> bool:
+        """Whether the code in the line gets the registries without a question if a package is
+        missing. As for an installer, nothing else in the line may run code or set a variable."""
+        code = [p for p in result.parts if runs_code(p)]
+        builds = [p for p in code if p.key in self.given]
+        others = [p for p in code if p.key not in self.given]
+        alone = all(p.script and p.effect == Effect.READ for p in others)
+        return bool(builds) and alone and not result.assigns_new
 
     def is_repeatable(self, result: Classification) -> bool:
         """Whether the whole line can run a second time after it failed the first time."""

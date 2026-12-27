@@ -227,6 +227,12 @@ names a login of yours (`_authToken=${CORP_TOKEN}`), you are asked once whether 
 is kept in `~/.config/agent-harness/registry-logins.json`. A settings file with a login written out in it is hidden from commands, and
 they get a copy without the login; your file is not changed.
 
+`cargo build`, `check`, `clippy`, `doc` and `fetch` first run without a network and with the crates in your `~/.cargo`. If one is missing, they run
+again with the registries, without a question. `cargo test`, `run` and `bench` ask first, since they also run the project, and so do
+`cargo add` and `cargo update`. Packages are downloaded to your `~/.cargo` by a `cargo fetch` of the harness, which ignores the Cargo settings and the
+toolchain path of the project, since those can name programs. The build itself cannot write to `~/.cargo`. If that is not enough, for example because the settings of the
+project name another source of packages, the session gets a Cargo home of its own, and Cargo compiles all dependencies again. Logins for private Cargo registries are not supported.
+
 What the harness knows about programs that work with a service elsewhere comes from plugins; `gh` and `hf` have one. Commands that
 only look something up run without a question and with the login of the tool, outside the sandbox, and `hf download` does where the
 mode allows writes. That holds only for the listed arguments, and if the tool is installed outside the workspace. A run without a

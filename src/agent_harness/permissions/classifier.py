@@ -125,6 +125,8 @@ class Part:
     piped: bool = False
     # It only makes or deletes files that can be made again.
     ephemeral: bool = False
+    # Where it runs, if the line leaves only one possibility.
+    directory: str = ""
 
     @property
     def rows(self) -> tuple[str, ...]:
@@ -1680,6 +1682,7 @@ class _Walker:
             key=self.key,
             once=self.once,
             touches=self._take_touched(),
+            directory=next(iter(st.dirs)) if len(st.dirs or ()) == 1 else "",
         )
         if self.exposures:
             if part.effect != Effect.READ:

@@ -12,6 +12,7 @@ is. Design: proposals/shell_permissions_concept.md, section "Sandbox for local r
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 import shlex
@@ -37,6 +38,18 @@ from agent_harness.permissions.access import describe_access
 from agent_harness.permissions.registries import Reach, SettingsError
 from agent_harness.permissions.zones import only_ignored
 from agent_harness.runtime import forwarder
+from agent_harness.runtime.cargo import (
+    Project,
+    cargo_settings,
+    fetch_command,
+    has_home,
+    index_settings,
+    is_closed,
+    is_stale,
+    lock_command,
+    stores,
+    uses_cargo,
+)
 from agent_harness.runtime.checks import changed, fillable, keep, writable_places
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
 from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_gradle
@@ -144,6 +157,8 @@ class Limits:
     read_only_workspace: bool = False
     # The only files and directories of the workspace that can be written, if not all of it.
     only: tuple[str, ...] | None = None
+    # Files and directories outside the workspace that can be written, for a step of the harness.
+    stores: tuple[str, ...] = ()
     # With `bwrap`: a directory that takes the changes to the workspace in place of it.
     overlay: str = ""
 
@@ -210,6 +225,7 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
                 "npm_config_fetch_retries=0",
                 "npm_config_update_notifier=false",
                 "UV_HTTP_RETRIES=0",
+                "CARGO_NET_RETRY=0",
             ]
         ),
     ]
@@ -321,7 +337,7 @@ class Seatbelt:
             "(version 1)",
             "(allow default)",
             "(deny file-write*)",
-            *rule("allow file-write*", "subpath", limits.writable),
+            *rule("allow file-write*", "subpath", (*limits.writable, *limits.stores)),
             *rule("allow file-write*", "subpath", ("/private/tmp",) if limits.shared_tmp else ()),
             *rule("allow file-write*", "literal", devices),
             '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
@@ -518,6 +534,8 @@ class Bubblewrap:
             out += ["--overlay-src", limits.workspace, "--overlay", *changes, limits.workspace]
         else:
             out += [workspace, limits.workspace, limits.workspace]
+        for path in limits.stores:
+            out += ["--bind", path, path]
         if limits.shared_tmp:
             out += ["--bind", limits.tmp, limits.tmp]
             if os.path.isdir("/tmp/.X11-unix"):
@@ -771,6 +789,17 @@ def make_sandbox(
 
 
 @dataclass(frozen=True)
+class CargoUse:
+    """The projects for which a command starts Cargo."""
+
+    projects: tuple[Project, ...]
+    # Whether it can run a second time.
+    repeatable: bool = False
+    # Whether it says itself which packages the project needs (`cargo add`).
+    changes: bool = False
+
+
+@dataclass(frozen=True)
 class ShellAccess:
     """What the permission decision for one command says about the sandbox."""
 
@@ -802,6 +831,8 @@ class ShellAccess:
     only: tuple[str, ...] | None = None
     # Read-only, and stopped at the first thing that is denied. The outcome is put here.
     trial: Trial | None = None
+    # With `registries`: what to load for Cargo first.
+    cargo: CargoUse | None = None
 
 
 # Python does not look for modules in the current directory (from 3.11 on), and Node makes no code
@@ -843,6 +874,8 @@ _NO_NETWORK = re.compile(
     r"nodename nor servname|Network is unreachable|failed to lookup address|\bdns error|"
     r"\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|\b(connect|listen|bind) (EPERM|EACCES)\b|"
     r"\bUnknownHostException\b|"
+    # Cargo has the package or knows its address, and cannot write to its home.
+    r"failed to unpack package `|failed to clone into: |"
     r"Failed to establish a new connection|not permitted \(while attempting to bind|"
     r"error while attempting to bind [^\n]*not permitted|"
     # Python: the call that failed, then an error that names no file.
@@ -928,7 +961,7 @@ class SandboxedShellBackend(LocalShellBackend):
         no_result = ExecuteResponse(output="", exit_code=1, truncated=False)
         if trial.check:
             # As in the run after a yes. `Prepared()`: a check has no route to the registries.
-            with self._gradle(command, ShellAccess(interactive=True), Prepared()) as settings:
+            with self._homes(command, ShellAccess(interactive=True), Prepared()) as settings:
                 command = settings + command
         if trial.check and isinstance(self.sandbox, Bubblewrap):
             return self._check(
@@ -1052,6 +1085,9 @@ class SandboxedShellBackend(LocalShellBackend):
             access = replace(access, registries=False, network=True)
         try:
             with self._prepare(access) as prepared:
+                loads = prepared.route is not None and access.cargo is not None
+                if loads and not has_home(self.sandbox.limits.tmp):
+                    return self._run_cargo(command, access, prepared, **kwargs)
                 return self._run(command, access, prepared, **kwargs)
         except SettingsError as error:
             return ExecuteResponse(
@@ -1070,16 +1106,96 @@ class SandboxedShellBackend(LocalShellBackend):
             own_loopback=self.sandbox.own_loopback,
         )
 
-    @contextmanager
-    def _gradle(self, command: str, access: ShellAccess, prepared: Prepared) -> Iterator[str]:
-        """The shell text that gives Gradle a home it can write, if the command may start it."""
+    def _run_cargo(
+        self, command: str, access: ShellAccess, prepared: Prepared, **kwargs: Any
+    ) -> ExecuteResponse:
+        """Load the packages into the user's `~/.cargo` in a step of its own, and run the command
+        with that closed. If packages are missing after that, because the command itself changes the
+        project or builds for another platform, do it again for all platforms. The last resort is
+        a home of the session."""
+        assert access.cargo is not None
+        for every in (False, True):
+            for project in access.cargo.projects:
+                self._fetch(project, access, prepared, every=every, **kwargs)
+            access.refused.clear()
+            prepared.route.refused.clear()
+            response = self._run(command, access, prepared, own_cargo=False, **kwargs)
+            if access.refused or not is_closed(response.output, self._env):
+                return response
+            if not access.cargo.repeatable:
+                break
+            if access.blocked is not None:
+                access.blocked.clear()
         limits = self.sandbox.limits
-        if not uses_gradle(command, limits.workspace):
-            yield ""
+        if access.cargo.repeatable and access.cargo.changes:
+            # `cargo add --git` loads the repository to look at it. The next build finds it named.
+            manifest = access.cargo.projects[0].manifest
+            home = index_settings(limits.tmp, manifest, self._env)
+            return self._run(home + command, access, prepared, own_cargo=False, **kwargs)
+        if access.cargo.repeatable:
+            return self._run(command, access, prepared, **kwargs)
+        # For the next command.
+        cargo_settings(limits.tmp, limits.tmp, limits.workspace, self._env, make=True)
+        return response
+
+    def _fetch(
+        self, project: Project, access: ShellAccess, prepared: Prepared, *, every: bool, **kwargs
+    ) -> None:
+        """Load the packages of a project. What goes wrong here goes wrong in the command as well,
+        which says so."""
+        limits = self.sandbox.limits
+        opened = copy.copy(self.sandbox)
+        try:
+            opened.limits = replace(limits, stores=stores(self._env))
+        except OSError:
             return
+        # Whatever a command of the agent can write.
+        closed = (limits.workspace, limits.tmp, "/tmp")
+        text = fetch_command(project, self._env, closed, every=every)
+        wrapped = opened.wrap(
+            prepared.prefix + text,
+            localhost=True,
+            read_only=True,
+            own_prepared=prepared.directory,
+            routed=True,
+        )
+        response = super()._execute(wrapped, **kwargs)
+        if not response.exit_code or project.locked or not is_stale(response.output):
+            return
+        update = lock_command(project, limits.tmp, self._env)
+        response = super()._execute(
+            self.sandbox.wrap(
+                prepared.prefix + update,
+                interactive=True,
+                own_prepared=prepared.directory,
+                routed=True,
+            ),
+            **kwargs,
+        )
+        if not response.exit_code:
+            super()._execute(wrapped, **kwargs)
+
+    @contextmanager
+    def _homes(
+        self, command: str, access: ShellAccess, prepared: Prepared, own_cargo: bool = True
+    ) -> Iterator[str]:
+        """The shell text that gives Cargo and Gradle a home they can write, if the command may
+        start them."""
+        limits = self.sandbox.limits
         own_tmp = self.sandbox.own_loopback and not (limits.shared_tmp or access.interactive)
         shown_as = "/tmp" if own_tmp else limits.tmp
-        settings = gradle_settings(limits.tmp, shown_as)
+        downloads = prepared.route is not None or access.network or limits.network
+        settings = cargo_settings(
+            limits.tmp,
+            shown_as,
+            limits.workspace,
+            self._env,
+            make=own_cargo and downloads and uses_cargo(command, limits.workspace),
+        )
+        if not uses_gradle(command, limits.workspace):
+            yield settings
+            return
+        settings += gradle_settings(limits.tmp, shown_as)
         if prepared.route is None:
             yield settings
             return
@@ -1087,9 +1203,15 @@ class SandboxedShellBackend(LocalShellBackend):
             yield settings + home
 
     def _run(
-        self, command: str, access: ShellAccess, prepared: Prepared, **kwargs: Any
+        self,
+        command: str,
+        access: ShellAccess,
+        prepared: Prepared,
+        *,
+        own_cargo: bool = True,
+        **kwargs: Any,
     ) -> ExecuteResponse:
-        with self._gradle(command, access, prepared) as settings:
+        with self._homes(command, access, prepared, own_cargo) as settings:
             return self._run_with(settings, command, access, prepared, **kwargs)
 
     def _run_with(
