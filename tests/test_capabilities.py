@@ -345,7 +345,7 @@ def test_the_file_of_servers_is_protected():
         .orchestrator_gate("auto", "/ws")
         .check_call("write_file", {"file_path": str(mcp_servers_file())})
     )
-    assert verdict.decision == "ask" and "MCP servers" in verdict.reason
+    assert verdict.decision == "refuse" and "MCP servers" in verdict.reason
 
 
 # --- in the agents -----------------------------------------------------------------------

@@ -214,7 +214,10 @@ def test_user_file_adds_entries_and_changes_interactive_columns(tmp_path):
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        ("subagents:\n  explorer: scratch\n", "only commands, runners, orchestrator, plugins and"),
+        (
+            "subagents:\n  explorer: scratch\n",
+            "only commands, runners, orchestrator, plugins, agent_configuration",
+        ),
         ("orchestrator:\n  strict: {unknown: allow}\n", "column 'strict'"),
         ("orchestrator:\n  auto: {unknown: maybe}\n", "not allow, ask or refuse"),
         ("orchestrator:\n  auto: {unknwon: ask}\n", "unknown class"),
@@ -1005,3 +1008,108 @@ def test_hosts_of_the_gateway_are_exact_names():
     for host in ("*.amazonaws.com", "localhost", "https://x.y", "x.y/z"):
         with pytest.raises(ValueError, match="exact name"):
             AccessRules.from_dict({"gateway": {"downloads": [host]}})
+
+
+def configured(tmp_path, monkeypatch, setting=None):
+    """The policy with a configuration directory below `tmp_path`, and that directory."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    directory = tmp_path.resolve() / "config" / "agent-harness"
+    (directory / "plugins").mkdir(parents=True)
+    (directory / "zones.yaml").write_text("zones: []\n")
+    text = f"agent_configuration: {setting}\n" if setting else "{}\n"
+    (directory / "permissions.yaml").write_text(text)
+    return load_policy(user_policy_file()), directory
+
+
+CHANGES = (
+    "echo x >> {d}/zones.yaml",
+    "sed -i s/a/b/ {d}/zones.yaml",
+    "cp other.yaml {d}/new.yaml",
+    "rm {d}/mcp.json",
+    "bash -c 'echo x > {d}/zones.yaml'",
+    "cd {d} && touch zones.yaml",
+    "ln -s {d}/zones.yaml link",
+    "harness mcp add x -- y",
+    "uv run harness mcp remove x",
+)
+CHANGES_TO_SETTINGS = (
+    "echo x >> {d}/permissions.yaml",
+    "rm -rf {d}",
+    "mv {d} /tmp/x",
+    "rm -rf {d}/..",
+    "rm {d}/*.yaml",
+    "ls && cp x {d}/permissions.yaml",
+)
+
+
+@pytest.mark.parametrize("setting", [None, "forbid", "ask"])
+@pytest.mark.parametrize("mode", ["ask", "accept_edits", "auto", "strict", "liberal"])
+def test_configuration_is_out_of_reach_unless_the_user_says_otherwise(
+    tmp_path, monkeypatch, setting, mode
+):
+    policy, d = configured(tmp_path, monkeypatch, setting)
+    interactive = mode in ("ask", "accept_edits", "auto")
+    expected = "ask" if setting == "ask" and interactive else "refuse"
+    for sandboxed in (True, False):
+        gate = policy.orchestrator_gate(
+            mode, "/ws", contained=sandboxed and interactive, sandboxed=sandboxed
+        )
+        for command in CHANGES:
+            verdict = gate.check(command.format(d=d))
+            assert verdict.decision == expected and verdict.keys == (), command
+        for command in CHANGES_TO_SETTINGS:
+            assert gate.check(command.format(d=d)).decision == "refuse", command
+        for tool in ("write_file", "edit_file", "delete"):
+            for name, decision in {
+                "zones.yaml": expected,
+                "new/file": expected,
+                "permissions.yaml": "refuse",
+            }.items():
+                verdict = gate.check_call(tool, {"file_path": f"{d}/{name}"})
+                assert verdict.decision == decision, (tool, name)
+        assert gate.check(f"cat {d}/zones.yaml").decision == "allow"
+        assert gate.check(f"ls {d}").decision == "allow"
+
+
+def test_a_refused_change_of_the_configuration_says_what_to_do(tmp_path, monkeypatch):
+    policy, d = configured(tmp_path, monkeypatch)
+    gate = policy.orchestrator_gate("auto", "/ws")
+    for verdict in (
+        gate.check(f"echo x >> {d}/zones.yaml"),
+        gate.check_call("write_file", {"file_path": f"{d}/zones.yaml"}),
+    ):
+        text = verdict.refusal_text()
+        assert "configuration of the harness" in text and "which lines to add" in text
+
+
+def test_configuration_behind_the_home_variable(monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    gate = load_policy(user_policy_file()).orchestrator_gate("auto", "/ws")
+    for home in ("~", "$HOME", "${HOME}"):
+        assert gate.check(f"echo x > {home}/.config/agent-harness/a").decision == "refuse"
+    assert gate.check('cp y "$HOME/.config/agent-harness/a"').decision == "refuse"
+    assert gate.check('echo x > "$HOME/.config/other"').decision != "refuse"
+
+
+def test_configuration_behind_a_link(tmp_path, monkeypatch):
+    policy, d = configured(tmp_path, monkeypatch)
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "link").symlink_to(d)
+    gate = policy.orchestrator_gate("auto", str(tmp_path / "ws"))
+    assert gate.check_call("write_file", {"file_path": "link/zones.yaml"}).decision == "refuse"
+
+
+def test_the_tables_of_the_harness_are_still_asked_for(tmp_path, monkeypatch):
+    policy, _ = configured(tmp_path, monkeypatch)
+    gate = policy.orchestrator_gate("auto", str(TABLES_PATH.parent))
+    assert gate.check_call("edit_file", {"file_path": str(TABLES_PATH)}).decision == "ask"
+
+
+def test_agent_configuration_has_two_values(tmp_path, monkeypatch):
+    with pytest.raises(PolicyError, match="agent_configuration must be forbid or ask"):
+        configured(tmp_path, monkeypatch, "allow")
+    # It is no row of a mode, where `allow` would be possible.
+    file = tmp_path / "permissions.yaml"
+    file.write_text("orchestrator:\n  auto: {configuration: allow}\n")
+    with pytest.raises(PolicyError):
+        load_policy(file)

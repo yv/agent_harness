@@ -467,9 +467,13 @@ def test_a_plugin_of_the_user(fly):
     assert "fly" not in default_policy().tables.remote
     assert policy.hash != default_policy().hash
     # What it calls a read runs without a question, so no agent may write there.
-    for path in (fly / "plugin.json", fly.parent / "new" / "plugin.py", PACKAGED / "gh/plugin.py"):
-        assert gate.check_file(str(path)).decision == "ask"
-        assert gate.check(f"echo > {path}").decision == "ask"
+    for path, decision in {
+        fly / "plugin.json": "refuse",
+        fly.parent / "new" / "plugin.py": "refuse",
+        PACKAGED / "gh/plugin.py": "ask",
+    }.items():
+        assert gate.check_file(str(path)).decision == decision
+        assert gate.check(f"echo > {path}").decision == decision
 
 
 def test_what_does_not_validate_stops_the_session(fly):
