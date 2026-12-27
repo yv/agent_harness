@@ -328,6 +328,9 @@ class Registries:
                 ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT"), bundle
             ),
             "GIT_SSL_CAINFO": bundle,
+            # Before what the settings of Cargo say.
+            "CARGO_HTTP_PROXY": address,
+            "CARGO_HTTP_CAINFO": bundle,
             # The certificates of the system do not include this one. The other name is that of
             # older versions of uv; newer ones print a warning about it.
             "UV_SYSTEM_CERTS": "false",
@@ -336,6 +339,7 @@ class Registries:
             "HOMEBREW_NO_ANALYTICS": "1",
             # These are off in a sandbox without any network, where waiting has no use.
             "npm_config_fetch_retries": "2",
+            "CARGO_NET_RETRY": "3",
             "UV_HTTP_RETRIES": "3",
         }
         for login in settings.logins:

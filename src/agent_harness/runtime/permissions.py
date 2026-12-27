@@ -480,13 +480,17 @@ class PermissionMiddleware(AgentMiddleware):
             if question is None:
                 self._note_stopped(result, access)
                 return _with_hidden_exits(result, verdict)
-            allowed = await self.approver.may_rerun(request.tool_call, question)
+            given = question.wants == {REGISTRIES} and self.gate.policy.access.is_given_registries(
+                verdict.classification
+            )
+            allowed = given or await self.approver.may_rerun(request.tool_call, question)
             self._emit(
                 "sandbox_rerun",
                 command=verdict.classification.command,
                 access=sorted(question.access),
                 wants=sorted(question.wants),
                 decision="allow" if allowed else "reject",
+                decided_by="policy" if given else "user",
             )
             if not allowed:
                 self._note_stopped(result, access)

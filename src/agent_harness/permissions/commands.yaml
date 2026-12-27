@@ -582,12 +582,22 @@ runners:
       prettier: {runner: true}
   cargo:
     subcommands:
+      --version: {effect: read}
+      -V: {effect: read}
       build: {runner: true}
       check: {runner: true}
       test: {runner: true}
       run: {runner: true}
+      bench: {runner: true}
       clippy: {runner: true}
+      doc: {runner: true}
       fmt: {runner: true}
+      fetch: {runner: true}
+      tree: {runner: true}
+      metadata: {runner: true}
+      remove: {runner: true}
+      add: {installs: true}
+      update: {installs: true}
   go:
     subcommands:
       build: {runner: true}
@@ -692,6 +702,13 @@ access:
     pnpm -v: []
     pnpm --version: []
     uv sync: [--frozen, --locked, --dev, --no-dev, --all-extras, --all-groups, --all-packages, -q, --quiet]
+  # Builds that load packages only if one is missing. They start without the registries, and get them
+  # after that failed: those in `given` without a question, like an installer, since what they run is
+  # the build scripts of the packages. Those in `asked` also run the project itself or its tests.
+  # The tasks of Gradle are always asked for.
+  packages:
+    given: [cargo build, cargo check, cargo clippy, cargo doc, cargo fetch, cargo tree, cargo metadata]
+    asked: [cargo test, cargo run, cargo bench]
   # What a command with the access `registries` reaches: a proxy of the harness that lets through GET
   # and HEAD, adds the user's login for a registry, and refuses every other host by name. Exact names
   # only: where anybody can rent one (`*.amazonaws.com`), its owner can read what a request says.
@@ -700,13 +717,14 @@ access:
   #   posts       patterns for paths to which a POST only asks something
   gateway:
     registries: [registry.npmjs.org, registry.yarnpkg.com, pypi.org, files.pythonhosted.org]
+    # Cargo asks `api.github.com` for the newest commit of a package that is a git repository.
     downloads:
-      [github.com, codeload.github.com, raw.githubusercontent.com, objects.githubusercontent.com,
+      [github.com, api.github.com, codeload.github.com, raw.githubusercontent.com, objects.githubusercontent.com,
        release-assets.githubusercontent.com, nodejs.org, repo.yarnpkg.com, download.pytorch.org,
        download-r2.pytorch.org, releases.astral.sh, binaries.prisma.sh, cdn.playwright.dev,
        playwright.download.prss.microsoft.com, download.cypress.io, cdn.cypress.io,
        repo.maven.apache.org, repo1.maven.org, plugins.gradle.org, plugins-artifacts.gradle.org,
-       services.gradle.org]
+       services.gradle.org, index.crates.io, static.crates.io]
     posts: ['/-/npm/v1/security/(audits(/quick)?|advisories/bulk)$', '/git-upload-pack$']
   # Runners that often only read. Where the mode asks about them, they are tried read-only first.
   tried: [java, "pip list", "pip show", "pip freeze", "pip check", "pip version", "uv pip", "uv python", "python3 -m doctest"]
@@ -724,7 +742,8 @@ access:
      "* run check", "npx tsc", "npx eslint", "npx vitest", "npx jest", "npx prettier",
      "bunx tsc", "bunx eslint", "bunx vitest", "bunx jest", "bunx prettier",
      "make test", "make tests", "make check", "make lint", "make build", "make all",
-     "cargo build", "cargo check", "cargo test", "cargo clippy", "cargo fmt",
+     "cargo build", "cargo check", "cargo test", "cargo clippy", "cargo fmt", "cargo bench", "cargo doc",
+     "cargo fetch", "cargo tree", "cargo metadata", "cargo add", "cargo update",
      "go build", "go test", "go vet", javac, mkdir, touch]
 
 # By which name "always allow" remembers a command. The name has to say what the command does, since

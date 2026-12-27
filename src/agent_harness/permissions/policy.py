@@ -922,6 +922,9 @@ class Gate:
                 wants |= {REGISTRIES}
         if any(p.installs for p in code) and NETWORK not in wants:
             wants |= {REGISTRIES}
+        if NETWORK in wants and self.policy.access.is_given_registries(result):
+            verdict = replace(verdict, access=verdict.access | {REGISTRIES})
+            wants -= {NETWORK}
         if NETWORK in wants and self.policy.access.asks_registries(verdict.own_code):
             wants = wants - {NETWORK} | {REGISTRIES}
         wants -= verdict.access

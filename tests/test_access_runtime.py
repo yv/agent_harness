@@ -156,6 +156,59 @@ async def test_gradle_that_asks_for_the_network_gets_the_registries(tmp_path):
     assert "routed" in results[0].text
 
 
+CARGO = """#!/bin/sh
+printf x >> "$OLDPWD/runs"
+if [ -n "$CARGO_HTTP_PROXY" ]; then echo routed; touch "$CARGO_HOME/loaded"; exit 0; fi
+[ -e "$CARGO_HOME/loaded" ] && echo loaded && exit 0
+echo "Could not resolve host: index.crates.io"; exit 101
+"""
+
+
+def cargo(tmp_path, monkeypatch):
+    """A `cargo` that needs a package, and a project in a subdirectory."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "cargo").write_text(CARGO)
+    (tmp_path / "bin" / "cargo").chmod(0o755)
+    (tmp_path / "ws" / "app").mkdir(parents=True)
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "none"))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    monkeypatch.setattr("agent_harness.acp.server.terminal_path", lambda *_: None)
+    return "cd app && cargo {} 2>&1 | tail -30"
+
+
+async def test_a_cargo_build_gets_the_registries_without_a_question(tmp_path, monkeypatch):
+    line = cargo(tmp_path, monkeypatch)
+    calls = [run(line.format("build")), run(line.format("test"), "c2")]
+    client, results, events, runs = await session(tmp_path, "plain", calls)
+    assert client.requests == [] and runs == 3
+    assert "routed" in results[0].text and "Could not resolve" not in results[0].text
+    # The home with what was downloaded stays, so the tests need no registry.
+    assert "loaded" in results[1].text
+    (rerun,) = [e for e in events if e["type"] == "sandbox_rerun"]
+    assert (rerun["wants"], rerun["decided_by"]) == (["registries"], "policy")
+
+
+async def test_cargo_test_asks_for_the_registries(tmp_path, monkeypatch):
+    line = cargo(tmp_path, monkeypatch)
+    calls = [run(line.format("test"))]
+    client, results, _, _ = await session(tmp_path, "plain", calls, ["approve"])
+    assert "asks for the package registries" in client.requests[0].title
+    assert "routed" in results[0].text
+
+
+async def test_a_cargo_build_that_asks_for_the_network_gets_the_registries(tmp_path, monkeypatch):
+    line = cargo(tmp_path, monkeypatch)
+    calls = [run(line.format("build"), access=["network"])]
+    client, results, _, runs = await session(tmp_path, "plain", calls)
+    assert client.requests == [] and runs == 1 and "routed" in results[0].text
+
+
+async def test_a_line_with_other_code_is_asked_about(tmp_path, monkeypatch):
+    line = cargo(tmp_path, monkeypatch).format("build") + "; cd ..; make test"
+    client, _, _, _ = await session(tmp_path, "plain", [run(line)], ["reject"])
+    assert len(client.requests) == 1
+
+
 async def test_a_test_with_a_local_server_needs_no_question(tmp_path):
     client, results, _, runs = await session(tmp_path, "server", [run("make test")])
     assert client.requests == [] and runs == 1 and "connected" in results[0].text

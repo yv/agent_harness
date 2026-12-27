@@ -37,6 +37,7 @@ from agent_harness.permissions.access import describe_access
 from agent_harness.permissions.registries import Reach, SettingsError
 from agent_harness.permissions.zones import only_ignored
 from agent_harness.runtime import forwarder
+from agent_harness.runtime.cargo import cargo_settings, uses_cargo
 from agent_harness.runtime.checks import changed, fillable, keep, writable_places
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
 from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_gradle
@@ -210,6 +211,7 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
                 "npm_config_fetch_retries=0",
                 "npm_config_update_notifier=false",
                 "UV_HTTP_RETRIES=0",
+                "CARGO_NET_RETRY=0",
             ]
         ),
     ]
@@ -843,6 +845,8 @@ _NO_NETWORK = re.compile(
     r"nodename nor servname|Network is unreachable|failed to lookup address|\bdns error|"
     r"\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|\b(connect|listen|bind) (EPERM|EACCES)\b|"
     r"\bUnknownHostException\b|"
+    # Cargo has the package or knows its address, and cannot write to its home.
+    r"failed to unpack package `|failed to clone into: |"
     r"Failed to establish a new connection|not permitted \(while attempting to bind|"
     r"error while attempting to bind [^\n]*not permitted|"
     # Python: the call that failed, then an error that names no file.
@@ -928,7 +932,7 @@ class SandboxedShellBackend(LocalShellBackend):
         no_result = ExecuteResponse(output="", exit_code=1, truncated=False)
         if trial.check:
             # As in the run after a yes. `Prepared()`: a check has no route to the registries.
-            with self._gradle(command, ShellAccess(interactive=True), Prepared()) as settings:
+            with self._homes(command, ShellAccess(interactive=True), Prepared()) as settings:
                 command = settings + command
         if trial.check and isinstance(self.sandbox, Bubblewrap):
             return self._check(
@@ -1071,15 +1075,23 @@ class SandboxedShellBackend(LocalShellBackend):
         )
 
     @contextmanager
-    def _gradle(self, command: str, access: ShellAccess, prepared: Prepared) -> Iterator[str]:
-        """The shell text that gives Gradle a home it can write, if the command may start it."""
+    def _homes(self, command: str, access: ShellAccess, prepared: Prepared) -> Iterator[str]:
+        """The shell text that gives Cargo and Gradle a home they can write, if the command may
+        start them."""
         limits = self.sandbox.limits
-        if not uses_gradle(command, limits.workspace):
-            yield ""
-            return
         own_tmp = self.sandbox.own_loopback and not (limits.shared_tmp or access.interactive)
         shown_as = "/tmp" if own_tmp else limits.tmp
-        settings = gradle_settings(limits.tmp, shown_as)
+        downloads = prepared.route is not None or access.network or limits.network
+        settings = cargo_settings(
+            limits.tmp,
+            shown_as,
+            limits.workspace,
+            make=downloads and uses_cargo(command, limits.workspace),
+        )
+        if not uses_gradle(command, limits.workspace):
+            yield settings
+            return
+        settings += gradle_settings(limits.tmp, shown_as)
         if prepared.route is None:
             yield settings
             return
@@ -1089,7 +1101,7 @@ class SandboxedShellBackend(LocalShellBackend):
     def _run(
         self, command: str, access: ShellAccess, prepared: Prepared, **kwargs: Any
     ) -> ExecuteResponse:
-        with self._gradle(command, access, prepared) as settings:
+        with self._homes(command, access, prepared) as settings:
             return self._run_with(settings, command, access, prepared, **kwargs)
 
     def _run_with(

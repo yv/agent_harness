@@ -10,7 +10,7 @@ related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
 
 Status: agreed on 2026-12-27 (Q1 to Q4 decided). Phases 1 and 2, the uv part of phase 3 and the gateway on Linux are done: closed on 2026-12-27 after tests
 with the real tools on macOS and Linux (section "Acceptance"). Bun (phase 5) and models for Python code (phase 6) are built and wait for review. pip is not done; `hf download` stays outside the sandbox. Where pnpm's
-store goes on Linux is open.
+store goes on Linux is open. Cargo (phase 7) is built and waits for review; it was tried on Linux only.
 
 ## The problem
 
@@ -255,6 +255,31 @@ As built (2026-12-27, `_model_cache` in `runtime/sandbox.py`), for commands with
 Tried with `transformers` and `datasets` on macOS and Ubuntu 26.04, with a tiny model and a tiny dataset. On Ubuntu also as a session of the harness with a
 scripted model, in `accept_edits`: `hf download` of SmolLM2-135M-Instruct (1.8 GB with all its files) outside, then `pytest` in the sandbox, which generated text with it.
 There was no question, and the tests could not write to the cache.
+
+### Phase 7: Cargo [review]
+
+A `cargo build` that needed a new package failed in the sandbox, and the user was asked for the whole network. A yes would not have helped: Cargo
+unpacks what it downloads in `~/.cargo`, which cannot be written.
+
+As built (2026-12-27): `runtime/cargo.py`, `access.packages` in `commands.yaml`, tests in `tests/test_cargo.py` and `tests/test_access_runtime.py`.
+
+- **Two attempts.** A build starts without a route and with the user's `~/.cargo`. If a package is missing it fails before it compiles anything, and
+  runs again with the route. `cargo build`, `check`, `clippy`, `doc`, `fetch`, `tree` and `metadata` get it without a question, as `npm ci` does: the code they
+  run is build scripts and macros. `cargo test`, `run` and `bench` run the project itself, so they ask, as the build of Gradle does.
+  `cargo add` and `cargo update` ask as `uv pip install` does.
+- **Why not the route at once.** Cargo compiles a dependency again when the path of its source changes, and a command with a route needs another
+  `CARGO_HOME`. In a large project that costs minutes, and again for the user's next build in a terminal.
+- **Home.** `$TMPDIR/cargo`, made for the first command that may download, and used by all later ones of the session. Crates and unpacked sources
+  of the user are links, the sparse index is a copy. `credentials.toml` is not in it. `~/.cargo` is never written, since what is there is compiled in later
+  builds outside the sandbox.
+- **Hosts:** `index.crates.io` and `static.crates.io`, which never get a login, and `api.github.com`, which Cargo asks for the newest commit of a git
+  dependency. Any other host is asked for by name.
+
+Tried with the real Cargo 1.100 and `bwrap` on Linux: a build with everything in `~/.cargo` compiles nothing again; a new package comes through the
+gateway; the tests after that need no network; a dependency from GitHub works.
+
+Limits: a new session downloads and compiles again what only the last session had, until the user builds once in a terminal. Logins for private Cargo
+registries, and toolchains that rustup would download, are not covered.
 
 ### Later [parked]
 
