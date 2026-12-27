@@ -1,6 +1,8 @@
 """Commands that real runs were asked about for no good reason, or that were taken for others."""
 
 import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -177,6 +179,14 @@ def test_a_module_below_tmp_is_code_and_one_of_the_project_too(tmp_path):
 # --- `timeout` -------------------------------------------------------------------------------
 
 
+@pytest.fixture
+def tools():
+    """A directory for programs that is not below /tmp, where pytest works on Linux: a `gh` that
+    lies there is not taken for the real one."""
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
+        yield Path(directory).resolve()
+
+
 @pytest.mark.parametrize(
     ("command", "decision"),
     [
@@ -197,9 +207,7 @@ def test_a_module_below_tmp_is_code_and_one_of_the_project_too(tmp_path):
         ("cargo publish", "ask"),
     ],
 )
-def test_timeout_changes_nothing(command, decision, tmp_path):
-    tools = tmp_path / "bin"
-    tools.mkdir()
+def test_timeout_changes_nothing(command, decision, tools):
     for name in ("gh", "timeout"):
         (tools / name).write_text("#!/bin/sh\n")
         (tools / name).chmod(0o755)
