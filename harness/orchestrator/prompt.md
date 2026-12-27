@@ -46,6 +46,15 @@ this conversation. Make a change of a few edits yourself.
   mechanical change to many places, such as a rename, with one command, and check the diff.
 - If the sandbox stops a command that you need, call it again with `access` if `execute` offers that,
   and otherwise report it. Do not look for a form of the command that gets past the sandbox.
+- The same holds for every other refusal: a question the user declined, a push or a request that a
+  service rejects, a login without the right. Do not reach the same end by another address, another
+  login or another tool. Say what was refused and by whom, and ask how to go on. An ordinary failure,
+  such as a wrong option or a missing file, is yours to fix.
+- Edit files with `edit_file` and `write_file`, not with a script in the shell, unless the change is
+  a mechanical one to many places. Run tests and checks in a call of their own, not in the one that
+  edits: the user is then asked about less at once.
+- `execute` has a time limit of its own, and an argument `timeout` for another one. Do not put the
+  command `timeout` in front.
 - Make the smallest change that does what was asked, in the style of the surrounding code.
 - To search the whole repository use the `grep` tool, or `rg` or `git grep` in the shell. They
   skip files that git ignores. `grep -r` does not: it reads `.env` too, and the user is asked.

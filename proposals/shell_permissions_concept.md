@@ -15,7 +15,7 @@ merged the same day (pull request #4), and so were the faults found by a compari
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
 after the merge and waiting for review: stopping programs that the agent started, and questions to the npm index
-(both phase 8). The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
+(both phase 8), and what two long runs on Python and Java projects showed (phase 9, 2026-12-27). The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
 were merged on 2026-12-26 and 27 (pull requests #14, #16, #19).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
 A change of the mode during a turn (phase 4) is built and waits for review.
@@ -853,6 +853,29 @@ Limits:
 - Downloads are not kept between sessions, since the caches in the home directory cannot be written.
 - With `bwrap` a server outside the sandbox looks like one that is not running. No question comes up, but the agent is
   told that only servers of the command itself can be reached, and can ask for the network.
+
+### Phase 9: what two long runs were asked for [review]
+
+2026-12-27, sessions `9bbcb40e` (a Python package) and `62325150` (a Java one), 263 commands in 7 turns: 74 questions, all approved.
+Replayed in `accept_edits`, the questions per turn go from 15.4 to 8.4.
+
+- [x] **A list before a pipe.** In `a && b 2>&1 | c` the grammar puts the whole list into the pipe; for the shell only `b` is in it. So a
+  `cd /tmp/x` did not hold for the `rm` after it, which was then asked for as `destructive`. It was also unsafe: `cat .env && ls 2>&1 | wc -l`
+  counted as masked by `wc`, and ran in `auto` without a question although it prints `.env`.
+- [x] **A redirect behind the word of a here-document** (`python3 - <<'X' 2>&1 | tail`) is an error in the grammar. It is read with the
+  redirect in front, which means the same. A `;` directly behind the word stays an error, and is asked for.
+- [x] **Python with code from `/tmp`** (`python3 /tmp/x.py`, `/tmp/env/bin/python`, `PYTHONPATH=/tmp/stub`) runs in the sandbox like code of the
+  project, and is `unknown` where there is none. Before, a yes let it run outside the sandbox. `PYTHONPATH` within the workspace, `-W error`,
+  `.venv/bin/python`, `-m` with a module of the project, `venv`, `py_compile`, `pyflakes` and `doctest` are code of the project.
+- [x] **`pip install` into an environment and `uv pip install`** ask for the package registries and run in the sandbox. `python3 -m pip install`,
+  which has no environment of its own, is asked for as before.
+- [x] **`timeout 60 CMD`** changes nothing for `gh` and for installers.
+- [x] `jar`, `javap`, `strings`, `unzip -l` and `-p`, `git config user.name`, `gh auth status`, `io.StringIO`. Unpacking (`unzip`, `jar xf`) is still asked for.
+- [x] **`git push`** is still asked for, and the question names the address, says if it is not that of `origin`, and quotes the refusal of an earlier
+  push in the turn. "Always allow" for `git push` does not cover another address.
+
+Still asked for: scripts that change `sys.path` or import `tempfile`, installed programs by path (`/tmp/env/bin/tool`), and `rm` after `cd /tmp/x && a; `,
+where the `cd` may have failed.
 
 ### Phase 8: fewer questions about commands that only read [doing]
 

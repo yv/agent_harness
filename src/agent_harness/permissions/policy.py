@@ -66,7 +66,7 @@ from agent_harness.permissions.plugins import (
     plugin_directories,
     read_plugin,
 )
-from agent_harness.permissions.scripts import SCRIPTS_PATH, ScriptRules, default_script_rules
+from agent_harness.permissions.scripts import SCRIPTS_PATH, Push, ScriptRules, default_script_rules
 from agent_harness.permissions.zones import DiskZones
 
 POLICY_PATH = Path(__file__).with_name("policy.yaml")
@@ -460,6 +460,16 @@ def _included(exposure: Exposure) -> str:
     return f"This search includes `{exposure.what}`, so matching lines would show its values"
 
 
+def describe_push(push: Push) -> str:
+    name, address, origin = push.name, push.address, push.origin
+    if address is None:
+        return f"pushes to `{name}`"
+    said = f"pushes to `{address}`" if name == address else f"pushes to `{name}` (`{address}`)"
+    if origin is None or address == origin:
+        return said
+    return f"{said}, not to the address of `origin` (`{origin}`),"
+
+
 def _describe(part: Part) -> str:
     text = shorten(part.text)
     if PROTECTED in part.flags:
@@ -487,6 +497,10 @@ def _describe(part: Part) -> str:
             return f"`{text}` changes something with the login of `{program}`"
         if part.effect == Effect.READ:
             return f"`{text}` reads with the login of `{program}`"
+    if part.push is not None and part.push.name:
+        harm = " and may overwrite or delete what is there"
+        where = f"`{text}` {describe_push(part.push)}"
+        return where + harm if part.effect == Effect.DESTRUCTIVE else where.removesuffix(",")
     if part.effect == Effect.UNKNOWN:
         return f"`{text}` cannot be classified{detail}"
     if part.effect == Effect.WRITE:
@@ -624,6 +638,7 @@ class Gate:
                 )
                 or access.uses_network(p)
                 or access.is_installer(p)
+                or p.installs
                 for p in result.parts
             )
         )
@@ -786,7 +801,8 @@ class Gate:
                     return None
                 if part.remote.paths and any(p.rule == "cd" for p in result.parts):
                     return None  # the paths are relative to a directory that is not followed here
-                if not self._is_installed(part.remote.program):
+                programs = {part.remote.program, *re.findall(r"^timeout\b", part.text)}
+                if not all(map(self._is_installed, programs)):
                     return None
                 if not all(map(self._may_fill, part.remote.paths)):
                     return None
@@ -904,6 +920,8 @@ class Gate:
                 wants -= {NETWORK}
             elif NETWORK not in wants:
                 wants |= {REGISTRIES}
+        if any(p.installs for p in code) and NETWORK not in wants:
+            wants |= {REGISTRIES}
         if NETWORK in wants and self.policy.access.asks_registries(verdict.own_code):
             wants = wants - {NETWORK} | {REGISTRIES}
         wants -= verdict.access
@@ -1053,7 +1071,11 @@ class Gate:
         rules = self.policy.access
         for candidate in result.parts:
             effect = candidate.effect
-            if self.contained and effect == Effect.UNKNOWN and rules.is_installer(candidate):
+            if (
+                self.contained
+                and effect == Effect.UNKNOWN
+                and (candidate.held or rules.is_installer(candidate))
+            ):
                 effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
             if candidate in held:
                 effect = Effect.WRITE

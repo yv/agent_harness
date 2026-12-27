@@ -177,7 +177,7 @@ The names are in `commands.yaml`, the rules in [the proposal](proposals/zones_co
 You can change the mode while the agent works. The new mode applies from the model's next answer; calls that it has already
 made, and requests that are open, stay in the mode in which they were made.
 
-A request says which part of the command it is about. "Always allow" remembers the command name
+A request says which part of the command it is about. For `git push` it names the address, and says if that is not `origin` or if an earlier push was refused. "Always allow" remembers the command name
 and subcommand (`git commit`) for the session; it is not offered for destructive commands and
 credentials. For `kubectl`, `aws`, `gh` and `hf` the name includes the context, profile or repository if the
 command gives one (`kubectl --context dev get`), and what deletes or can do anything (`kubectl exec`, `gh api -X POST`) is asked for every
@@ -206,6 +206,8 @@ In `ask` mode a yes lets them write, in the same sandbox; anything more is a sec
 The build and test tasks of Gradle (`./gradlew build`) run there as well, with a Gradle home of their own for the session: it has your installed
 distributions and downloaded dependencies, but not your `gradle.properties` or `init.d`. If a dependency, a plugin or a version of Gradle is missing, you are
 asked whether the build may reach the package registries, through the gateway described below.
+Python code below `/tmp` (`python3 /tmp/x.py`, the Python of an environment there, `PYTHONPATH=/tmp/stub`) counts as code of the project where there is a sandbox,
+and is asked for elsewhere. `pip install` into an environment and `uv pip install` ask for the package registries.
 Python code finds the models that `hf download` has put in your Hugging Face cache, and cannot change them.
 
 Commands that install or look up packages (`npm ci`, `pnpm install`, `bun install`, `uv sync`, `npm view`, `npm audit`) run without a question and reach

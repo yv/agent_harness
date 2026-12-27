@@ -10,12 +10,13 @@ import fnmatch
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
 
-from agent_harness.permissions.scripts import DatabaseRules, QueryResult, Text
+from agent_harness.permissions.scripts import DatabaseRules, Push, QueryResult, Text
 
 _WAL = b"\x02"
 _HEADER = b"SQLite format 3\0"
@@ -55,12 +56,32 @@ class DiskLook:
         real = os.path.realpath(directory)
         if real != self.workspace and not real.startswith(self.workspace.rstrip("/") + "/"):
             return False
-        for base in (real, f"{self.workspace}/src"):
-            if os.path.isfile(f"{base}/{name}.py"):
-                return True
-            if any(e.endswith(".py") for e in _entries(f"{base}/{name}")):
-                return True
-        return False
+        return any(_has_module(base, name) for base in (real, f"{self.workspace}/src"))
+
+    def is_module(self, directory: str, name: str) -> bool:
+        if name in sys.stdlib_module_names or not name.isidentifier():
+            return False
+        return _has_module(directory, name)
+
+    def push_target(self, directory: str, name: str | None) -> Push:
+        origin = _git(directory, "remote", "get-url", "--push", "origin")
+        if name is None:
+            branch = _git(directory, "symbolic-ref", "--short", "HEAD")
+            settings = ["remote.pushDefault"]
+            if branch:
+                settings = [f"branch.{branch}.pushRemote", *settings, f"branch.{branch}.remote"]
+            found = (_git(directory, "config", "--get", setting) for setting in settings)
+            name = next(filter(None, found), "origin")
+        if name.startswith("-"):
+            return Push()
+        address = _git(directory, "remote", "get-url", "--push", name)
+        if address is None and re.search(r"[/:]", name):
+            address = name
+        return Push(
+            _without_login(name),
+            address and _without_login(address),
+            origin and _without_login(origin),
+        )
 
     def needs_writing(self, database: str) -> bool:
         try:
@@ -83,6 +104,35 @@ class DiskLook:
                 return _query(connection, sql, rules)
         except sqlite3.Error as error:
             return QueryResult(f"the database cannot be read ({error})")
+
+
+def _git(directory: str, *args: str) -> str | None:
+    """A setting of the repository. `git config` and `git remote get-url` start nothing."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", directory, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    lines = done.stdout.splitlines()
+    return lines[0] if done.returncode == 0 and lines else None
+
+
+def _without_login(address: str) -> str:
+    """`https://TOKEN@host` without the token. The user of `ssh://git@host` is no secret."""
+    address = re.sub(r"^(https?://)[^/]*@", r"\1", address)
+    return re.sub(r"^(\w+://[^/:@]*):[^/@]*@", r"\1@", address)
+
+
+def _has_module(base: str, name: str) -> bool:
+    return os.path.isfile(f"{base}/{name}.py") or any(
+        e.endswith(".py") for e in _entries(f"{base}/{name}")
+    )
 
 
 def _entries(directory: str) -> list[str]:
