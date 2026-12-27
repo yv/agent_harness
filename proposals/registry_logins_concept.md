@@ -10,7 +10,7 @@ related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
 
 Status: agreed on 2026-12-27 (Q1 to Q4 decided). Phases 1 and 2, the uv part of phase 3 and the gateway on Linux are done: closed on 2026-12-27 after tests
 with the real tools on macOS and Linux (section "Acceptance"). Bun (phase 5) and models for Python code (phase 6) are built and wait for review. pip is not done; `hf download` stays outside the sandbox. Where pnpm's
-store goes on Linux is open. Cargo (phase 7) is built and waits for review; the step for downloads was tried on Linux only.
+store goes on Linux is open. Cargo (phase 7) is built and waits for review; it was tried on Linux and macOS.
 
 ## The problem
 
@@ -279,10 +279,10 @@ As built (2026-12-27): `runtime/cargo.py`, `access.packages` in `commands.yaml`,
 - **Hosts:** `index.crates.io` and `static.crates.io`, which never get a login, and `api.github.com`, which Cargo asks for the newest commit of a git
   dependency. Any other host is asked for by name.
 
-Tried with the real Cargo 1.100 and `bwrap` on Linux: a build with everything in `~/.cargo` compiles nothing again; new packages, also those that
+Tried with the real Cargo on Linux (1.100, `bwrap`) and macOS (1.93): a build with everything in `~/.cargo` compiles nothing again; new packages, also those that
 `cargo add x && cargo build` adds, come through the gateway into `~/.cargo`, and only they are compiled; tests and a build in a terminal after that compile
 no dependency again; a dependency from GitHub works. With settings and a toolchain of the project that name programs, `cargo fetch` from `/` started none of
-them. On macOS only the first version was tried, with a home of the session and without the step for downloads.
+them, while the same command in the project's directory did.
 
 With the user's read-only home Cargo can warn that it `failed to save last-use data`; that is harmless.
 
