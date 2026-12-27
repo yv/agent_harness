@@ -10,7 +10,7 @@ related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
 
 Status: agreed on 2026-12-27 (Q1 to Q4 decided). Phases 1 and 2, the uv part of phase 3 and the gateway on Linux are done: closed on 2026-12-27 after tests
 with the real tools on macOS and Linux (section "Acceptance"). Bun (phase 5) and models for Python code (phase 6) are built and wait for review. pip is not done; `hf download` stays outside the sandbox. Where pnpm's
-store goes on Linux is open. Cargo (phase 7) is built and waits for review; it was tried on Linux only.
+store goes on Linux is open. Cargo (phase 7) is built and waits for review; it was tried on Linux and macOS.
 
 ## The problem
 
@@ -275,8 +275,10 @@ As built (2026-12-27): `runtime/cargo.py`, `access.packages` in `commands.yaml`,
 - **Hosts:** `index.crates.io` and `static.crates.io`, which never get a login, and `api.github.com`, which Cargo asks for the newest commit of a git
   dependency. Any other host is asked for by name.
 
-Tried with the real Cargo 1.100 and `bwrap` on Linux: a build with everything in `~/.cargo` compiles nothing again; a new package comes through the
+Tried with the real Cargo on Linux (1.100, `bwrap`) and macOS (1.93): a build with everything in `~/.cargo` compiles nothing again; a new package comes through the
 gateway; the tests after that need no network; a dependency from GitHub works.
+
+With the user's read-only home Cargo can warn that it `failed to save last-use data`; that is harmless.
 
 Limits: a new session downloads and compiles again what only the last session had, until the user builds once in a terminal. Logins for private Cargo
 registries, and toolchains that rustup would download, are not covered.

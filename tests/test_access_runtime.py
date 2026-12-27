@@ -157,7 +157,7 @@ async def test_gradle_that_asks_for_the_network_gets_the_registries(tmp_path):
 
 
 CARGO = """#!/bin/sh
-printf x >> "$OLDPWD/runs"
+printf x >> ../runs
 if [ -n "$CARGO_HTTP_PROXY" ]; then echo routed; touch "$CARGO_HOME/loaded"; exit 0; fi
 [ -e "$CARGO_HOME/loaded" ] && echo loaded && exit 0
 echo "Could not resolve host: index.crates.io"; exit 101
