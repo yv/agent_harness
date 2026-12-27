@@ -1,14 +1,14 @@
 ---
 title: AWS, Terraform and CDK
 kind: concept
-status: draft
+status: active
 created: 2026-12-27
 updated: 2026-12-27
 related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
 ---
 # AWS, Terraform and CDK
 
-Status: draft of 2026-12-27. Only phase 0, faults in today's code, is built and waits for review. The findings under "What was tried" were made that day with Terraform 1.17.3, CDK 2.1152.0 and the policy on `main`, against a simulated AWS (moto), not
+Status: written on 2026-12-27, the design is still a draft. Only phase 0, faults in today's code, is built and waits for review. The findings under "What was tried" were made that day with Terraform 1.17.3, CDK 2.1152.0 and the policy on `main`, against a simulated AWS (moto), not
 a real account. Four questions wait for a decision. Builds on the statuses and scopes of `zones_concept.md` (pull request 27, not merged yet) and on "Large tools" and phase 4 of
 `infrastructure_plugins_concept.md`.
 
