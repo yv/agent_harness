@@ -188,6 +188,14 @@ def runs_code(part: Part) -> bool:
     return part.effect.rank >= Effect.UNKNOWN.rank
 
 
+def local_ports(result: Classification) -> frozenset[int]:
+    """The ports of this machine to which the `curl` of a line connects. None if the line runs code,
+    except for accepted scripts: it may start the server itself, and mean that one."""
+    if any(runs_code(p) and not p.script for p in result.parts):
+        return frozenset()
+    return frozenset(port for p in result.parts for port in p.ports)
+
+
 # With these the author of the line has thought of it.
 _KEEPS_EXIT_CODE = re.compile(r"\bpipefail\b|\bPIPESTATUS\b")
 

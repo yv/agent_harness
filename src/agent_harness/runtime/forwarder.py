@@ -16,7 +16,7 @@ import threading
 _CHUNK = 64 * 1024
 
 
-def _pump(source: socket.socket, target: socket.socket) -> None:
+def pump(source: socket.socket, target: socket.socket) -> None:
     try:
         while data := source.recv(_CHUNK):
             target.sendall(data)
@@ -36,9 +36,9 @@ def _pass_on(client: socket.socket, path: str) -> None:
             gateway.connect(path)
         except OSError:
             return
-        back = threading.Thread(target=_pump, args=(gateway, client), daemon=True)
+        back = threading.Thread(target=pump, args=(gateway, client), daemon=True)
         back.start()
-        _pump(client, gateway)
+        pump(client, gateway)
         back.join()
 
 

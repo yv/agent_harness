@@ -200,9 +200,9 @@ class HarnessServer(AgentServerACP):
         if cwd not in self._workspaces:
             credentials = workspace_credentials(self._policy, cwd)
             learn_credentials(self._secrets, self._policy, credentials)
-            sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True)
             env = shell_env()
             path = terminal_path(cwd, env) or env.get("PATH", "")
+            sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True, path=path)
             registries = session_registries(self._policy, cwd, env) if sandbox else None
             self._workspaces[cwd] = _Workspace(
                 credentials, sandbox, path, OwnProcesses(), registries

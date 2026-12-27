@@ -123,6 +123,8 @@ class Part:
     # The absolute paths that it writes to or deletes, as far as its text names them. A move
     # touches both ends.
     touches: tuple[str, ...] = ()
+    # The ports of this machine to which a `curl` connects.
+    ports: frozenset[int] = frozenset()
     # It is the first command of a pipe, whose exit code is that of the last one.
     piped: bool = False
     # It only makes or deletes files that can be made again.
@@ -2105,7 +2107,8 @@ class _Walker:
         if request.local and not request.hosts and not request.follows:
             self.key, self.once = LOCAL_CURL, False
             changes = request.writes or not request.only_gets
-            return Part(text, Effect.WRITE if changes else Effect.READ, LOCAL_CURL)
+            effect = Effect.WRITE if changes else Effect.READ
+            return Part(text, effect, LOCAL_CURL, ports=request.ports)
         if request.name is not None:
             self.key, self.once = request.name, False
         lookup = (

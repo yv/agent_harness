@@ -53,6 +53,7 @@ from agent_harness.runtime.cargo import (
 from agent_harness.runtime.checks import changed, fillable, keep, writable_places
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
 from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_gradle
+from agent_harness.runtime.local import LocalRoute, curl_takes_socket, fits, local_route
 from agent_harness.runtime.registries import Prepared, Registries
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
@@ -504,12 +505,14 @@ class Bubblewrap:
     name = "bwrap"
     # With processes and a loopback of its own, a command sees none of the machine's, and
     # `ps` does not even fail.
-    unsandboxed = ("ps", "pgrep", "lsof", LOCAL_CURL)
+    unsandboxed: tuple[str, ...] = ("ps", "pgrep", "lsof", LOCAL_CURL)
     routes = True  # through a socket, with `forwarder`
     own_loopback = True
 
-    def __init__(self, limits: Limits, denied_file: str = "") -> None:
+    def __init__(self, limits: Limits, denied_file: str = "", *, local_curl: bool = False) -> None:
         self.limits = limits
+        if local_curl:  # it can use `runtime.local`
+            self.unsandboxed = tuple(k for k in self.unsandboxed if k != LOCAL_CURL)
         # An empty file without any permission, put in place of what cannot be read.
         self.denied_file = denied_file
 
@@ -742,12 +745,14 @@ def make_sandbox(
     read_only: tuple[str, ...] = (),
     network: bool = False,
     git_writable: bool = True,
+    path: str = "",
 ) -> Sandbox | None:
     """A sandbox for commands in `workspace`, or None if this machine has none that works.
 
     `git_writable` is for the orchestrator, and leaves out the hooks and the configuration;
     a subagent's sandbox cannot write to `.git` at all. `logins` are those of the default
-    policy (`credentials` in `commands.yaml`) if not given.
+    policy (`credentials` in `commands.yaml`) if not given. `path` is where commands find `curl`,
+    if it is not the `PATH` of the harness.
     """
     kind = available_sandbox()
     if kind is None:
@@ -780,7 +785,13 @@ def make_sandbox(
         network=network,
         prepared=prepared,
     )
-    sandbox = kind(limits, _denied_file(root))
+    denied = _denied_file(root)
+    if kind is Bubblewrap:
+        path = path or os.environ.get("PATH", "")
+        local = fits(prepared) and curl_takes_socket(path, workspace)
+        sandbox: Seatbelt | Bubblewrap = Bubblewrap(limits, denied, local_curl=local)
+    else:
+        sandbox = kind(limits, denied)
     sandbox.holder = holder  # type: ignore[union-attr]
     return sandbox
 
@@ -820,6 +831,9 @@ class ShellAccess:
     interactive: bool = False
     # Inside, for a known read: servers on this machine.
     localhost: bool = False
+    # The ports of this machine that `curl` in the line names. Where a command has a loopback of
+    # its own, `curl` reaches these through a proxy (`runtime.local`).
+    ports: frozenset[int] = frozenset()
     blocked: set[str] | None = None
     # Inside, for scripts whose text was accepted: without what they cannot need (`_HARDENED`),
     # and if they only read, without writing to the workspace.
@@ -1218,8 +1232,27 @@ class SandboxedShellBackend(_LocalFiles):
         own_cargo: bool = True,
         **kwargs: Any,
     ) -> ExecuteResponse:
-        with self._homes(command, access, prepared, own_cargo) as settings:
-            return self._run_with(settings, command, access, prepared, **kwargs)
+        with (
+            self._homes(command, access, prepared, own_cargo) as settings,
+            self._local(access, prepared) as local,
+        ):
+            response = self._run_with(settings, command, access, prepared, local, **kwargs)
+        if local is None or not local.silent:
+            return response
+        # `curl` says that a proxy failed, which the agent does not know about.
+        ports = ", ".join(str(p) for p in sorted(local.silent))
+        note = f"[No server on this machine answered on port {ports}.]"
+        return replace(response, output=f"{response.output}\n{note}")
+
+    def _local(self, access: ShellAccess, prepared: Prepared):
+        """The way for `curl` to servers on this machine, where the command does not see them."""
+        sandbox = self.sandbox
+        wanted = access.ports and sandbox.own_loopback and LOCAL_CURL not in sandbox.unsandboxed
+        # With the gateway or the network `curl` has another way, and only one can be set.
+        other = prepared.route is not None or access.network or sandbox.limits.network
+        if not wanted or other:
+            return nullcontext()
+        return local_route(sandbox.limits.prepared, access.ports, prepared.directory)
 
     def _run_with(
         self,
@@ -1227,9 +1260,12 @@ class SandboxedShellBackend(_LocalFiles):
         command: str,
         access: ShellAccess,
         prepared: Prepared,
+        local: LocalRoute | None = None,
         **kwargs: Any,
     ) -> ExecuteResponse:
         limits = self.sandbox.limits
+        if local is not None:
+            settings += local.settings
         # The files in the home directory stay closed.
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
         readable = access.readable | frozenset(own if access.credentials else ())
@@ -1242,7 +1278,7 @@ class SandboxedShellBackend(_LocalFiles):
             read_only=access.read_only,
             hide_logins=access.hide_logins,
             only=access.only,
-            own_prepared=prepared.directory,
+            own_prepared=os.path.dirname(local.socket) if local else prepared.directory,
             routed=prepared.route is not None,
         )
         # `bwrap` cannot keep a file from being made. Git does not make this one in a `.git`
@@ -1280,7 +1316,9 @@ class SandboxedShellBackend(_LocalFiles):
             access.blocked.update(needs)
         waited = response.exit_code == 124 and not network  # maybe for an answer
         blocked = response.exit_code and _BLOCKED.search(response.output)
+        # With a way to the servers of this machine, the note about them is another one.
         own_loopback = self.sandbox.own_loopback and access.interactive and not network
+        own_loopback = own_loopback and local is None
         refused = own_loopback and _REFUSED.search(response.output)
         # `bwrap` puts an empty directory there, so the file seems to be missing.
         closed = access.hide_logins and any(p in response.output for p in limits.logins)

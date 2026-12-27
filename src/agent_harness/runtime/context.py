@@ -50,11 +50,13 @@ def session_sandbox(
     *,
     interactive: bool,
     network: bool = False,
+    path: str = "",
 ) -> Sandbox | None:
     """The orchestrator's sandbox, or None where none works.
 
     The policy files cannot be written in any session. In a run without a user they cannot be
     read either; an interactive session may show them, as `cat` on them is allowed there.
+    `path` is the `PATH` of its commands, if it is not that of the harness.
     """
     policy_files = [p for p in policy.protected if not os.path.isdir(p)]
     hidden = credentials.paths if interactive else (*credentials.paths, *policy_files)
@@ -64,6 +66,7 @@ def session_sandbox(
         logins=policy.tables.credentials.logins,
         read_only=(*policy.protected, *policy.configuration),
         network=network,
+        path=path,
     )
 
 
