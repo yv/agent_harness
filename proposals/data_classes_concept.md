@@ -97,13 +97,32 @@ In `auto`. "As the zone says" means that the class has no objection and the stat
 
 The refusal says that the user has forbidden it, names the class and the places that are allowed, and gives the way on:
 
-> The user has forbidden this: data of the class `personal` may not be copied to `/scratch/analysis/`. No other place is allowed for it. Do not try another way. If the work needs this copy, stop and propose a change of the
-> classification to the user.
+> The user has forbidden this: data of the class `personal` may not be copied to `/scratch/analysis/`. No other place is allowed for it. Do not try another way. If the work needs this copy, stop and tell the
+> user which entry in `zones.yaml` would allow it.
 
 - **The agent stops that work** and does not look for a detour. What does not depend on the copy may go on.
-- **It may propose the change itself,** as an edit of `zones.yaml` that adds the one place. This is a policy file, so the edit is a question in every mode, never remembered, and shows the class, the new place and what is then possible there.
-  A run without a user cannot change it, and ends with the proposal in its report.
-- **Two separate steps.** The yes is for the classification, not for the copy. The copy is judged again afterwards, by the new file.
+- **It says what would have to change:** the class, the place, and the lines for `zones.yaml`. The user makes the change. A run without a user ends with this in its report.
+- **The copy is judged again afterwards,** by the new file. The change of the classification is not a yes to the copy.
+
+### May the agent change the configuration?
+
+`zones.yaml` is configuration, and that is normally out of scope for the agent. One global setting in the user's `permissions.yaml` says so for all of it, instead of a rule per file:
+
+```yaml
+agent_configuration: forbid      # forbid | ask
+```
+
+| | `forbid` (default) | `ask` |
+|---|---|---|
+| Changing or deleting a configuration file, with any tool or command | refused in every mode | asked in every mode, for that very edit, never remembered |
+| After a refused copy | the agent gives the lines to the user | the agent may propose the edit itself |
+| Run without a user | refused | refused |
+
+- **What counts:** the user's directory `~/.config/agent-harness/`: `permissions.yaml`, `zones.yaml` with zones and data classes, plugins, MCP servers, registry logins, the list of trusted repositories.
+- **The setting itself is always refused to the agent,** also with `ask`. Otherwise one yes would open everything.
+- **Reading is not affected.** The agent may see why something was refused. Files with logins stay credential files.
+- **Not covered:** the harness's own tables in its source (`commands.yaml`, `policy.yaml`). They are asked for as today, so that the harness can be used to work on itself.
+- **What changes against today:** these files are asked for in `ask`, `accept_edits` and `auto` now. With the default they are refused.
 
 ## Rules
 
@@ -113,7 +132,7 @@ The refusal says that the user has forbidden it, names the class and the places 
 4. **A place in the list needs a zone of its own** if it is to be deleted freely. The class does not make it `ephemeral`.
 5. **What the agent sees is a copy too:** it goes to the model provider, and into the trace. That is why `read` stands beside the places, and why it cannot be looser for a copy than for the original.
 6. **A class only tightens.** It never allows what a zone or the mode refuses.
-7. **The user's file.** The agent may change it only with a yes to that very edit, and a repository cannot bring one, as for zones.
+7. **The user's file.** Whether the agent may propose a change to it is a global setting, by default no. A repository cannot bring one, as for zones.
 
 ### Copies and extracts
 
@@ -179,7 +198,8 @@ What a class changes in practice, tried with today's policy in `auto`:
 
 ### Q1: A copy to a place that is not on the list, refused or asked for? [done]
 
-Decided 2026-12-27: refused, and the refusal says that the user has forbidden it. If the copy is needed, the agent stops the work and the classification is changed ("When something is refused").
+Decided 2026-12-27: refused, and the refusal says that the user has forbidden it. If the copy is needed, the agent stops the work and the classification is changed. That is
+up to the user: configuration is out of scope for the agent, unless a global setting allows it to propose changes ("May the agent change the configuration?").
 
 ### Q2: Does the release of an extract need a yes each time? [done]
 
@@ -187,13 +207,20 @@ Decided 2026-12-27: yes. A closer look at extracts, such as trusting the same un
 
 ## Phases
 
+### Phase 0: the setting for configuration [todo]
+
+Needs none of the rest: it already makes sense for `permissions.yaml`, plugins and MCP servers.
+
+- [ ] `agent_configuration: forbid | ask` in `permissions.yaml`, default `forbid`, for the whole directory and for shell, file tools and scripts
+- [ ] tests: every mode, links, `mv` and `rm` of the directory, the setting itself with `ask`
+
 ### Phase 1: classes for local files [todo]
 
 After phase 3 of `zones_concept.md` (the file `zones.yaml`).
 
 - [ ] `data:` in the file, validation, class of a path
 - [ ] `read` for the file tools, searches and reading commands; `summary` for CSV and JSON lines
-- [ ] copies with known commands, git included; refusals as above, and the question for a change of the classification
+- [ ] copies with known commands, git included; refusals as above, with the lines that would allow the copy
 - [ ] hostile tests: links, a copy of a copy, `tar`, a pipe, `mv` of the directory above, two classes in one place
 
 ### Phase 2: programs [todo]
