@@ -58,6 +58,7 @@ from agent_harness.runtime import (
 )
 from agent_harness.runtime.context import current_thread_id
 from agent_harness.runtime.orchestrator import ORCHESTRATOR
+from agent_harness.runtime.permissions import leaves_sandbox
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.sandbox import Sandbox
 from agent_harness.runtime.subagent import IMPLS
@@ -144,6 +145,8 @@ class HarnessServer(AgentServerACP):
         self._always_allowed: dict[str, dict[str, Effect]] = {}
         # Likewise what a command may use in the sandbox (`permissions.access`).
         self._granted_access: dict[str, dict[str, frozenset[str]]] = {}
+        # What the sandbox kept from commands in the current turn, per session.
+        self._stopped: dict[str, frozenset[str]] = {}
         self._asking: dict[str, asyncio.Lock] = {}
         # The mode in which the calls of the model's latest answer are decided. The user may
         # have selected another one since (`SessionMode`).
@@ -311,6 +314,7 @@ class HarnessServer(AgentServerACP):
         notices = self._notices.pop(session_id, ())
         if notices:
             await self._log_text(session_id, "\n".join(f"- {n}" for n in notices) + "\n\n")
+        self._stopped.pop(session_id, None)
         turn = asyncio.ensure_future(super().prompt(prompt, session_id, **kwargs))
         self._turns[session_id] = turn
         try:
@@ -433,12 +437,13 @@ class HarnessServer(AgentServerACP):
 
         if verdict is not None:
             verdict = verdict.without(lambda k: k[0] in allowed and allowed[k[0]].rank >= k[1].rank)
+        after = self._outside_note(session_id, gate, verdict)
         chosen = await self._request(
             session_id,
             request_id,
-            _with_reason(_request_title(tool, args), verdict, before),
+            _with_reason(_request_title(tool, args), verdict, before, after),
             args,
-            _request_content(verdict, before),
+            _request_content(verdict, before, after),
             _always_label(verdict, keys) if rememberable else None,
         )
         if chosen == "approve_always":
@@ -465,6 +470,22 @@ class HarnessServer(AgentServerACP):
         self._emit(session_id, "permission", **details)
         message = verdict.rejection_text() if verdict else None
         return {"type": "reject", **({"message": message} if message else {})}
+
+    def _outside_note(self, session_id: str, gate: Gate, verdict: Verdict | None) -> str:
+        """For a command that nobody can classify: that it runs without the sandbox, and what
+        the sandbox has kept from commands before it. Other questions name what the command does."""
+        if verdict is None or not gate.contained or not leaves_sandbox(verdict):
+            return ""
+        if not any(p.effect == Effect.UNKNOWN for p in verdict.asked):
+            return ""
+        note = "If you approve, it runs without the sandbox and can read the credential files."
+        stopped = self._stopped.get(session_id)
+        if stopped:
+            note += (
+                " Earlier in this turn the sandbox stopped a command that needed "
+                f"{describe_access(stopped)}."
+            )
+        return note
 
     async def _request(
         self,
@@ -536,6 +557,10 @@ class HarnessServer(AgentServerACP):
             key in allowed and allowed[key].rank >= effect.rank for key, effect in question.keys
         )
 
+    def stopped(self, lacked: frozenset[str]) -> None:
+        session_id = current_thread_id() or ""
+        self._stopped[session_id] = self._stopped.get(session_id, frozenset()) | lacked
+
     async def may_run(self, call: dict[str, Any], question: Verdict, tried: str) -> dict[str, Any]:
         session_id = current_thread_id() or ""
         async with self._asking.setdefault(session_id, asyncio.Lock()):
@@ -572,21 +597,23 @@ def _request_title(tool: str, args: dict[str, Any]) -> str:
     return f"{verb.get(tool, tool)} `{path}`"
 
 
-def _with_reason(title: str, verdict: Verdict | None, before: str = "") -> str:
+def _with_reason(title: str, verdict: Verdict | None, before: str = "", after: str = "") -> str:
     """The title with the reason in front. Clients may show the title and not the content (Verre
     does). The call itself is never shortened: the user approves what is written there."""
     if verdict is None:
         return title  # an edit, where the mode asks: there is no other reason
-    return f"{before} {verdict.headline()} {title}".strip()
+    return " ".join(text for text in (before, verdict.headline(), after, title) if text)
 
 
 def _request_content(
-    verdict: Verdict | None, before: str = ""
+    verdict: Verdict | None, before: str = "", after: str = ""
 ) -> list[ContentToolCallContent] | None:
     """Why the user is asked: the deciding part, then every part of the line with its class."""
     if verdict is None:
         return None
     lines = [f"{before} {verdict.request_text()}".strip()]
+    if after:
+        lines += ["", after]
     parts = verdict.classification.parts if verdict.classification else ()
     if len(parts) > 1:
         lines.append("")

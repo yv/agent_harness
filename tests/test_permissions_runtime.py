@@ -18,6 +18,7 @@ from agent_harness.headless import run_orchestrator
 from agent_harness.models import ModelSet
 from agent_harness.permissions import default_policy
 from agent_harness.runtime import HarnessContext, run_subagent
+from agent_harness.runtime.sandbox import available_sandbox
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.trace import TraceRecorder
 
@@ -211,10 +212,13 @@ async def test_request_shows_the_parts_and_offers_always_only_where_it_may(tmp_p
     ]
     model, client, _, _ = await session(tmp_path, replies, answers=["reject"] * 3)
     first, second, third = client.requests
+    note = "If you approve, it runs without the sandbox and can read the credential files."
+    outside = f"{note}\n\n" if available_sandbox() else ""
     assert first.title.startswith("`hostname` cannot be classified")
     assert first.title.endswith(" Execute: `ls && touch a.txt && hostname`")
     assert first.content[0].content.text == (
         "`hostname` cannot be classified (hostname is not in the tables)\n\n"
+        f"{outside}"
         "- `ls`: read\n- `touch a.txt`: write **(asks)**\n- `hostname`: unknown **(asks)**"
     )
     assert client.options[0]["approve_always"] == (

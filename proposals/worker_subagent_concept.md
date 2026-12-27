@@ -8,8 +8,8 @@ related: [implementation_stages.md, shell_permissions_concept.md, compaction_con
 ---
 # A subagent that edits
 
-Status: phase 1 is merged (PR 20) and was used in a first real run on macOS, which showed that the worker could write and read too little for its checks; the
-fix waits for review. Asked for on
+Status: phase 1 is merged (PR 20) and was used in a first real run on macOS, which showed that the worker could write and read too little for its checks; that
+is fixed (PR 21), not yet run again. How checks got weaker during that run waits for review. Asked for on
 2026-12-27, after a refactoring run spent most of its calls on reading single spans and making single edits: is a subagent missing that takes over
 self-contained portions, and can the orchestrator run general subagents? Decided the same day: build it, and ask once per worker in the mode `ask`.
 
@@ -109,7 +109,7 @@ As built, where it differs from the text above or was not settled there:
 - Found on the way and fixed for all agents: `deepagents` took a relative path in a file tool as one from the root of the file system (`src/a.py` as `/src/a.py`),
   while the policy had checked the file in the workspace.
 
-## What checks need [review]
+## What checks need [done]
 
 First real run, 2026-12-27, same refactoring, on macOS. Of the first three workers two came back `partial`, for no fault in their code:
 
@@ -123,11 +123,19 @@ Changed:
   file in them. Not everything that git ignores: that includes `.env`, `.venv` and data.
 - [x] `PYTHON_DOTENV_DISABLED=1` in its shell, so that `load_dotenv()` does nothing (`python-dotenv` 1.2 or later). The worker still sees no value of `.env`.
 - [x] The note after a failed command no longer tells a worker that the user will be asked.
-- [ ] [todo] run the sandbox tests on macOS (a real run there kept the workers to their files)
 
 Not changed: tests that need values from `.env` fail for a worker, and the orchestrator runs them.
 
+## Checks that got weaker [review]
+
+In the same run the orchestrator gave the first worker `pytest` as its check, the second `py_compile`, and the last two only a parse of the files, because the
+stronger ones could not run in a worker's sandbox. "Passed" then said little. It did run each worker's tests itself, and the whole suite at the end.
+
+- [x] The orchestrator's prompt asks for a check that runs the code, and to keep it if a worker cannot run it.
+
 ## Phase 2: does it help? [todo]
+
+- [ ] run the sandbox tests on macOS (a real run there kept the workers to their files)
 
 - [ ] repeat the refactoring of 2026-12-26 from the same commit with and without the worker, three runs each: finished or not, tests, calls, time, cost
 - [ ] is the worker used at all, given that the explorer was not
