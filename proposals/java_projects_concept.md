@@ -8,8 +8,7 @@ related: [shell_permissions_concept.md, registry_logins_concept.md]
 ---
 # Java projects in the sandbox
 
-Status: phases 1 (Java in a read-only trial, temporary directory) and 2 (build and test in the sandbox) are built and wait for review, with
-phases 3 and 5. Phase 4 waits for a decision. Everything here was looked at on macOS with JDK 25 and Gradle 9.7.1; Maven and Linux were not tried.
+Status: all five phases are built and wait for review. Maven and logins for private repositories are not covered. Everything here was looked at on macOS with JDK 25 and Gradle 9.7.1; Maven and Linux were not tried.
 
 ## The problem
 
@@ -118,14 +117,31 @@ Not tried: Linux, Android and Kotlin builds (Kotlin has a daemon of its own), an
 As built with phase 2 (2026-12-27): the name has all tasks (`gradlew clean test`), so another combination is asked for again, and there is none if
 an option is not listed. `java` and `javac` are remembered by the program alone.
 
-## Phase 4: Maven Central and Gradle through the gateway [open]
+## Phase 4: Maven Central and Gradle through the gateway [review]
 
-New versions of dependencies need the network. The gateway of [registry_logins_concept.md](registry_logins_concept.md) would get
-`repo.maven.apache.org`, `repo1.maven.org`, `plugins.gradle.org` and `services.gradle.org`, with the hosts these redirect to.
+New versions of dependencies, plugins and Gradle itself come through the gateway of [registry_logins_concept.md](registry_logins_concept.md).
 
-- Java does not read `HTTPS_PROXY`; it takes `-Dhttps.proxyHost` and `-Dhttps.proxyPort`.
-- It has a trust store of its own, so the certificate of the session probably has to be put into one. Not tried.
-- Logins are in `~/.m2/settings.xml` and `~/.gradle/gradle.properties`. Neither may be shown to the command.
+**Tried first** (2026-12-27, macOS, JDK 25, Gradle 9.7.1, with an empty cache): a dependency from Maven Central, a plugin, and the wrapper that fetches
+another version of Gradle all work through the gateway, and a repository that is not on the list is refused by name.
+
+- **Settings.** Gradle does not read `HTTPS_PROXY`. It and its wrapper take the proxy and the trust store from `gradle.properties`
+  (`systemProp.https.proxyHost`, `systemProp.javax.net.ssl.trustStore`). So neither the command line nor `JAVA_TOOL_OPTIONS`, which every JVM prints,
+  has the password of the route.
+- **Certificate.** A PKCS #12 store with the certificate of the gateway alone, in the old algorithms that Java 8 reads too.
+- **One home for each command with a route**, since a route is for one command. Its directories are links to those of the session, so
+  downloads stay for later commands. The file with the password stays in the directory that only this command can read.
+- **Hosts:** `repo.maven.apache.org`, `repo1.maven.org`, `plugins.gradle.org`, `services.gradle.org`, and `plugins-artifacts.gradle.org`, to which the plugin
+  portal redirects. They are download hosts and never get a login. Any other (`jitpack.io`, Google's repository for Android) is asked for by name.
+
+**When a build gets it.** Not by itself, unlike `npm ci`: a build also runs the code and the tests of the project. If it fails for lack of the network, the
+user is asked for the package registries and not for the whole network, and "always allow" remembers that for these tasks. The agent gets the same if it
+asks for `network`. Whoever says no to a host is not asked for the whole network next; this now holds for all tools.
+
+As built (2026-12-27): `write_route` and `routed_home` in `runtime/gradle.py`, `AccessRules.asks_registries`, tests in `tests/test_gradle.py` and
+`tests/test_access_runtime.py`.
+
+Not done: logins for private repositories (`~/.m2/settings.xml`, `~/.gradle/gradle.properties`), Maven itself, and other Java programs that load something.
+A test that calls a server elsewhere is first offered the registries, and the network after that.
 
 ## Phase 5: a failed build behind a pipe [review]
 

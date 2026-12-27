@@ -51,6 +51,7 @@ from agent_harness.permissions.registries import (
     without_logins,
 )
 from agent_harness.runtime.gateway import Gateway, Route
+from agent_harness.runtime.gradle import write_route
 
 logger = logging.getLogger(__name__)
 
@@ -400,6 +401,7 @@ class Registries:
             route = self._route(found.settings, reach)
             with self.gateway.open(route, directory if own_loopback else "") as address:
                 variables |= self._proxy_variables(address, directory, found.settings, own_loopback)
+                write_route(directory, address, certificate)
                 if found.bun is not None:
                     variables["BUN_OPTIONS"] = self._bun_options(directory, found.bun)
                 self._write(directory, variables)

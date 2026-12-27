@@ -36,7 +36,7 @@ from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_
 from agent_harness.permissions.registries import Reach, SettingsError
 from agent_harness.runtime import forwarder
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
-from agent_harness.runtime.gradle import gradle_settings, uses_gradle
+from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_gradle
 from agent_harness.runtime.registries import Prepared, Registries
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
@@ -816,6 +816,7 @@ _NO_NETWORK = re.compile(
     r"Could not resolve|Couldn't connect to server|Failed to connect to|name resolution|"
     r"nodename nor servname|Network is unreachable|failed to lookup address|\bdns error|"
     r"\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|\b(connect|listen|bind) (EPERM|EACCES)\b|"
+    r"\bUnknownHostException\b|"
     r"Failed to establish a new connection|not permitted \(while attempting to bind|"
     r"error while attempting to bind [^\n]*not permitted|"
     # Python: the call that failed, then an error that names no file.
@@ -972,17 +973,40 @@ class SandboxedShellBackend(LocalShellBackend):
             own_loopback=self.sandbox.own_loopback,
         )
 
+    @contextmanager
+    def _gradle(self, command: str, access: ShellAccess, prepared: Prepared) -> Iterator[str]:
+        """The shell text that gives Gradle a home it can write, if the command may start it."""
+        limits = self.sandbox.limits
+        if not uses_gradle(command, limits.workspace):
+            yield ""
+            return
+        own_tmp = self.sandbox.own_loopback and not (limits.shared_tmp or access.interactive)
+        shown_as = "/tmp" if own_tmp else limits.tmp
+        settings = gradle_settings(limits.tmp, shown_as)
+        if prepared.route is None:
+            yield settings
+            return
+        with routed_home(limits.tmp, shown_as, prepared.directory) as home:
+            yield settings + home
+
     def _run(
         self, command: str, access: ShellAccess, prepared: Prepared, **kwargs: Any
+    ) -> ExecuteResponse:
+        with self._gradle(command, access, prepared) as settings:
+            return self._run_with(settings, command, access, prepared, **kwargs)
+
+    def _run_with(
+        self,
+        settings: str,
+        command: str,
+        access: ShellAccess,
+        prepared: Prepared,
+        **kwargs: Any,
     ) -> ExecuteResponse:
         limits = self.sandbox.limits
         # The files in the home directory stay closed.
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
         readable = access.readable | frozenset(own if access.credentials else ())
-        settings = ""
-        if uses_gradle(command, limits.workspace):
-            own_tmp = self.sandbox.own_loopback and not (limits.shared_tmp or access.interactive)
-            settings = gradle_settings(limits.tmp, "/tmp" if own_tmp else limits.tmp)
         wrapped = self.sandbox.wrap(
             settings + prepared.prefix + _hardened(command),
             readable,

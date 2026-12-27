@@ -126,6 +126,36 @@ async def test_an_exit_code_that_counts_needs_no_note(tmp_path):
     assert "with exit code 0]" not in results[0].text + results[1].text
 
 
+GRADLEW = """echo x >> runs
+grep -q proxyHost "$GRADLE_USER_HOME/gradle.properties" && echo routed && exit 0
+echo "Could not resolve a:b:1"; exit 1
+"""
+
+
+async def test_gradle_is_offered_the_registries_and_not_the_network(tmp_path):
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "gradlew").write_text(GRADLEW)
+    (tmp_path / "ws" / "gradlew").chmod(0o755)
+    lines = [run("./gradlew build"), run("./gradlew build", "c2"), run("./gradlew test", "c3")]
+    client, results, _, _ = await session(tmp_path, "plain", lines, ["approve_always", "reject"])
+    first, second = client.requests
+    assert "`./gradlew build` asks for" not in second.title
+    assert "asks for the package registries" in first.title
+    assert client.options[0]["approve_always"].startswith("Always allow `gradlew build` to use")
+    assert "routed" in results[0].text and "routed" in results[1].text
+    assert "routed" not in results[2].text
+
+
+async def test_gradle_that_asks_for_the_network_gets_the_registries(tmp_path):
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "gradlew").write_text(GRADLEW)
+    (tmp_path / "ws" / "gradlew").chmod(0o755)
+    line = run("./gradlew build", access=["network"])
+    client, results, _, _ = await session(tmp_path, "plain", [line], ["approve"])
+    assert "asks for the package registries" in client.requests[0].title
+    assert "routed" in results[0].text
+
+
 async def test_a_test_with_a_local_server_needs_no_question(tmp_path):
     client, results, _, runs = await session(tmp_path, "server", [run("make test")])
     assert client.requests == [] and runs == 1 and "connected" in results[0].text

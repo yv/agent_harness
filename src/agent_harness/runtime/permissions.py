@@ -332,6 +332,12 @@ class PermissionMiddleware(AgentMiddleware):
         has = {NETWORK} if access.network else {REGISTRIES} if access.registries else set()
         has |= {CREDENTIALS} if access.credentials else set()
         wants = frozenset(access.blocked - has)
+        if access.refused:
+            # The user was asked about those hosts by name, and all of them is not the next question.
+            wants -= {NETWORK}
+        first = NETWORK in wants and not access.registries
+        if first and self.gate.policy.access.asks_registries(verdict.own_code):
+            wants = wants - {NETWORK} | {REGISTRIES}
         return verdict.wanting(wants, frozenset(has)) if wants else None
 
     async def _reach(self, request, verdict: Verdict, access: ShellAccess) -> frozenset[Reach]:

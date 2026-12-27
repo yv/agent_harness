@@ -265,10 +265,10 @@ class Verdict:
     @property
     def access_keys(self) -> tuple[str, ...]:
         """The command names by which the user can allow the access for the session."""
-        return keys_of(self._own_code)
+        return keys_of(self.own_code)
 
     @property
-    def _own_code(self) -> tuple[Part, ...]:
+    def own_code(self) -> tuple[Part, ...]:
         """Without the `tail` in `PATH=...; npm test | tail`, which is only unclear because of
         what was set. It gets the access as well, but it is not what asks for it."""
         return tuple(p for p in self.code if p.untainted != Effect.READ) or self.code
@@ -292,8 +292,8 @@ class Verdict:
     def wanting(self, wants: frozenset[str], granted: frozenset[str] = frozenset()) -> Verdict:
         """The question whether this line may have `wants`, on top of what it has."""
         total = self.access | wants | granted
-        names = ", ".join(dict.fromkeys(f"`{shorten(p.text)}`" for p in self._own_code))
-        verb = "asks for" if len(self._own_code) == 1 else "ask for"
+        names = ", ".join(dict.fromkeys(f"`{shorten(p.text)}`" for p in self.own_code))
+        verb = "asks for" if len(self.own_code) == 1 else "ask for"
         if wants == {OUTSIDE}:
             verb = verb.removesuffix(" for")
         reason = f"{names} {verb} {describe_access(wants)}. {consequences(total)}"
@@ -852,6 +852,8 @@ class Gate:
                 wants -= {NETWORK}
             elif NETWORK not in wants:
                 wants |= {REGISTRIES}
+        if NETWORK in wants and self.policy.access.asks_registries(verdict.own_code):
+            wants = wants - {NETWORK} | {REGISTRIES}
         wants -= verdict.access
         if OUTSIDE in wants:
             wants = frozenset({OUTSIDE})

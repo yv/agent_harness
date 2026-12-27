@@ -96,6 +96,12 @@ class AccessRules:
         asked. The attempt notices a write, so a wrong guess costs a moment."""
         return part.key in self.tried and "runner" in part.rule
 
+    def asks_registries(self, parts: Iterable[Part]) -> bool:
+        """Whether what the code lacks, if it lacks the network, is most likely a package. The way
+        to the registries is then the next thing to ask for, and not the whole network."""
+        parts = tuple(parts)
+        return bool(parts) and all(_is_gradle(p) for p in parts)
+
     def is_repeatable(self, result: Classification) -> bool:
         """Whether the whole line can run a second time after it failed the first time."""
         return all(
@@ -108,10 +114,14 @@ class AccessRules:
         )
 
     def _repeats(self, part: Part) -> bool:
-        if "runner: gradle" in part.rule:
+        if _is_gradle(part):
             return True  # only with tasks from the list, in any combination
         key = (part.key or "").removeprefix("uv run ")
         return any(fnmatch.fnmatchcase(key, pattern) for pattern in self.repeatable)
+
+
+def _is_gradle(part: Part) -> bool:
+    return "runner: gradle" in part.rule
 
 
 def is_assignment(part: Part) -> bool:

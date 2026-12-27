@@ -2,10 +2,16 @@
 
 import os
 import re
+import shutil
+import subprocess
+import threading
 
 import pytest
 
+from agent_harness.permissions import default_policy
+from agent_harness.runtime.gateway import Gateway
 from agent_harness.runtime.gradle import gradle_settings, uses_gradle
+from agent_harness.runtime.registries import LoginStore, Registries
 from agent_harness.runtime.sandbox import (
     SandboxedShellBackend,
     ShellAccess,
@@ -113,3 +119,77 @@ def test_a_command_can_write_there_and_not_in_the_real_one(installed, tmp_path, 
         done = shell.execute("sh ./gradlew")
     assert done.exit_code == 0, done.output
     assert "a.jar" in done.output and not (installed / DIST / "gradle-9/made").exists()
+
+
+def routed_shell(tmp_path):
+    workspace, home = tmp_path / "ws", tmp_path / "home"
+    workspace.mkdir()
+    home.mkdir()
+    rules, store = default_policy().access, LoginStore(tmp_path / "logins.json")
+    registries = Registries(workspace, rules, env={}, store=store, home=home, gateway=Gateway({}))
+    return SandboxedShellBackend(
+        root_dir=workspace,
+        sandbox=make_sandbox(workspace),
+        registries=registries,
+        inherit_env=True,
+    )
+
+
+def run(shell, command, **options):
+    with shell_access(ShellAccess(interactive=True, **options)):
+        return shell.execute(command)
+
+
+@pytest.mark.skipif(available_sandbox() is None, reason="no sandbox works here")
+def test_a_command_with_a_route_has_its_settings_in_a_home_of_its_own(installed, tmp_path):
+    shell = routed_shell(tmp_path)
+    show = 'echo gradle > /dev/null; echo "$GRADLE_USER_HOME"; cat "$GRADLE_USER_HOME/gradle.properties"'
+    done = run(shell, f'{show}; echo x > "$GRADLE_USER_HOME/caches/made"', registries=True)
+    home, *lines = done.output.splitlines()
+    settings = dict(line.split("=", 1) for line in lines if "=" in line)
+    assert settings["org.gradle.daemon"] == "false"
+    assert settings["systemProp.https.proxyHost"] == "127.0.0.1"
+    assert settings["systemProp.jdk.http.auth.tunneling.disabledSchemes"] == ""
+    # Gone with the command. What Gradle keeps is there for the next one, with or without a route.
+    assert not os.path.lexists(home)
+    again = run(shell, f'{show}; cat "$GRADLE_USER_HOME/caches/made"')
+    assert "proxy" not in again.output and again.output.rstrip().endswith("x")
+    third = run(shell, f'{show}; cat "$GRADLE_USER_HOME/caches/made"', registries=True)
+    assert third.output.splitlines()[0] != home and third.output.rstrip().endswith("x")
+
+
+@pytest.mark.skipif(available_sandbox() is None, reason="no sandbox works here")
+def test_the_way_to_the_gateway_is_for_one_command(installed, tmp_path):
+    shell = routed_shell(tmp_path)
+    waiting = threading.Thread(
+        target=run, args=(shell, "touch started; sleep 3 # gradle"), kwargs={"registries": True}
+    )
+    waiting.start()
+    try:
+        look = (
+            "for i in 1 2 3 4 5 6 7 8 9; do [ -e started ] && break; sleep 0.2; done; "
+            'ls "$TMPDIR/gradle-homes"; cat "$TMPDIR"/gradle-homes/*/gradle.properties'
+        )
+        seen = run(shell, look).output
+    finally:
+        waiting.join()
+    assert "proxyHost" not in seen
+
+
+@pytest.mark.skipif(available_sandbox() is None, reason="no sandbox works here")
+def test_java_reads_the_certificate(installed, tmp_path):
+    keytool = shutil.which("keytool")
+    if (
+        not keytool
+        or subprocess.run([keytool, "-help"], check=False, capture_output=True).returncode
+    ):
+        pytest.skip("needs a JDK")
+    file = (
+        "$(sed -n 's/^systemProp.javax.net.ssl.trustStore=//p' $GRADLE_USER_HOME/gradle.properties)"
+    )
+    # A copy, since `keytool` looks at the directories above the file, as Gradle does not.
+    line = (
+        f'cp "{file}" $TMPDIR/t && keytool -list -keystore $TMPDIR/t -storepass changeit # gradle'
+    )
+    done = run(routed_shell(tmp_path), line, registries=True)
+    assert "trustedCertEntry" in done.output, done.output

@@ -197,7 +197,8 @@ except servers on this machine, no credential files, and writing only to the wor
 are asked whether it may run again with it, once or for the session. Which commands get what is in the section `access` of `commands.yaml`.
 In `ask` mode you are asked before they start, and a yes lets them write, in the same sandbox; anything more is a second question.
 The build and test tasks of Gradle (`./gradlew build`) run there as well, with a Gradle home of their own for the session: it has your installed
-distributions and downloaded dependencies, but not your `gradle.properties` or `init.d`.
+distributions and downloaded dependencies, but not your `gradle.properties` or `init.d`. If a dependency, a plugin or a version of Gradle is missing, you are
+asked whether the build may reach the package registries, through the gateway described below.
 Python code finds the models that `hf download` has put in your Hugging Face cache, and cannot change them.
 
 Commands that install or look up packages (`npm ci`, `pnpm install`, `bun install`, `uv sync`, `npm view`, `npm audit`) run without a question and reach

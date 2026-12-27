@@ -476,6 +476,7 @@ def test_tmp_is_writable_in_an_interactive_session(workspace):
         ),
         ("getaddrinfo ENOTFOUND registry.npmjs.org", {"network"}),
         ("curl: (6) Could not resolve host: example.com", {"network"}),
+        ("java.net.UnknownHostException: services.gradle.org", {"network"}),
         (
             "    sock.connect(sa)\n    ~~~~^^^^\nPermissionError: [Errno 1] Operation not permitted",
             {"network"},

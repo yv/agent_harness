@@ -569,7 +569,9 @@ access:
       [github.com, codeload.github.com, raw.githubusercontent.com, objects.githubusercontent.com,
        release-assets.githubusercontent.com, nodejs.org, repo.yarnpkg.com, download.pytorch.org,
        download-r2.pytorch.org, releases.astral.sh, binaries.prisma.sh, cdn.playwright.dev,
-       playwright.download.prss.microsoft.com, download.cypress.io, cdn.cypress.io]
+       playwright.download.prss.microsoft.com, download.cypress.io, cdn.cypress.io,
+       repo.maven.apache.org, repo1.maven.org, plugins.gradle.org, plugins-artifacts.gradle.org,
+       services.gradle.org]
     posts: ['/-/npm/v1/security/(audits(/quick)?|advisories/bulk)$', '/git-upload-pack$']
   # Runners that often only read. Where the mode asks about them, they are tried read-only first.
   tried: [java]
