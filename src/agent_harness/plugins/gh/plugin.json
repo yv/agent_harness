@@ -1,6 +1,6 @@
 {
  "format": 1,
- "source": "7f80361ed27e1da496b07b0dfc0d8d96b95c20f14bbd9c38853d8e820b145a56",
+ "source": "e333e2c23a53baa70bbe978e36a3c469967ff9697ffe962101b85d141ea8c0d0",
  "programs": [
   {
    "program": "gh",
@@ -146,6 +146,19 @@
       }
      ],
      "hint": "Give the number, branch or tag, not an address, and -R OWNER/REPO for another repository."
+    },
+    "auth status": {
+     "effect": "read",
+     "options": {
+      "active": {
+       "names": [
+        "--active",
+        "-a"
+       ],
+       "kind": "flag"
+      }
+     },
+     "hint": "Without --show-token."
     },
     "pr diff": {
      "effect": "read",

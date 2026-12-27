@@ -14,6 +14,7 @@ from agent_harness.permissions import (
     PolicyError,
     Targets,
     default_policy,
+    hidden_exits,
     load_policy,
     user_policy_file,
 )
@@ -76,7 +77,7 @@ def test_temporary_files_do_not_need_a_question_where_writes_do_not():
     }.items():
         gate = policy.orchestrator_gate(setting, "/ws")
         assert gate.check("cat > /tmp/verify.ts <<'EOF'\nx\nEOF").decision == decision
-        assert gate.check("rm /tmp/verify.ts").decision == decision
+        assert gate.check("rm /tmp/verify.ts").decision == "allow"
         assert gate.check("rm notes.md /tmp/verify.ts").decision != "allow"
 
 
@@ -510,6 +511,68 @@ def test_allowing_a_path_does_not_let_the_code_after_it_out():
     assert verdict.access_keys == ("npm test",) and verdict.access == set()
 
 
+@pytest.mark.parametrize(
+    ("command", "held"),
+    [
+        ("make test", True),
+        ("./gradlew clean test 2>&1 | tail", True),
+        ("mkdir -p out && npm test", True),
+        ("npm ci", True),
+        ('export PATH="/x:$PATH"; npm test', True),
+        # More than writing is asked about, or there is no code to hold.
+        ("npm test && rm -rf src", False),
+        ("npm test; ./deploy.sh", False),
+        ("npm test && git push", False),
+        ("npm test > .git/hooks/pre-commit", False),
+        ("cat .env; npm test", False),
+        ("./gradlew publish", False),
+        ("mkdir out", False),
+    ],
+)
+def test_in_ask_mode_a_yes_to_a_write_is_only_that(command, held):
+    verdict = _contained("ask").check(command)
+    assert verdict.decision == "ask"
+    assert (bool(verdict.code), bool(verdict.writes)) == (held, held)
+    if held:
+        assert verdict.access == _contained("accept_edits").check(command).access
+
+
+def test_what_always_allow_remembers_of_a_held_write():
+    verdict = _contained("ask").check("mkdir a && make test")
+    assert verdict.keys == (("mkdir", "write"), ("make test", "write"))
+    args = {"command": "make test", "access": ["network"]}
+    verdict = _contained("ask").check_call("execute", args)
+    assert verdict.wants == {"network"} and verdict.keys == (("make test", "write"),)
+
+
+@pytest.mark.parametrize(
+    ("command", "hidden"),
+    [
+        ("npm test 2>&1 | tail -20", ("npm test",)),
+        (
+            "cd web && timeout 9 ./gradlew build | grep -v WARN | tail",
+            ("timeout 9 ./gradlew build",),
+        ),
+        ("make lint | tail; make test | tail; git diff", ("make lint", "make test")),
+        ("export PATH=/x:$PATH; npm test | tail", ("npm test",)),
+        ("bash probe.sh | head", ("bash probe.sh",)),
+        ("npm ci | tail -3", ("npm ci",)),
+        ("npm test", ()),
+        ("npm test > log; tail log", ()),
+        ("cat log | npm test", ()),
+        ("grep -rn x src | head", ()),
+        ("export PATH=/x:$PATH; ls | tail", ()),
+        ("python3 -c 'print(1)' | head", ()),
+        ("set -o pipefail; npm test | tail", ()),
+        ("npm test | tail; echo ${PIPESTATUS[0]}", ()),
+    ],
+)
+def test_which_failures_a_pipe_hides(command, hidden):
+    found = hidden_exits(_contained().classify(command))
+    # The text of a part has its redirects or not; both name the command.
+    assert tuple(t.removesuffix(" 2>&1") for t in found) == hidden
+
+
 def test_which_lines_may_run_twice():
     policy = default_policy()
     gate = _contained("auto")
@@ -518,6 +581,9 @@ def test_which_lines_may_run_twice():
         "cd a && export PATH=/x:$PATH && npm run test:unit > /tmp/o 2>&1; tail /tmp/o": True,
         "uv run pytest | tail": True,
         "make test": True,
+        "./gradlew clean test": True,
+        "./gradlew publish": False,
+        "java Main": False,
         "npm test >> log": False,
         "make": False,
         "make deploy": False,

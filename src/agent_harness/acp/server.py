@@ -49,6 +49,7 @@ from agent_harness.permissions import (
 )
 from agent_harness.permissions.access import describe_access
 from agent_harness.permissions.registries import Reach
+from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime import (
     DEFAULT_MODE,
     MODES,
@@ -64,6 +65,7 @@ from agent_harness.runtime.permissions import leaves_sandbox
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.registries import Registries
 from agent_harness.runtime.sandbox import Sandbox
+from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.runtime.terminal import terminal_path
 from agent_harness.tools.web import WEB_TOOLS
@@ -135,6 +137,9 @@ class HarnessServer(AgentServerACP):
         self._policy = policy or default_policy()
         self._default_profile = bundle.profile(profile).name
         self._recorder = recorder
+        self._secrets = CredentialFilter(self._policy.tables.credentials)
+        if recorder is not None:
+            recorder.clean = self._secrets.clean_tree
         self._model_overrides = models
         self._handoff_dir = handoff_dir
         self._history_dir = history_dir
@@ -154,6 +159,8 @@ class HarnessServer(AgentServerACP):
         self._unreachable: dict[str, frozenset[Reach]] = {}
         # What the sandbox kept from commands in the current turn, per session.
         self._stopped: dict[str, frozenset[str]] = {}
+        # What git said when it refused a push in the current turn.
+        self._push_refused: dict[str, str] = {}
         self._asking: dict[str, asyncio.Lock] = {}
         # The mode in which the calls of the model's latest answer are decided. The user may
         # have selected another one since (`SessionMode`).
@@ -192,6 +199,7 @@ class HarnessServer(AgentServerACP):
     def _workspace(self, cwd: str) -> _Workspace:
         if cwd not in self._workspaces:
             credentials = workspace_credentials(self._policy, cwd)
+            learn_credentials(self._secrets, self._policy, credentials)
             sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True)
             env = shell_env()
             path = terminal_path(cwd, env) or env.get("PATH", "")
@@ -211,6 +219,7 @@ class HarnessServer(AgentServerACP):
             policy=self._policy,
             credentials=workspace.credentials,
             sandbox=workspace.sandbox,
+            secrets=self._secrets,
             registries=workspace.registries,
             approver=self,
             session_mode=self,
@@ -323,10 +332,18 @@ class HarnessServer(AgentServerACP):
                 f"`{missing[0]}=...` in `{env_file()}`, then start a new session.",
             )
             return PromptResponse(stop_reason="end_turn")
+        prompt, kinds = self._without_credentials(prompt)
         notices = self._notices.pop(session_id, ())
+        if kinds:
+            note = (
+                f"A credential in your message ({', '.join(kinds)}) was replaced by a placeholder, "
+                "and the model does not get it. If a program needs it, put it into `.env`."
+            )
+            notices = (*notices, note)
         if notices:
             await self._log_text(session_id, "\n".join(f"- {n}" for n in notices) + "\n\n")
         self._stopped.pop(session_id, None)
+        self._push_refused.pop(session_id, None)
         turn = asyncio.ensure_future(super().prompt(prompt, session_id, **kwargs))
         self._turns[session_id] = turn
         try:
@@ -346,6 +363,25 @@ class HarnessServer(AgentServerACP):
         usage = self._recorder.usage(session_id) if self._recorder else {}
         self._emit(session_id, "turn_end", stop_reason=response.stop_reason, usage=usage)
         return response
+
+    def _without_credentials(self, prompt: list) -> tuple[list, tuple[str, ...]]:
+        """The blocks of a prompt with placeholders, and the kinds of what was replaced."""
+        kinds: dict[str, None] = {}
+
+        def cleaned(block: Any) -> Any:
+            text = getattr(block, "text", None)
+            if not isinstance(text, str) or not (found := self._secrets.kinds(text)):
+                return block
+            kinds.update(dict.fromkeys(found))
+            return block.model_copy(update={"text": self._secrets.clean(text)})
+
+        blocks = []
+        for block in prompt:
+            resource = getattr(block, "resource", None)  # a file that the user attached
+            if resource is not None:
+                block = block.model_copy(update={"resource": cleaned(resource)})
+            blocks.append(cleaned(block))
+        return blocks, tuple(kinds)
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
         self._emit(session_id, "cancel")
@@ -449,7 +485,7 @@ class HarnessServer(AgentServerACP):
 
         if verdict is not None:
             verdict = verdict.without(lambda k: k[0] in allowed and allowed[k[0]].rank >= k[1].rank)
-        after = self._outside_note(session_id, gate, verdict)
+        after = self._notes(session_id, gate, verdict)
         chosen = await self._request(
             session_id,
             request_id,
@@ -483,9 +519,21 @@ class HarnessServer(AgentServerACP):
         message = verdict.rejection_text() if verdict else None
         return {"type": "reject", **({"message": message} if message else {})}
 
+    def _notes(self, session_id: str, gate: Gate, verdict: Verdict | None) -> str:
+        """What the user should know next to the question: `_outside_note`, and for a push that
+        an earlier one was refused, since this one may be a way around that."""
+        note = self._outside_note(session_id, gate, verdict)
+        refused = self._push_refused.get(session_id)
+        if refused and verdict is not None and any(p.push for p in verdict.asked):
+            note = f"Earlier in this turn a push was refused: `{refused}`. {note}".rstrip()
+        return note
+
     def _outside_note(self, session_id: str, gate: Gate, verdict: Verdict | None) -> str:
-        """For a command that nobody can classify: that it runs without the sandbox, and what
+        """For code that the mode only asks about because it may write: that the sandbox holds it.
+        For a command that nobody can classify: that it runs without the sandbox, and what
         the sandbox has kept from commands before it. Other questions name what the command does."""
+        if verdict is not None and verdict.writes and not verdict.wants:
+            return "If you approve, it runs in the sandbox."
         if verdict is None or not gate.contained or not leaves_sandbox(verdict):
             return ""
         if not any(p.effect == Effect.UNKNOWN for p in verdict.asked):
@@ -608,6 +656,9 @@ class HarnessServer(AgentServerACP):
         session_id = current_thread_id() or ""
         self._stopped[session_id] = self._stopped.get(session_id, frozenset()) | lacked
 
+    def push_refused(self, said: str) -> None:
+        self._push_refused[current_thread_id() or ""] = said
+
     async def may_run(self, call: dict[str, Any], question: Verdict, tried: str) -> dict[str, Any]:
         session_id = current_thread_id() or ""
         async with self._asking.setdefault(session_id, asyncio.Lock()):
@@ -616,7 +667,12 @@ class HarnessServer(AgentServerACP):
                 self._gate(session_id),
                 call["id"],
                 {**call, "description": question.reason},
-                f"Tried read-only first, and stopped: {tried}.",
+                (
+                    "Tried first where it can only write caches and build output, and not finished: "
+                    if question.check
+                    else "Tried read-only first, and stopped: "
+                )
+                + f"{tried}.",
             )
 
 
@@ -627,6 +683,7 @@ def _always_label(verdict: Verdict | None, keys: tuple[tuple[str, Effect], ...])
         names += verdict.access_keys
         what = describe_access(verdict.wants)
         suffix = f" {what}" if verdict.wants == {OUTSIDE} else f" to use {what}"
+    names = list(dict.fromkeys(names))
     return f"Always allow {', '.join(f'`{name}`' for name in names)}{suffix} in this session"
 
 

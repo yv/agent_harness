@@ -33,6 +33,9 @@ _SPECIAL = "forbidden-exec-sugid"
 class Trial:
     """The outcome of one read-only attempt, filled in by the shell backend."""
 
+    # Caches and build output can be written, and /tmp (`runtime.checks`).
+    check: bool = False
+
     # What was denied, for the user: "`touch` tried to write /x".
     denied: list[str] = field(default_factory=list)
     # The command ended by itself, and the log shows that nothing was denied.
@@ -68,7 +71,8 @@ def describe_denial(message: str) -> str:
 class DenialLog:
     """The denials of sandbox profiles whose message is `tag`, as they happen."""
 
-    def __init__(self, directory: str) -> None:
+    def __init__(self, directory: str, seconds: float = 0) -> None:
+        self._minutes = max(5, int(seconds / 60) + 2)
         self.tag = f"harness-{uuid.uuid4().hex}"
         # A directory the user can write, so that it is the sandbox that denies the probe.
         self._directory = directory
@@ -84,7 +88,16 @@ class DenialLog:
         )
         self._process = subprocess.Popen(
             # The time limit is for a harness that is killed and cannot stop this.
-            [LOG, "stream", "--style", "ndjson", "--timeout", "5m", "--predicate", logged],
+            [
+                LOG,
+                "stream",
+                "--style",
+                "ndjson",
+                "--timeout",
+                f"{self._minutes}m",
+                "--predicate",
+                logged,
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

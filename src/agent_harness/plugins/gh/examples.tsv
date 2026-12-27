@@ -34,6 +34,11 @@ unknown	gh api https://x.example/repos
 unknown	gh api user --hostname x.example
 unknown	gh api user -H 'Authorization: token x'
 read secret	gh auth token
+read	gh auth status
+read	gh auth status --active
+unknown	gh auth status --show-token
+unknown	gh auth status -t
+unknown	gh auth status --hostname x.example
 unknown	gh auth login
 unknown	gh label list
 write	gh pr create --title x --body y

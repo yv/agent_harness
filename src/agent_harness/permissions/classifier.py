@@ -43,6 +43,7 @@ from agent_harness.permissions.plugins import merge, packaged_plugins
 from agent_harness.permissions.remote import RemoteProgram, RemoteUse, together
 from agent_harness.permissions.scripts import (
     Look,
+    Push,
     Script,
     ScriptRules,
     Text,
@@ -53,11 +54,14 @@ from agent_harness.permissions.scripts import (
 from agent_harness.permissions.shell_text import (
     hidden_substitutions,
     with_exact_heredocs,
+    with_redirects_first,
     without_continuations,
 )
+from agent_harness.permissions.zones import EphemeralNames, Zones
 
 PROTECTED = "protected"
 SECRET = "secret"
+EPHEMERAL = "ephemeral"
 GIT_CONFIG = "git_config"
 TABLES_PATH = Path(__file__).with_name("commands.yaml")
 
@@ -100,16 +104,29 @@ class Part:
     unnamed_file: bool = False
     # It asks a package registry about packages that the line names, and nothing else.
     lookup: bool = False
+    # Code from a temporary directory, or packages that are put into an environment there or in the
+    # workspace: like code of the project where a sandbox holds it, and `unknown` elsewhere.
+    held: bool = False
+    # It fetches packages that the line names, for which it needs the registries.
+    installs: bool = False
+    # Where `git push` goes, for the question.
+    push: Push | None = None
     # What it does at a service elsewhere, for a program that a plugin describes. `effect` is the
     # strictest of that and of what it does here.
     remote: RemoteUse | None = None
     # The absolute paths that it writes to or deletes, as far as its text names them. A move
     # touches both ends.
     touches: tuple[str, ...] = ()
+    # It is the first command of a pipe, whose exit code is that of the last one.
+    piped: bool = False
+    # It only makes or deletes files that can be made again.
+    ephemeral: bool = False
 
     @property
     def rows(self) -> tuple[str, ...]:
         """The rows of the policy that decide about the effect: of the place where it is."""
+        if self.ephemeral and self.effect == Effect.WRITE:
+            return (EPHEMERAL,)
         if self.remote is None:
             return (self.effect.value,)
         here = (self.remote.here.value,) if self.remote.here else ()
@@ -240,6 +257,8 @@ class Tables:
     tool_dirs: tuple[str, ...]
     null_targets: frozenset[str]
     temp_dirs: tuple[str, ...] = ()
+    harmless_variables: frozenset[str] = frozenset()
+    ephemeral: EphemeralNames = field(default_factory=EphemeralNames)
     credentials: CredentialRules = field(default_factory=CredentialRules)
     # What a command prints, by level (`Shape`), and the filters that keep it.
     shapes: dict[str, tuple[re.Pattern[str], ...]] = field(default_factory=dict)
@@ -272,7 +291,9 @@ class Tables:
             standard_dirs=frozenset(data.get("standard_dirs") or ()),
             tool_dirs=tuple(data.get("tool_dirs") or ()),
             null_targets=frozenset(data.get("null_targets") or ()),
+            harmless_variables=frozenset(data.get("harmless_variables") or ()),
             temp_dirs=tuple(posixpath.normpath(d) for d in data.get("temp_dirs") or ()),
+            ephemeral=EphemeralNames.from_dict(data.get("ephemeral") or {}),
             credentials=CredentialRules.from_dict(data.get("credentials") or {}),
             shapes={
                 name: tuple(re.compile(p) for p in patterns)
@@ -297,10 +318,16 @@ _ENTRY_FIELDS = {
     "with_args",
     "max_args",
     "paths",
+    "zones",
     "subcommands",
     "skip_options",
     "default",
     "lookup",
+    "read_options",
+    "tasks",
+    "task_options",
+    "task_values",
+    "installs",
 }
 
 
@@ -310,7 +337,7 @@ def _validate_entry(name: str, entry: Any) -> None:
     extra = set(entry) - _ENTRY_FIELDS
     if extra:
         raise ValueError(f"{name}: unknown fields {sorted(extra)}")
-    if not ({"effect", "runner", "subcommands", "lookup"} & set(entry)):
+    if not ({"effect", "runner", "subcommands", "lookup", "installs"} & set(entry)):
         raise ValueError(f"{name}: needs effect, runner, lookup or subcommands")
     if "lookup" in entry:
         lookup = entry["lookup"]
@@ -325,6 +352,10 @@ def _validate_entry(name: str, entry: Any) -> None:
     for key in ("effect", "no_args", "with_args", "default"):
         if key in entry:
             Effect(entry[key])
+    if "tasks" in entry:
+        re.compile(entry["tasks"])
+        for option in entry.get("task_options") or ():
+            re.compile(option)
     for key in ("options", "patterns"):
         for value in (entry.get(key) or {}).values():
             Effect(value)
@@ -332,6 +363,8 @@ def _validate_entry(name: str, entry: Any) -> None:
         re.compile(pattern)
     if entry.get("paths") not in (None, "all", "last"):
         raise ValueError(f"{name}: paths must be all or last")
+    if entry.get("zones") not in (None, "free", "moves"):
+        raise ValueError(f"{name}: zones must be free or moves")
     for sub, sub_entry in (entry.get("subcommands") or {}).items():
         _validate_entry(f"{name} {sub}", sub_entry)
 
@@ -357,6 +390,8 @@ class ClassifierConfig:
     # what their text does not say. Without `look` every such script is `unknown`.
     scripts: ScriptRules = field(default_factory=default_script_rules)
     look: Look | None = None
+    # Which files can be made again. Without it only temporary directories count.
+    zones: Zones | None = None
     # Whether the sandbox can close the credential files to a script that reads unnamed files.
     hides_credentials: bool = False
 
@@ -470,6 +505,12 @@ class _Stage:
     # workspace) or `sent` (anywhere else).
     output: str | None = None
 
+
+# Runners that a project has as a file of its own, usually in its root.
+_PROJECT_SCRIPTS = ("gradlew",)
+TO_TEMPORARY = "redirect to a temporary file"
+# In the rule of a move that only looks harmless: `mv data /tmp/x`, then `rm -rf /tmp/x`.
+_TO_EPHEMERAL = "into a directory whose files may be deleted without a question"
 
 # The name by which a `curl` that only asks a server on this machine is known.
 LOCAL_CURL = "curl localhost"
@@ -630,6 +671,55 @@ _AFTER_HEREDOC = re.compile(
 _BEFORE_HEREDOC = re.compile(r"\s*(?P<stdin>-?)\s*(?:2>&1|2>/dev/null)?\s*")
 
 
+# Without a dot: `error::pkg.Warning` would import `pkg`.
+_WARNINGS = re.compile(r"[\w:, ]*")
+
+
+def _interpreter_name(name: str) -> str:
+    """`python3.12` is `python3` to the tables."""
+    return re.sub(r"(?<=^python3)\.\d+$", "", name)
+
+
+def _warning_option(args: list[Arg]) -> int:
+    """How many words `-W error` or `-Werror` takes at the start of the arguments of Python."""
+    first = args[0].value or ""
+    if first == "-W":
+        value = args[1].value if len(args) > 1 and not args[1].glob else None
+        return 2 if value is not None and _WARNINGS.fullmatch(value) else 0
+    return 1 if first.startswith("-W") and _WARNINGS.fullmatch(first[2:]) else 0
+
+
+def _is_runner(part: Part) -> bool:
+    return part.effect in (Effect.WRITE, Effect.UNKNOWN) and (
+        part.rule.startswith("uv run") or "runner: " in part.rule
+    )
+
+
+_UNLISTED = " is not in the tables"
+# They run no code but that of `pip` and of the environment, and change nothing.
+_PIP_LOOKS = ("list", "show", "freeze", "check", "--version")
+
+
+def _is_pip_install(args: list[Arg]) -> bool:
+    return [a.value for a in args[:3]] == ["-m", "pip", "install"]
+
+
+def _span(node: SgNode) -> tuple[int, int]:
+    return node.range().start.index, node.range().end.index
+
+
+def _misplaced_list(node: SgNode) -> SgNode | None:
+    """The list `a && b` that the grammar takes for the first command of a pipeline."""
+    while node.kind() == "pipeline":
+        first = next((c for c in node.children() if c.is_named()), None)
+        if first is None or first.kind() != "redirected_statement":
+            return None
+        node = next(c for c in first.children() if c.is_named())
+        if node.kind() == "list":
+            return node if sum(c.is_named() for c in node.children()) == 2 else None
+    return None
+
+
 def _heredocs(command: str, root: SgNode) -> dict[int, tuple[bool, str]]:
     """The here-documents that are the standard input of one simple command, by the place where
     that command starts: whether a `-` stands before the `<<`, and the text.
@@ -703,6 +793,10 @@ class _Walker:
         self.unnamed_file = False
         # Whether this line, or one around it, sets a variable.
         self.assigns = self.assigns_new = False
+        # Lists whose left side ran before the pipeline that the grammar puts them in (`_lead`).
+        self.led: set[tuple[int, int]] = set()
+        # The directories in the `PYTHONPATH` of the command that is being classified.
+        self.python_path: frozenset[str] = frozenset()
 
     # --- entry ---------------------------------------------------------------------------
 
@@ -712,7 +806,10 @@ class _Walker:
         root = SgRoot(command, "bash").root()
         problem = self._malformed(root)
         if problem:
-            return [Part(command, Effect.UNKNOWN, f"parse error: {problem}")]
+            moved = with_redirects_first(command, root)
+            if moved is None or self._malformed(moved[1]):
+                return [Part(command, Effect.UNKNOWN, f"parse error: {problem}")]
+            command, root = moved
         self.depth = depth
         self.source = self.source or command
         self.assigns = self.assigns or _sets_variables(root)
@@ -860,7 +957,23 @@ class _Walker:
             self._add(parts, st, Part(node.text(), Effect.UNKNOWN, f"unhandled: {kind}"))
         return None
 
+    def _lead(self, node: SgNode, st: _State, parts: list[Part]) -> bool:
+        """Classify the `a &&` of `a && b 2>&1 | c`. For the shell only `b` is in the pipe; the
+        grammar puts the whole list there if a redirect stands in front of the `|`. Taken as it
+        stands, a `cd` in `a` would not hold for `b`, and `c` would seem to read what `a` prints."""
+        found = _misplaced_list(node)
+        if found is None or _span(found) in self.led:
+            return False
+        left = next(c for c in found.children() if c.is_named())
+        before = st.dirs
+        self._statement(left, st, parts)
+        if any(c.kind() == "||" for c in found.children()) and st.dirs != before:
+            st.dirs = _union(before, st.dirs)
+        self.led.add(_span(found))
+        return True
+
     def _pipeline(self, node: SgNode, st: _State, parts: list[Part]) -> _Stage | None:
+        self._lead(node, st, parts)
         outer = (st.cd_adds, st.piped, st.names)
         st.cd_adds = True
         start = len(parts)
@@ -873,6 +986,8 @@ class _Walker:
                 st.dirs = _union(before, st.dirs)
             if stage is None:
                 stage = _Stage(strictest(*(p.effect for p in parts[here:])))
+            if i == 0 and len(stages) > 1:
+                parts[here:] = [replace(p, piped=True) for p in parts[here:]]
             if i:
                 self._absorb(parts, start, stage, here)
             st.piped, st.names = True, stage.names
@@ -1155,6 +1270,8 @@ class _Walker:
         return node.text()[start - base : end - base]
 
     def _taints(self, name: str) -> bool:
+        if name in self.tables.harmless_variables:
+            return False
         return any(fnmatch.fnmatchcase(name, pat) for pat in self.tables.taint_variables)
 
     def _known_path(self, assignment: str) -> bool:
@@ -1228,11 +1345,17 @@ class _Walker:
                 continue
             if child.kind() in _REDIRECT_KINDS:
                 output = self._redirect(child, st, parts, inputs) or output
+            elif _span(child) in self.led and child.kind() == "list":
+                self.led.discard(_span(child))  # a loop classifies its body more than once
+                last = [c for c in child.children() if c.is_named()][-1]
+                stage = self._statement(last, st, parts)
             elif child.kind() == "list":
                 # The grammar puts the redirect of `a && b > f` around the list, but it belongs
                 # to `b` alone: what `a` prints is shown.
                 start = self._list(child, st, parts)
             else:
+                if self._lead(child, st, parts):
+                    start = len(parts)
                 stage = self._statement(child, st, parts)
         return self._settle(parts, start, stage, output, inputs, st)
 
@@ -1348,7 +1471,7 @@ class _Walker:
             part = Part(
                 text,
                 Effect.WRITE,
-                "redirect to a temporary file",
+                TO_TEMPORARY,
                 flags,
                 confined=False,
                 key="> FILE",
@@ -1376,7 +1499,23 @@ class _Walker:
             )
         if not standard:
             return None
-        return "kept" if where == "inside" else "sent"
+        return "sent" if self._leaves_protection(arg, st) else "kept"
+
+    def _leaves_protection(self, arg: Arg, st: _State) -> bool:
+        """Whether a credential written to `arg` is no longer known as one by its name, or lies
+        where files are deleted without a question."""
+        paths = self._resolve(arg, st)
+        if paths is None or self._locate([arg], st) != "inside":
+            return True
+        rules, zones = self.rules.rules, self.config.zones
+        if any(self._is_ephemeral(p) for p in paths):
+            return True
+        if all(rules.is_file(p) or rules.is_settings(p) for p in paths):
+            return False
+        value = arg.value or ""
+        into = value.endswith("/") or value in (".", "..")
+        into = into or (zones is not None and all(zones.is_directory(p) for p in paths))
+        return not into  # in a directory it keeps its name
 
     def _is_null_target(self, path: str) -> bool:
         return path in self.tables.null_targets or path.startswith("/dev/fd/")
@@ -1432,7 +1571,10 @@ class _Walker:
         return path == self.workspace or path.startswith(self.workspace.rstrip("/") + "/")
 
     def _in_temp(self, path: str) -> bool:
-        # Below a temporary directory, not the directory itself.
+        # Below a temporary directory, not the directory itself, and not one that holds the
+        # workspace.
+        if self.workspace.startswith(path.rstrip("/") + "/"):
+            return False
         return any(path.startswith(d.rstrip("/") + "/") for d in self.tables.temp_dirs)
 
     def _all_temp(self, args: list[Arg], st: _State) -> bool:
@@ -1468,6 +1610,7 @@ class _Walker:
         name_node = None
         arg_nodes: list[SgNode] = []
         prefix_taint = None
+        prefix_loads: dict[str, frozenset[str]] = {}
         for child in node.children():
             if not child.is_named():
                 continue
@@ -1479,7 +1622,12 @@ class _Walker:
                 name = re.match(r"\w*", child.text()).group(0)
                 self._words([c for c in child.children() if c.is_named()][1:], st, parts)
                 if self._taints(name) and not self._known_path(child.text()):
-                    prefix_taint = name
+                    value = [c for c in child.children() if c.is_named()][1:]
+                    loads = self._loads(name, self._arg(value[0], st) if value else None, st)
+                    if loads is None:
+                        prefix_taint = name
+                    else:
+                        prefix_loads[name] = loads
             elif kind in _REDIRECT_KINDS:
                 output = self._redirect(child, st, parts, inputs) or output
             else:
@@ -1497,7 +1645,10 @@ class _Walker:
         self.key, self.once = None, False
         self.fed = st.names
         self.stdin = self.heredocs.get(node.range().start.index)
+        self.python_path = frozenset().union(*prefix_loads.values())
         part = self._argv(name_arg, args, st, text, stdin_args=False)
+        for name, directories in prefix_loads.items():
+            part = self._with_loaded(part, f"sets {name} for the command", name, directories)
         # Arguments from substitutions: what the command does with them decides.
         stage = replace(self.stage, effect=part.effect)
         self._absorb(parts, start, replace(stage, mask=None, swallows=stage.silent))
@@ -1513,10 +1664,94 @@ class _Walker:
             if part.effect != Effect.READ:
                 self.exposures = [replace(e, sent=True) for e in self.exposures]
             part = self._exposing(part, self.exposures)
-        if prefix_taint and part.effect.rank < Effect.UNKNOWN.rank:
-            part = replace(part, effect=Effect.UNKNOWN, rule=f"sets {prefix_taint} for the command")
+        if prefix_taint and (part.held or part.effect.rank < Effect.UNKNOWN.rank):
+            rule = f"sets {prefix_taint} for the command"
+            part = replace(part, effect=Effect.UNKNOWN, rule=rule, held=False, installs=False)
         self._add(parts, st, part)
         return self._settle(parts, start, stage, output, inputs, st)
+
+    def _loads(self, name: str, value: Arg | None, st: _State) -> frozenset[str] | None:
+        """The directories from which a variable makes Python load code, if all of them are in the
+        workspace or temporary. None if the variable may do more than that."""
+        if value is None or value.value is None or value.glob:
+            return None
+        if name == "PYTHONWARNINGS":
+            return frozenset() if _WARNINGS.fullmatch(value.value) else None
+        if name != "PYTHONPATH":
+            return None
+        out: set[str] = set()
+        for entry in value.value.split(":"):
+            paths = self._resolve(Arg(entry or ".", entry or "."), st)
+            if paths is None or not all(self._inside(p) or self._in_temp(p) for p in paths):
+                return None
+            out |= set(paths)
+        return frozenset(out)
+
+    def _with_loaded(self, part: Part, why: str, name: str, directories: frozenset[str]) -> Part:
+        """A command with a variable from `_loads`. Code that the sandbox holds anyway may load more
+        code of the same kind. For any other command the variable has an unknown purpose."""
+        if part.held or part.effect.rank >= Effect.UNKNOWN.rank:
+            code = part.held
+        else:
+            code = part.script or _is_runner(part)
+        if not code:
+            if part.effect.rank < Effect.UNKNOWN.rank:
+                part = replace(part, effect=Effect.UNKNOWN, rule=why)
+            return part
+        rule = part.rule if _is_runner(part) else f"runner: {part.rule}, with {name}"
+        # What the text of a script says is not all that it does if it loads other modules.
+        part = replace(part, script=False, rule=rule)
+        return self._as_code(part, all(self._inside(d) for d in directories))
+
+    @staticmethod
+    def _as_code(part: Part, inside: bool) -> Part:
+        """Code of the project, or code from a temporary directory."""
+        worse = Effect.DESTRUCTIVE if part.effect == Effect.DESTRUCTIVE else Effect.WRITE
+        if inside and not part.held:
+            return replace(part, effect=worse)
+        return replace(part, effect=strictest(worse, Effect.UNKNOWN), held=True)
+
+    def _environment_python(self, name_arg: Arg, st: _State) -> str | None:
+        """The interpreter that `.venv/bin/python` or `/tmp/env/bin/python3.12` stands for. Where the
+        program itself comes from is the same place as that of the code it runs."""
+        directory, base = posixpath.split(name_arg.value or "")
+        name = _interpreter_name(base)
+        if (
+            name_arg.glob
+            or name not in ("python", "python3")
+            or name not in self.tables.interpreters
+        ):
+            return None
+        paths = self._resolve(name_arg, st)
+        if not paths:
+            return None
+        if all(self._inside(p) for p in paths):
+            listed = (d for d in self.tables.tool_dirs if d.endswith("/bin"))
+            return name if any(f"/{directory}".endswith(f"/{d}") for d in listed) else None
+        return name if all(self._in_temp(p) for p in paths) and directory.endswith("/bin") else None
+
+    def _by_environment(
+        self, name: str, name_arg: Arg, args: list[Arg], st: _State, text: str
+    ) -> Part:
+        inside = self._locate([name_arg], st) == "inside"
+        if _is_pip_install(args):
+            self.key, self.once = "pip install", False
+            rule = f"runner: {name} -m pip install"
+            return Part(text, Effect.UNKNOWN, rule, held=True, installs=True)
+        by_path = self.key, self.once
+        self.key, self.once = _command_key(self.tables, name, args), False
+        part = self._interpreter(name, self.tables.interpreters[name], args, st, text)
+        if part.rule.endswith(_UNLISTED) and "-m pip" not in part.rule:
+            # A package that is installed there.
+            part = replace(part, rule=f"runner: {part.rule.removesuffix(_UNLISTED)}")
+            return self._as_code(part, inside)
+        if not part.held and part.effect.rank >= Effect.UNKNOWN.rank:
+            self.key, self.once = by_path
+            if part.effect == Effect.UNKNOWN:
+                part = replace(part, rule=f"{part.rule}, and the command is given by path")
+            return part
+        rule = part.rule if _is_runner(part) else f"runner: {part.rule}"
+        return self._as_code(replace(part, script=False, rule=rule), inside)
 
     def _note_command(self, name: str, args: list[Arg], st: _State, stdin_args: bool) -> None:
         """Work out the credentials a command shows, what it masks, and its key."""
@@ -1528,6 +1763,7 @@ class _Walker:
             args,
             resolve=self._reader(st),
             outside=lambda arg: self._locate([arg], st) != "inside",
+            unprotected=lambda arg: self._leaves_protection(arg, st),
             piped=st.piped,
             fed=self.fed if stdin_args else (),
         )
@@ -1591,7 +1827,7 @@ class _Walker:
         """Classify a command given as name and arguments. May change `st` (cd, taint)."""
         tables = self.tables
         name = name_arg.value
-        base_name = posixpath.basename(name or "")
+        base_name = _interpreter_name(posixpath.basename(name or ""))
         if base_name not in tables.wrappers and not (base_name == "uv" and "run" in _values(args)):
             self._note_command(base_name, args, st, stdin_args)
         if name is None or name_arg.glob or name == "":
@@ -1601,13 +1837,18 @@ class _Walker:
             directory, base = posixpath.split(name)
             if self._is_project_tool(name_arg, st):
                 self.key, self.once = base, False
+            elif base in _PROJECT_SCRIPTS and self._locate([name_arg], st) == "inside":
+                pass  # named by its tasks
             elif directory not in tables.standard_dirs:
+                python = None if stdin_args else self._environment_python(name_arg, st)
                 self.key, self.once = name, False
                 if self._locate([name_arg], st) != "inside":
                     # Not a script of the project: the same rule as for a program by name.
                     words = _leading_words(args)
                     self.once = words is None or stdin_args
                     self.key = " ".join([name, *(words or ())])
+                if python is not None:
+                    return self._by_environment(python, name_arg, args, st, text)
                 return Part(text, Effect.UNKNOWN, "command given by path")
             name = base
         if name == "git" and _sets_git_config(args):
@@ -1655,7 +1896,7 @@ class _Walker:
             return self._wrapper(name, tables.wrappers[name], args, st, text, stdin_args)
         if name in tables.shells:
             return self._shell(name, args, st, text)
-        interpreter = re.sub(r"(?<=python3)\.\d+$", "", name)
+        interpreter = _interpreter_name(name)
         if interpreter in tables.interpreters:
             return self._interpreter(interpreter, tables.interpreters[interpreter], args, st, text)
         if name == "sqlite3" and self.config.look is not None and not stdin_args:
@@ -1680,7 +1921,13 @@ class _Walker:
         entry = tables.commands.get("mkfs" if name.startswith("mkfs.") else name)
         if entry is None:
             return Part(text, Effect.UNKNOWN, f"{name} is not in the tables")
-        return self._entry(name, entry, args, st, text, stdin_args)
+        part = self._entry(name, entry, args, st, text, stdin_args)
+        if name == "git" and part.rule.startswith("git push") and not stdin_args:
+            push = self._push(args, st)
+            if push.address and push.address != push.origin:
+                self.once = True  # `always` for a push to `origin` does not cover another address
+            return replace(part, push=push)
+        return part
 
     def _service(
         self, tool: RemoteProgram, args: list[Arg], st: _State, text: str, stdin_args: bool
@@ -1802,6 +2049,22 @@ class _Walker:
         )
         return Part(text, Effect.UNKNOWN, f"{label} uses the network", lookup=listed)
 
+    @staticmethod
+    def _tasks(label: str, entry: dict, args: list[Arg], text: str, stdin_args: bool) -> Part:
+        """A build tool whose words are all tasks (`gradle clean test`). Every one has to be in the
+        list, and every option too: others name another build, or a task may publish."""
+        tasks, unlisted = _task_words(entry, args)
+        if stdin_args:
+            return Part(text, Effect.UNKNOWN, f"{label} with arguments the line does not show")
+        if unlisted is not None:
+            return Part(text, Effect.UNKNOWN, f"{label} {unlisted} is not in the tables")
+        if not tasks:
+            return Part(text, Effect.UNKNOWN, f"{label} without a task")
+        for task in tasks:
+            if not re.fullmatch(entry["tasks"], task):
+                return Part(text, Effect.UNKNOWN, f"{label} {task} is not in the tables")
+        return Part(text, Effect.WRITE, f"runner: {label}")
+
     def _entry(
         self, label: str, entry: dict, args: list[Arg], st: _State, text: str, stdin_args: bool
     ) -> Part:
@@ -1836,9 +2099,14 @@ class _Walker:
                 return Part(text, Effect.UNKNOWN, f"{label} without a listed subcommand")
             args = rest
 
+        if len(args) == 1 and not stdin_args and args[0].value in (entry.get("read_options") or ()):
+            return Part(text, Effect.READ, f"{label} {args[0].value}")
+        if "tasks" in entry:
+            return self._tasks(label, entry, args, text, stdin_args)
         if "lookup" in entry:
             return self._lookup(label, entry["lookup"], args, text, stdin_args)
-        if entry.get("runner"):
+        installs = bool(entry.get("installs"))
+        if installs or entry.get("runner"):
             effect, rule = Effect.WRITE, f"runner: {label}"
         else:
             effect, rule = Effect(base), label
@@ -1872,11 +2140,52 @@ class _Walker:
         if depends_on_args and (stdin_args or any(a.may_expand_to_option for a in args)):
             raise_to("unknown", f"{label}: an argument may hide an option")
 
-        confined = None
+        if installs and effect == Effect.WRITE and not stdin_args:
+            return Part(text, Effect.UNKNOWN, rule, held=True, installs=True)
+        confined, ephemeral = None, False
         if entry.get("paths"):
             targets = positionals[-1:] if entry["paths"] == "last" else positionals
+            before = effect
             confined, effect, rule = self._targets(targets, st, effect, rule, stdin_args)
-        return Part(text, effect, rule, confined=confined)
+            zones = entry.get("zones")
+            if stdin_args:
+                pass  # targets that the line does not show
+            elif zones == "free" and self._all_ephemeral(targets, st):
+                # An option may have made it worse than the command is.
+                if before == Effect(base) and effect in (Effect.WRITE, Effect.DESTRUCTIVE):
+                    ephemeral, effect = True, Effect.WRITE
+                    rule = rule if "temporary" in rule else f"{label}: can be made again"
+            elif zones == "moves" and effect == Effect.WRITE and self._takes_away(targets, st):
+                effect, rule = Effect.DESTRUCTIVE, f"{label}: {_TO_EPHEMERAL}"
+        return Part(text, effect, rule, confined=confined, ephemeral=ephemeral)
+
+    def _all_ephemeral(self, targets: list[Arg], st: _State) -> bool:
+        zones = self.config.zones
+        if zones is None or not targets:
+            return False
+        for arg in targets:
+            paths = self._resolve(arg, st)
+            value = arg.value or ""
+            # `..` behind a link is not where the text says, and `build/*/` follows links.
+            if not paths or ".." in value.split("/") or (arg.glob and value.endswith("/")):
+                return False
+            if not all(zones.is_ephemeral(p) for p in paths):
+                return False
+        return True
+
+    def _is_ephemeral(self, path: str) -> bool:
+        if not self._inside(path) and self._in_temp(path):
+            return True
+        return self.config.zones is not None and self.config.zones.is_ephemeral(path)
+
+    def _takes_away(self, targets: list[Arg], st: _State) -> bool:
+        """Whether a move takes something to a place where the next command may delete it."""
+        resolved = [self._resolve(arg, st) or [] for arg in targets]
+        # Also the temporary directory itself, which `_in_temp` leaves out.
+        temp = self.tables.temp_dirs
+        if len(resolved) < 2 or not any(p in temp or self._is_ephemeral(p) for p in resolved[-1]):
+            return False
+        return not all(self._is_ephemeral(p) for paths in resolved[:-1] for p in paths)
 
     def _targets(
         self, targets: list[Arg], st: _State, effect: Effect, rule: str, stdin_args: bool
@@ -1928,6 +2237,7 @@ class _Walker:
         if rest and rest[0].value in set(spec.get("read_options") or ()):
             return Part(text, Effect.READ, f"{label} {rest[0].value}")
         tainted = None
+        loaded: dict[str, frozenset[str]] = {}
         while rest:
             arg = rest[0]
             if arg.value is None:
@@ -1947,7 +2257,13 @@ class _Walker:
             if spec.get("assignments") and re.match(r"\w+=", arg.value):
                 name = arg.value.split("=", 1)[0]
                 if self._taints(name):
-                    tainted = name
+                    value = arg.value.split("=", 1)[1]
+                    loads = None if arg.glob else self._loads(name, Arg(value, value), st)
+                    if loads is None:
+                        tainted = name
+                    else:
+                        loaded[name] = loads
+                        self.python_path |= loads
                 rest.pop(0)
                 continue
             break
@@ -1964,6 +2280,8 @@ class _Walker:
             return Part(text, effect, f"{label} without a command")
         stdin_args = stdin_args or bool(spec.get("stdin_args"))
         inner = self._argv(rest[0], rest[1:], st, text, stdin_args=stdin_args)
+        for name, directories in loaded.items():
+            inner = self._with_loaded(inner, f"sets {name}", name, directories)
         if label not in _TRANSPARENT_WRAPPERS and self.key:
             self.key = f"{label} {self.key}"
         effect, rule, confined = inner.effect, f"{label}: {inner.rule}", inner.confined
@@ -1974,8 +2292,9 @@ class _Walker:
                 effect, rule = Effect.WRITE, f"runner: {label}"
             elif by_path and self._locate([rest[0]], st) == "inside":
                 effect, rule = Effect.WRITE, f"runner: {label} FILE"
-        if tainted and effect.rank < Effect.UNKNOWN.rank:
+        if tainted and (inner.held or effect.rank < Effect.UNKNOWN.rank):
             effect, rule = Effect.UNKNOWN, f"{label} sets {tainted}"
+            inner = replace(inner, held=False, installs=False)
         if floor and Effect(floor).rank > effect.rank:
             effect, rule = Effect(floor), f"{label}: {inner.rule}" if floor != "write" else rule
         if inner.script and label == "env" and args[0] is not rest[0] and args[0].is_option:
@@ -2024,8 +2343,13 @@ class _Walker:
     def _interpreter(self, name: str, spec: dict, args: list[Arg], st: _State, text: str) -> Part:
         skip = set(spec.get("skip_options") or ())
         rest = list(args)
-        while rest and rest[0].value in skip:
-            rest.pop(0)
+        while rest and rest[0].value is not None and not rest[0].glob:
+            if rest[0].value in skip:
+                rest.pop(0)
+            elif name != "node" and (used := _warning_option(rest)):
+                del rest[:used]
+            else:
+                break
         stdin_code = self.stdin
         if stdin_code is not None and stdin_code[0]:
             rest.append(Arg("-", "-"))
@@ -2049,14 +2373,78 @@ class _Walker:
             return self._script(name, rule, code, rest[2:], st, text)
         if first.value == "-m" and spec.get("modules"):
             module = rest[1].value if len(rest) > 1 else None
+            if module == "venv":
+                problem = self._venv_problem(rest[2:], st)
+                if problem:
+                    return Part(text, Effect.UNKNOWN, f"{name} -m venv {problem}")
+            if module == "pip" and len(rest) > 2 and rest[2].value in _PIP_LOOKS:
+                self.key, self.once = f"pip {rest[2].value.lstrip('-')}", False
+                return Part(text, Effect.WRITE, f"runner: {name} -m pip {rest[2].value}")
             if module in spec["modules"]:
                 return Part(text, Effect.WRITE, f"runner: {name} -m {module}")
-            return Part(text, Effect.UNKNOWN, f"{name} -m {module or '...'} is not in the tables")
+            found = self._finds(module.split(".")[0], st) if module else None
+            if found is not None:
+                part = Part(text, Effect.WRITE, f"runner: {name} -m {module}")
+                return self._as_code(part, found == "inside")
+            return Part(text, Effect.UNKNOWN, f"{name} -m {module or '...'}{_UNLISTED}")
         if first.is_option:
             return Part(text, Effect.UNKNOWN, f"{name} {first.value}")
         if not first.glob and self._locate([first], st) == "inside":
             return Part(text, Effect.WRITE, f"runner: {name} FILE")
+        if not first.glob and self._all_temp([first], st):
+            return Part(text, Effect.UNKNOWN, f"runner: {name} FILE below /tmp", held=True)
         return Part(text, Effect.UNKNOWN, f"{name}: file is not a literal path in the workspace")
+
+    def _venv_problem(self, args: list[Arg], st: _State) -> str | None:
+        """Why `python -m venv` may do more than make an environment here or below /tmp."""
+        if any(a.value is None or a.value.startswith("--cl") for a in args):
+            return "may empty a directory"
+        places = [a for a in args if not a.is_option]
+        if all(self._locate([a], st) in ("inside", "temp") for a in places):
+            return None
+        return "writes outside the workspace"
+
+    def _push(self, args: list[Arg], st: _State) -> Push:
+        """Where `git push` goes, with the address if the directory and the options tell it."""
+        rest, directories, known = list(args), st.dirs, True
+        while rest and rest[0].value != "push":
+            option = rest.pop(0)
+            if option.value == "-C" and rest:
+                paths = self._resolve(rest.pop(0), st)
+                directories = frozenset(paths) if paths else None
+            else:
+                known = False  # `-c remote.origin.url=...`, `--git-dir`
+        name = None
+        rest = rest[1:]
+        while rest:
+            arg = rest.pop(0)
+            if arg.value in ("-o", "--push-option", "--receive-pack", "--exec"):
+                rest = rest[1:]
+            elif arg.value is not None and arg.value.startswith("--repo"):
+                known = False
+            elif arg.value is None or not arg.is_option:
+                if arg.value is None or arg.glob:
+                    return Push()
+                name = arg.value
+                break
+        look = self.config.look
+        if not known or look is None or not directories or len(directories) != 1:
+            return Push(name)
+        return look.push_target(next(iter(directories)), name)
+
+    def _finds(self, module: str, st: _State) -> str | None:
+        """Where Python finds a module, if it is code of the project or below /tmp."""
+        look = self.config.look
+        if look is None:
+            return None
+        for directory in (*sorted(self.python_path), *sorted(st.dirs or ())):
+            if look.is_project_module(directory, module):
+                return "inside"
+            if self._inside(directory) or not self._in_temp(directory):
+                continue
+            if look.is_module(directory, module):
+                return "temp"
+        return None
 
     # --- scripts in the command line -------------------------------------------------------
 
@@ -2077,12 +2465,20 @@ class _Walker:
             # How many words another one becomes is not known, so neither are those after it.
             clear = arg.value is not None and not arg.glob and None not in argv
             argv.append(arg.value if clear else None)
+        temporary: set[str] = set()
+
+        def finds(module: str) -> bool:
+            found = self._finds(module, st)
+            if found == "temp":
+                temporary.add(module)
+            return found is not None
+
         script = analyse(
             code,
             "javascript" if name == "node" else "python",
             tuple(argv),
             self.config.scripts,
-            lambda module: any(look.is_project_module(d, module) for d in st.dirs or ()),
+            finds,
         )
         self.exposures += [
             variable_exposure(v) for v in script.variables if self.rules.rules.is_variable(v)
@@ -2123,6 +2519,8 @@ class _Walker:
                 return unknown("it imports a file outside the workspace")
             if effect.rank <= Effect.WRITE.rank:
                 effect, shown = Effect.WRITE, f"runner: {where} imports code of the project"
+                if temporary:
+                    effect, shown = Effect.UNKNOWN, f"runner: {where} imports code below /tmp"
         return Part(
             text,
             effect,
@@ -2131,6 +2529,7 @@ class _Walker:
             script=not script.project,
             needs_writing=self._need_writing(script.databases, st),
             unnamed_file=self.unnamed_file,
+            held=bool(temporary) and effect == Effect.UNKNOWN,
         )
 
     def _harm(self, script: Script, where: str, st: _State, text: str) -> Part | None:
@@ -2339,6 +2738,9 @@ class _Walker:
         reached = self.rules.find_reaches(origins, args[len(starts) :])
         self.stage = replace(self.stage, names=reached)
         find_stage = self.stage
+        if self._removes_caches([p for _, p in origins], args[len(starts) :]):
+            rule = "find -exec rm: can be made again"
+            return Part(text, Effect.WRITE, rule, confined=True, ephemeral=True)
         i = len(starts)
         while i < len(args):
             value = args[i].value
@@ -2378,6 +2780,20 @@ class _Walker:
         remote = _together([*inside, Part(text, own, "find")])
         return Part(text, effect, rule, confined=confined, remote=remote)
 
+    def _removes_caches(self, starts: list[str], tests: list[Arg]) -> bool:
+        zones = self.config.zones
+        if zones is None or not starts or any(a.value is None or a.glob for a in tests):
+            return False
+        match = _REMOVES_NAMED.fullmatch(" ".join(a.value for a in tests))
+        return match is not None and all(zones.only_caches(s, match["name"]) for s in starts)
+
+
+# `find . -type d -name __pycache__ -exec rm -rf {} +`, and no other test in it.
+_REMOVES_NAMED = re.compile(
+    r"(?:-type d )?-name (?P<name>[\w.]+) (?:-type d )?(?:-prune )?"
+    r"-exec rm (?:-[rRf]+ )+\{\} [+;]"
+)
+
 
 def _together(parts: list[Part]) -> RemoteUse | None:
     """What the commands inside one do at services, and the rest of them here."""
@@ -2404,6 +2820,31 @@ def _union(a: frozenset[str] | None, b: frozenset[str] | None) -> frozenset[str]
         return None
     merged = a | b
     return merged if len(merged) <= MAX_DIRS else None
+
+
+def _task_words(entry: dict, args: list[Arg]) -> tuple[list[str], str | None]:
+    """The tasks of a build tool's command line, and the first argument that is neither a task
+    nor a listed option."""
+    tasks: list[str] = []
+    values = entry.get("task_values") or ()
+    unlisted = None
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg.value is None or arg.glob:
+            unlisted = unlisted or "..."
+        elif arg.value in values:
+            # A value that could turn out to be several words would hide a task.
+            if not rest or (rest[0].value is None and not rest[0].quoted) or rest[0].glob:
+                unlisted = unlisted or arg.value
+            rest = rest[1:]
+        elif not arg.is_option:
+            tasks.append(arg.value)
+        elif not any(re.fullmatch(p, arg.value) for p in entry.get("task_options") or ()) and (
+            arg.value.split("=", 1)[0] not in values or "=" not in arg.value
+        ):
+            unlisted = unlisted or arg.value
+    return tasks, unlisted
 
 
 def _split_options(args: list[Arg]) -> tuple[list[Arg], list[Arg]]:
@@ -2525,6 +2966,11 @@ def _command_key(tables: Tables, name: str, args: list[Arg]) -> str | None:
         if not rest or rest[0].value is None:
             return None
         words.append(rest[0].value)
+    elif entry is not None and "tasks" in entry:
+        tasks, unlisted = _task_words(entry, rest)
+        if unlisted is not None and "..." in unlisted:
+            return None
+        words += tasks
     elif name == "make" and rest and not rest[0].is_option:
         if rest[0].value is None:
             return None
@@ -2570,6 +3016,10 @@ def _remembered_key(
 ) -> str | None:
     """The key by which "always allow" may remember a command; None if there is none."""
     entry = _known_entry(tables, name)
+    if entry is not None and "tasks" in entry:
+        # The name has all tasks. An option that is not listed can choose another build.
+        tasks, unlisted = _task_words(entry, args)
+        return key if tasks and unlisted is None and not stdin_args else None
     if entry is not None:
         known = {*(entry.get("subcommands") or ()), *(entry.get("skip_options") or ())}
         first = next((a for a in args if a.value not in known or not a.is_option), None)

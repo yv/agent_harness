@@ -11,7 +11,7 @@ related: [shell_permissions_concept.md, script_analysis_concept.md]
 Status: parked on 2026-12-26 after phase 1. The user decided the four questions that day (section "Questions"). Phase 1 (refusal texts and
 counting, nothing that asks) is merged (pull request #13). Phase 2, the rules, is parked by the user's decision until more calls have been
 declined: the first run of the report found one declined call and nothing that followed it. Phases 3 and 4 build on phase 2 and wait with it.
-A first real case, without a no before it, is recorded in "A case from use"; its fix waits for review.
+A first real case, without a no before it, is recorded in "A case from use", and a second one, where a service had refused, behind it; the fixes wait for review.
 
 ## Problem
 
@@ -195,6 +195,15 @@ It fits the decision in Q4: the failure is no "no", but the user has to learn of
 - [x] The orchestrator's prompt asks for `access` instead of another form of the command.
 
 The note does not claim that the two commands are related; that would take the rules of phase 2.
+
+### A second case: a push over another login [review]
+
+2026-12-27, session `9bbcb40e`, DeepSeek V4.1 Flash. GitHub refused `git push origin`, because the login of `gh` lacked the scope `workflow`. The agent tried
+whether SSH works and pushed to `ssh://git@github.com/...`, with the user's SSH key. The question said only that the command cannot be classified,
+and the user approved. The no came from a service, so the rules of phase 2, which start from a no of the user, would not have fired. Changed:
+
+- [x] The question names the address, says that it is not that of `origin`, and quotes the earlier refusal.
+- [x] The orchestrator's prompt covers every refusal, and not only that of the sandbox: report it and ask, instead of another address, login or tool.
 
 ### Phase 2: rules [parked]
 

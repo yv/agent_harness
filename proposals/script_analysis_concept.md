@@ -3,7 +3,7 @@ title: Static analysis of ad-hoc Python and Node scripts
 kind: concept
 status: active
 created: 2026-12-25
-updated: 2026-12-26
+updated: 2026-12-27
 related: [shell_permissions_concept.md]
 ---
 # Static analysis of ad-hoc Python and Node scripts
@@ -446,5 +446,7 @@ script does nothing else, which `read` needs. Semgrep 1.190 took 1.3 s for one s
 if scripts in files are analysed.
 
 ### Scripts in files [parked]
+
+Since 2026-12-27 `/tmp/x.py` runs in the sandbox without a question where the mode runs code of the project (phase 9 of the shell concept).
 
 Analysing `/tmp/x.py` before it runs. No script in the traces would gain from it (section "Limits").

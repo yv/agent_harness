@@ -22,6 +22,7 @@ from agent_harness.permissions import (
     find_credentials,
     registry_logins_file,
 )
+from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime.observer import Observer
 from agent_harness.runtime.permissions import Approver, SessionMode
 from agent_harness.runtime.processes import OwnProcesses
@@ -95,6 +96,8 @@ class HarnessContext:
     credentials: CredentialSources = NO_CREDENTIALS
     # The sandbox for shell commands; None if they run directly on the machine.
     sandbox: Sandbox | None = None
+    # Replaces credentials in what the models see. A benchmark has none.
+    secrets: CredentialFilter | None = None
     # Its way to package registries, in an interactive session.
     registries: Registries | None = None
     # The user of an interactive session, for questions while a command runs.

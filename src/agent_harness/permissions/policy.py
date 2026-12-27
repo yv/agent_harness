@@ -35,11 +35,13 @@ from agent_harness.permissions.access import (
     runs_code,
 )
 from agent_harness.permissions.classifier import (
+    EPHEMERAL,
     GIT_CONFIG,
     LOCAL_CURL,
     PROTECTED,
     SECRET,
     TABLES_PATH,
+    TO_TEMPORARY,
     Classification,
     ClassifierConfig,
     Effect,
@@ -64,7 +66,8 @@ from agent_harness.permissions.plugins import (
     plugin_directories,
     read_plugin,
 )
-from agent_harness.permissions.scripts import SCRIPTS_PATH, ScriptRules, default_script_rules
+from agent_harness.permissions.scripts import SCRIPTS_PATH, Push, ScriptRules, default_script_rules
+from agent_harness.permissions.zones import DiskZones
 
 POLICY_PATH = Path(__file__).with_name("policy.yaml")
 
@@ -73,6 +76,7 @@ HEADLESS = ("strict", "liberal")
 PROFILES = ("none", "read", "files", "scratch")
 # Effects on this machine, those at a service elsewhere, and the flags.
 ROWS = (
+    EPHEMERAL,
     *(e.value for e in Effect),
     *(f"remote_{e.value}" for e in Effect),
     SECRET,
@@ -173,6 +177,7 @@ class Policy:
         writable: tuple[str, ...] | None = None,
         contained: bool = False,
         trial: bool = False,
+        checks: bool = False,
         path: str = "",
         unsandboxed: tuple[str, ...] = (),
         targets: Callable[[str], Targets | None] | None = None,
@@ -189,6 +194,7 @@ class Policy:
             writable=writable,
             contained=contained,
             trial=trial,
+            checks=checks,
             path=path,
             unsandboxed=unsandboxed,
             targets=targets,
@@ -249,6 +255,9 @@ class Verdict:
     # The parts that run code nobody was asked about, so that the line runs in the sandbox.
     # Empty for a line without such parts, and where the question was about the command itself.
     code: tuple[Part, ...] = ()
+    # The parts asked about only because the mode asks before every write. Approved, a line whose
+    # code is all of this kind gets what `accept_edits` gives it: it may write, in the sandbox.
+    writes: tuple[Part, ...] = ()
     # What such a line gets in the sandbox (`access.ACCESS`) once the decision is `allow`, and
     # which of it the question is about.
     access: frozenset[str] = frozenset()
@@ -256,16 +265,18 @@ class Verdict:
     # The question can wait: nothing in the line is known to do more than read, so it can be
     # tried where it cannot do more.
     trial: bool = False
+    # Such a try may write what can be made again: caches and build output. For tests and linters.
+    check: bool = False
     # A read that has to run outside the sandbox. If it is asked for, that is why.
     outside: bool = False
 
     @property
     def access_keys(self) -> tuple[str, ...]:
         """The command names by which the user can allow the access for the session."""
-        return keys_of(self._own_code)
+        return keys_of(self.own_code)
 
     @property
-    def _own_code(self) -> tuple[Part, ...]:
+    def own_code(self) -> tuple[Part, ...]:
         """Without the `tail` in `PATH=...; npm test | tail`, which is only unclear because of
         what was set. It gets the access as well, but it is not what asks for it."""
         return tuple(p for p in self.code if p.untainted != Effect.READ) or self.code
@@ -289,8 +300,8 @@ class Verdict:
     def wanting(self, wants: frozenset[str], granted: frozenset[str] = frozenset()) -> Verdict:
         """The question whether this line may have `wants`, on top of what it has."""
         total = self.access | wants | granted
-        names = ", ".join(dict.fromkeys(f"`{_shorten(p.text)}`" for p in self._own_code))
-        verb = "asks for" if len(self._own_code) == 1 else "ask for"
+        names = ", ".join(dict.fromkeys(f"`{shorten(p.text)}`" for p in self.own_code))
+        verb = "asks for" if len(self.own_code) == 1 else "ask for"
         if wants == {OUTSIDE}:
             verb = verb.removesuffix(" for")
         reason = f"{names} {verb} {describe_access(wants)}. {consequences(total)}"
@@ -312,7 +323,7 @@ class Verdict:
         # A question about access is not one about the class; see `access_keys`.
         if self.outside:
             return ()  # the answer is about this line, and not about the next one with `ps`
-        asked = [p for p in self.asked if p not in self.code]
+        asked = [p for p in self.asked if p not in self.code or p in self.writes]
         if any(p.flags or p.effect == Effect.DESTRUCTIVE or p.once or not p.key for p in asked):
             return ()
         return tuple(dict.fromkeys((p.key, p.untainted or p.effect) for p in asked if p.key))
@@ -327,7 +338,7 @@ class Verdict:
         if self.part is not None and self.part.exposure and self.part.exposure.included:
             text = _included(self.part.exposure)
         elif self.classification is not None:
-            whole = f"`{_shorten(self.classification.command)}` "
+            whole = f"`{shorten(self.classification.command)}` "
             if text.startswith(whole):
                 text = f"This command {text.removeprefix(whole)}"
         text = text[:1].upper() + text[1:]
@@ -369,6 +380,7 @@ class Verdict:
                     "flags": sorted(p.flags),
                     "confined": p.confined,
                     **({"touches": list(p.touches)} if p.touches else {}),
+                    **({"zone": EPHEMERAL} if p.ephemeral else {}),
                     **({"remote": p.remote.effect.value} if p.remote else {}),
                     **({"exposes": p.exposure.what} if p.exposure else {}),
                 }
@@ -400,6 +412,10 @@ _HINTS = (
     ("inline code", _SCRIPT_HINT),
     ("standard input", _SCRIPT_HINT),
     ("outside the workspace", "Only paths inside the workspace can be written or deleted."),
+    (
+        "may be deleted without a question",
+        "Move it to another place in the workspace, or copy it.",
+    ),
     ("is not literal", "Write the path out literally, without variables or substitutions."),
     ("may hide an option", "Write the arguments out literally, without variables."),
     ("command given by path", "Call the command by its name."),
@@ -435,7 +451,7 @@ _ASKS_WRITABLE = re.compile(r"(?:\btest|\[)\s[^\]]*-w\s|os\.access|accessSync|W_
 _GIT_REASON = "changes git hooks or configuration, which can run programs outside the sandbox"
 
 
-def _shorten(text: str) -> str:
+def shorten(text: str) -> str:
     text = " ".join(text.split())
     return text if len(text) <= 120 else text[:117] + "..."
 
@@ -444,13 +460,26 @@ def _included(exposure: Exposure) -> str:
     return f"This search includes `{exposure.what}`, so matching lines would show its values"
 
 
+def describe_push(push: Push) -> str:
+    name, address, origin = push.name, push.address, push.origin
+    if address is None:
+        return f"pushes to `{name}`"
+    said = f"pushes to `{address}`" if name == address else f"pushes to `{name}` (`{address}`)"
+    if origin is None or address == origin:
+        return said
+    return f"{said}, not to the address of `origin` (`{origin}`),"
+
+
 def _describe(part: Part) -> str:
-    text = _shorten(part.text)
+    text = shorten(part.text)
     if PROTECTED in part.flags:
         return f"`{text}` changes a permission policy file"
     if GIT_CONFIG in part.flags:
         return f"`{text}` {_GIT_REASON}"
     if part.exposure is not None:
+        if part.exposure.unprotected:
+            what = part.exposure.what
+            return f"`{text}` puts `{what}` where it is no longer protected as a credential file"
         if part.exposure.opened:
             return f"`{text}` lets other users of this machine read `{part.exposure.what}`"
         if part.exposure.included:
@@ -468,6 +497,10 @@ def _describe(part: Part) -> str:
             return f"`{text}` changes something with the login of `{program}`"
         if part.effect == Effect.READ:
             return f"`{text}` reads with the login of `{program}`"
+    if part.push is not None and part.push.name:
+        harm = " and may overwrite or delete what is there"
+        where = f"`{text}` {describe_push(part.push)}"
+        return where + harm if part.effect == Effect.DESTRUCTIVE else where.removesuffix(",")
     if part.effect == Effect.UNKNOWN:
         return f"`{text}` cannot be classified{detail}"
     if part.effect == Effect.WRITE:
@@ -500,6 +533,9 @@ class Gate:
     contained: bool = False
     # Commands that cannot be classified are tried read-only before the user is asked.
     trial: bool = False
+    # Tests and linters are run where they can only write caches and build output, before the user
+    # is asked, in the mode that asks for writes.
+    checks: bool = False
     # `PATH` of the shell that runs the commands.
     path: str = ""
     # Reads that give no result, or a wrong one, in the sandbox of this session, by their key.
@@ -530,22 +566,57 @@ class Gate:
             scripts=self.policy.scripts,
             look=DiskLook(self.workspace),
             hides_credentials=hides_credentials,
+            zones=self._zones,
         )
         return classify(command, cwd or self.workspace, config)
+
+    @property
+    def _zones(self) -> DiskZones:
+        tables = self.policy.tables
+        return DiskZones(self.workspace, tables.ephemeral, tables.temp_dirs, self.credentials.paths)
 
     def check(self, command: str, requested: frozenset[str] = frozenset()) -> Verdict:
         """The decision for a shell command. `requested` is the access the agent asks for."""
         result = self.classify(command, hides_credentials=self.sandboxed)
         verdict = self._decide(result, requested)
         if any(p.unnamed_file for p in result.parts) and (
-            verdict.decision != Decision.ALLOW or verdict.outside or result.flags
+            (verdict.decision != Decision.ALLOW and not verdict.writes)
+            or verdict.outside
+            or result.flags
         ):
             # Once approved the line runs outside, where no file is closed.
             result = self.classify(command)
             verdict = self._decide(result, requested)
         if verdict.decision == Decision.ASK and not requested and self._may_only_read(result):
             return replace(verdict, trial=True)
+        if verdict.decision == Decision.ASK and not requested and self._is_check(result):
+            return replace(verdict, trial=True, check=True)
         return verdict
+
+    def _is_check(self, result: Classification) -> bool:
+        """Whether the line runs tests, a linter or a build, and otherwise only reads. It has to be
+        one that can run twice: if it writes more than it may, the user is asked and it starts
+        again."""
+        access = self.policy.access
+
+        def is_runner(part: Part) -> bool:
+            return part.effect == Effect.WRITE and runs_code(part) and access.repeats(part)
+
+        return (
+            self.checks
+            and result.effect == Effect.WRITE
+            and not result.flags
+            and not _BACKGROUND.search(result.command)
+            and any(is_runner(p) for p in result.parts)
+            and all(
+                (p.effect == Effect.READ or p.ephemeral or is_runner(p) or p.rule == TO_TEMPORARY)
+                and p.remote is None
+                and not access.uses_network(p)
+                and not access.is_installer(p)
+                for p in result.parts
+            )
+            and self._needs_outside(result) is None
+        )
 
     def _may_only_read(self, result: Classification) -> bool:
         """Whether trying the line read-only makes sense. A line with a part that is known to
@@ -554,17 +625,20 @@ class Gate:
         access = self.policy.access
         return (
             self.trial
-            and result.effect == Effect.UNKNOWN
+            and result.effect in (Effect.UNKNOWN, Effect.WRITE)
             and not result.flags
             and not _BACKGROUND.search(result.command)
             and not _ASKS_WRITABLE.search(result.command)
             and self._needs_outside(result) is None
             and not self._stops(result)
             and not any(
-                p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE)
-                or p.effect == Effect.WRITE
+                (
+                    (p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE) or p.effect == Effect.WRITE)
+                    and not access.often_reads(p)
+                )
                 or access.uses_network(p)
                 or access.is_installer(p)
+                or p.installs
                 for p in result.parts
             )
         )
@@ -589,12 +663,29 @@ class Gate:
             only_variables = all(is_assignment(p) and not p.flags for p in verdict.asked)
             if self.contained and verdict.decision != Decision.REFUSE and only_variables:
                 return self._contain(verdict, result, requested)
+            if self.contained and verdict.decision == Decision.ASK:
+                writes = self._only_writes(verdict, result, stops)
+                held = self._contain(verdict, result, requested) if writes else verdict
+                if held.code:
+                    return replace(held, writes=writes)
             if verdict.decision == Decision.ASK:
                 # Approved, the line runs outside, where nothing holds the `pkill`.
                 more = tuple(p for p in stops if p not in verdict.asked)
                 verdict = replace(verdict, asked=(*verdict.asked, *more))
             return verdict
         return self._subagent(result)
+
+    def _only_writes(
+        self, verdict: Verdict, result: Classification, stops: tuple[Part, ...]
+    ) -> tuple[Part, ...]:
+        """The parts asked about, if nothing would be asked about but variables where the mode
+        allows writes. The step after reading is then writing, and not everything at once."""
+        relaxed = self._orchestrator(result, held=stops, write=Decision.ALLOW)
+        if relaxed.decision == Decision.REFUSE:
+            return ()
+        if any(p.flags or not is_assignment(p) for p in relaxed.asked):
+            return ()
+        return tuple(p for p in verdict.asked if p not in relaxed.asked)
 
     def check_call(self, tool: str, args: dict[str, Any]) -> Verdict | None:
         """The decision for a tool call; None if the policy has nothing to say about it."""
@@ -662,7 +753,7 @@ class Gate:
             if targets.foreign:
                 more = len(targets.foreign) - 1
                 reason = (
-                    f"`{_shorten(part.text)}` would stop a program that the agent did not start "
+                    f"`{shorten(part.text)}` would stop a program that the agent did not start "
                     f"in this session: {targets.foreign[0]}" + (f" and {more} more" if more else "")
                 )
                 return Verdict(
@@ -680,7 +771,7 @@ class Gate:
         return Verdict(
             decision,
             part=stops[0],
-            reason=f"`{_shorten(stops[0].text)}` stops a program that the agent started",
+            reason=f"`{shorten(stops[0].text)}` stops a program that the agent started",
             classification=result,
             asked=stops if decision == Decision.ASK else (),
             outside=True,
@@ -710,7 +801,8 @@ class Gate:
                     return None
                 if part.remote.paths and any(p.rule == "cd" for p in result.parts):
                     return None  # the paths are relative to a directory that is not followed here
-                if not self._is_installed(part.remote.program):
+                programs = {part.remote.program, *re.findall(r"^timeout\b", part.text)}
+                if not all(map(self._is_installed, programs)):
                     return None
                 if not all(map(self._may_fill, part.remote.paths)):
                     return None
@@ -726,7 +818,7 @@ class Gate:
         if found is None:
             return None
         program = found.remote.program
-        reason = f"`{_shorten(found.text)}` uses the login of `{program}`"
+        reason = f"`{shorten(found.text)}` uses the login of `{program}`"
         if not asked:
             return Verdict(
                 Decision.ALLOW, part=found, reason=reason, classification=result, outside=True
@@ -790,7 +882,7 @@ class Gate:
         plain = plain and not any(p.script for p in result.parts)
         if plain and not re.search(r"[$`]|[<>]\(", result.command):
             return replace(verdict, outside=True)
-        reason = f"`{_shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"
+        reason = f"`{shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"
         return replace(
             verdict,
             decision=Decision.ASK,
@@ -828,6 +920,10 @@ class Gate:
                 wants -= {NETWORK}
             elif NETWORK not in wants:
                 wants |= {REGISTRIES}
+        if any(p.installs for p in code) and NETWORK not in wants:
+            wants |= {REGISTRIES}
+        if NETWORK in wants and self.policy.access.asks_registries(verdict.own_code):
+            wants = wants - {NETWORK} | {REGISTRIES}
         wants -= verdict.access
         if OUTSIDE in wants:
             wants = frozenset({OUTSIDE})
@@ -892,18 +988,21 @@ class Gate:
         root = os.path.normpath(self.workspace)
         inside = absolute == root or absolute.startswith(root + "/")
         # A workspace may itself be below /tmp; what is in it is not temporary.
-        temporary = not inside and any(
+        holds_workspace = root.startswith(absolute.rstrip("/") + "/")
+        temporary = not (inside or holds_workspace) and any(
             absolute.startswith(d + "/") for d in self.policy.tables.temp_dirs
         )
-        effect = Effect.WRITE if temporary else Effect.DESTRUCTIVE
-        part = Part(f"delete {path}", effect, "delete")
+        ephemeral = self._zones.is_ephemeral(absolute)
+        effect = Effect.WRITE if temporary or ephemeral else Effect.DESTRUCTIVE
+        part = Part(f"delete {path}", effect, "delete", ephemeral=ephemeral)
         reason = _describe(part)
         if self.setting is None:
             return Verdict(Decision.REFUSE, part=part, reason=reason + ".")
-        decision = self.policy.orchestrator[self.setting][effect.value]
+        decision = self.policy.orchestrator[self.setting][part.rows[0]]
         if decision == Decision.REFUSE:
             reason += f", which is refused in a `{self.setting}` run."
-        marker = effect.value if self.setting == "liberal" and not temporary else None
+        found = self.setting == "liberal" and effect == Effect.DESTRUCTIVE
+        marker = effect.value if found else None
         return Verdict(decision, part=part, reason=reason, marker=marker, asked=(part,))
 
     def check_file(self, path: str) -> Verdict | None:
@@ -956,20 +1055,32 @@ class Gate:
             for guarded in self.policy.protected
         )
 
-    def _orchestrator(self, result: Classification, held: tuple[Part, ...] = ()) -> Verdict:
+    def _orchestrator(
+        self,
+        result: Classification,
+        held: tuple[Part, ...] = (),
+        write: Decision | None = None,
+    ) -> Verdict:
         """`held` are parts that stop programs, in a line where the sandbox only lets them reach
-        what the line itself starts."""
+        what the line itself starts. `write` takes the place of what the mode says about writes."""
         row = self.policy.orchestrator[self.setting]
+        if write is not None:
+            row = {**row, Effect.WRITE.value: write}
         decision, part = Decision.ALLOW, None
         asked: list[Part] = []
         rules = self.policy.access
         for candidate in result.parts:
             effect = candidate.effect
-            if self.contained and effect == Effect.UNKNOWN and rules.is_installer(candidate):
+            if (
+                self.contained
+                and effect == Effect.UNKNOWN
+                and (candidate.held or rules.is_installer(candidate))
+            ):
                 effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
             if candidate in held:
                 effect = Effect.WRITE
-            rows = candidate.rows if candidate.remote else (effect.value,)
+            plain = effect == candidate.effect  # not judged as another class above
+            rows = candidate.rows if plain or candidate.remote else (effect.value,)
             for key in (*rows, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
                 uses_network = self.contained and rules.uses_network(candidate)
@@ -1016,7 +1127,7 @@ class Gate:
             and rules.uses_network(part)
             and (row[part.effect.value] != Decision.ASK)
         ):
-            reason = f"`{_shorten(part.text)}` uses the network"
+            reason = f"`{shorten(part.text)}` uses the network"
         if decision == Decision.REFUSE:
             reason += f", which is refused in a `{self.setting}` run."
         return Verdict(
