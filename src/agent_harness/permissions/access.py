@@ -23,9 +23,10 @@ NETWORK = "network"
 # The credential files of the workspace, not those in the home directory.
 CREDENTIALS = "credentials"
 OUTSIDE = "outside"
+# Package registries and hosts for downloads, through the gateway. The agent cannot ask for it.
+REGISTRIES = "registries"
 ACCESS = (NETWORK, CREDENTIALS, OUTSIDE)
 
-_ASSIGNMENT = re.compile(r"(?:^|[\s;&|({\"'])[A-Za-z_]\w*\+?=")
 _NEW_FILE = re.compile(r"\d*&?>(?!>)")
 
 
@@ -34,21 +35,40 @@ class AccessRules:
     network: tuple[str, ...] = ()
     installers: dict[str, frozenset[str]] = field(default_factory=dict)
     repeatable: tuple[str, ...] = ()
+    # What the gateway lets through: hosts of registries, hosts that only serve downloads, and
+    # patterns for the paths to which a POST only asks something.
+    registries: tuple[str, ...] = ()
+    downloads: tuple[str, ...] = ()
+    posts: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AccessRules:
-        extra = set(data) - {"network", "installers", "repeatable"}
+        extra = set(data) - {"network", "installers", "repeatable", "gateway"}
         if extra:
             raise ValueError(f"access: unknown keys {sorted(extra)}")
+        gateway = data.get("gateway") or {}
+        if extra := set(gateway) - {"registries", "downloads", "posts"}:
+            raise ValueError(f"access.gateway: unknown keys {sorted(extra)}")
+        hosts = [*(gateway.get("registries") or ()), *(gateway.get("downloads") or ())]
+        for host in hosts:
+            # A name that stands for many would include some that anybody can rent.
+            if not isinstance(host, str) or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
+                raise ValueError(f"access.gateway: {host!r} is not the exact name of a host")
         return cls(
             network=tuple(data.get("network") or ()),
             installers={k: frozenset(v or ()) for k, v in (data.get("installers") or {}).items()},
             repeatable=tuple(data.get("repeatable") or ()),
+            registries=tuple(gateway.get("registries") or ()),
+            downloads=tuple(gateway.get("downloads") or ()),
+            posts=tuple(gateway.get("posts") or ()),
         )
 
     def is_installer(self, part: Part) -> bool:
         """The text itself is compared, so an assignment or a wrapper in front, an argument
-        that is not literal and an option that is not listed all make it an ordinary command."""
+        that is not literal and an option that is not listed all make it an ordinary command.
+        A lookup (`npm view`) was compared by the classifier, which knows the value of `$p`."""
+        if part.lookup:
+            return True
         try:
             words = shlex.split(part.text)
         except ValueError:
@@ -121,11 +141,6 @@ def only_scripts(result: Classification) -> bool:
     return bool(code) and all(p.script for p in code)
 
 
-def sets_variables(result: Classification) -> bool:
-    """Whether the line may set a variable (an index address, say) for the commands in it."""
-    return bool(_ASSIGNMENT.search(result.command))
-
-
 def keys_of(parts: Iterable[Part]) -> tuple[str, ...]:
     """The names by which access is remembered; empty if a part has none."""
     keys = ["" if p.once else p.key or "" for p in parts]
@@ -136,10 +151,11 @@ def describe_access(access: Iterable[str]) -> str:
     """For a sentence: `the network and the workspace's credential files`."""
     names = {
         NETWORK: "the network",
+        REGISTRIES: "the package registries, with your logins for them",
         CREDENTIALS: "the workspace's credential files",
         OUTSIDE: "to run outside the sandbox",
     }
-    return " and ".join(names[a] for a in ACCESS if a in set(access))
+    return " and ".join(names[a] for a in (*ACCESS, REGISTRIES) if a in set(access))
 
 
 def consequences(access: frozenset[str]) -> str:
@@ -148,6 +164,16 @@ def consequences(access: frozenset[str]) -> str:
         return "There the command can read and change everything that you can."
     if {NETWORK, CREDENTIALS} <= access:
         return "With both, the code it runs could send the credentials anywhere."
+    if {REGISTRIES, CREDENTIALS} <= access:
+        return (
+            "With both, the code it runs could put the credentials into a request to a package "
+            "registry or download host."
+        )
+    if REGISTRIES in access:
+        return (
+            "The code it runs could load what you may load there, but not publish. It cannot see "
+            "the logins, read the credential files or write outside the workspace."
+        )
     if CREDENTIALS in access:
         return (
             "It can reach servers on this machine but no others. What it prints goes to the "

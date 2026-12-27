@@ -194,8 +194,15 @@ Without a sandbox accepted scripts run too, but one that reads such a file is as
 
 Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`) also run in the sandbox: no network
 except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
-are asked whether it may run again with it, once or for the session. `npm ci`, `uv sync` and similar get the network
-without a question, but no credentials. Which commands get what is in the section `access` of `commands.yaml`.
+are asked whether it may run again with it, once or for the session. Which commands get what is in the section `access` of `commands.yaml`.
+
+Commands that install or look up packages (`npm ci`, `pnpm install`, `uv sync`, `npm view`, `npm audit`) run without a question and reach
+the package registries through a gateway of the harness, which adds your login for a private registry. The command never sees the login. The gateway only
+lets it read, so nothing is published, and it refuses hosts that are not a public registry, a registry in your own settings (`~/.npmrc`,
+`uv.toml`), or on a list of download hosts such as `github.com`. You are asked for any other host by name. If a file of the project
+names a login of yours (`_authToken=${CORP_TOKEN}`), you are asked once whether to send it to that host; the answer
+is kept in `~/.config/agent-harness/registry-logins.json`. A settings file with a login written out in it is hidden from commands, and
+they get a copy without the login; your file is not changed.
 
 What the harness knows about programs that work with a service elsewhere comes from plugins; `gh` and `hf` have one. Commands that
 only look something up run without a question and with the login of the tool, outside the sandbox, and `hf download` does where the
@@ -329,7 +336,9 @@ permissions setting takes the place of the mode: `strict` refuses `unknown` and 
 commands and tells the model why; `liberal` runs and records them, and is offered only
 inside a sandbox, where it is the default. Credentials are refused in both.
 
-The sandbox is the operating system's own: `sandbox-exec` on macOS, `bwrap` (bubblewrap) on Linux.
+The sandbox is the operating system's own: `sandbox-exec` on macOS, `bwrap` (bubblewrap) on Linux, from Ubuntu 22.04 on.
+Ubuntu 24.04 does not let `bwrap` make its namespaces until its AppArmor profile is active: install `apparmor-profiles`, copy
+`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/` and reload AppArmor. Later releases have it active.
 Commands can write to the workspace and to `$TMPDIR` only, cannot read
 credential files, and have no network unless you pass `--network`; install a project's dependencies
 before the run. Where no sandbox works, the run stops unless you pass `--no-sandbox`, which runs on

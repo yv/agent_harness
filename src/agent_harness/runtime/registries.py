@@ -1,0 +1,364 @@
+"""What one command in the sandbox gets to work with package registries.
+
+Two things, both made anew for each command and gone after it: copies of settings files without
+the logins in them, and a route through the gateway. They are in a directory that only this command
+can read. The real files are never changed. Design: proposals/registry_logins_concept.md.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import tempfile
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import certifi
+
+from agent_harness.permissions.access import AccessRules
+from agent_harness.permissions.registries import (
+    ADDRESS_VARIABLES,
+    HOME_FILES,
+    NPMRC,
+    PIP,
+    UV,
+    YARN,
+    Reach,
+    Settings,
+    SettingsError,
+    cleaned,
+    expand,
+    has_secret,
+    kind_of,
+    merged_npmrc,
+    merged_pip,
+    merged_uv,
+    parse_toml,
+    read_general,
+    read_pyproject,
+    read_settings,
+    read_variables,
+    uv_settings,
+    without_logins,
+)
+from agent_harness.runtime.gateway import Gateway, Route
+
+logger = logging.getLogger(__name__)
+
+# Which variable names the copy for the tool.
+_COPIES = {
+    NPMRC: ("npm_config_userconfig", "npmrc"),
+    PIP: ("PIP_CONFIG_FILE", "pip.conf"),
+    UV: ("UV_CONFIG_FILE", "uv.toml"),
+}
+_PROJECT_FILES = {".npmrc", "uv.toml", "pyproject.toml"}
+_CAFILE = re.compile(r"^\s*cafile\s*=\s*[\"']?(.+?)[\"']?\s*$", re.MULTILINE)
+# In place of a login that the gateway holds, so that `${NPM_TOKEN}` still has a value.
+HELD = "held-by-the-harness"
+
+
+@dataclass
+class Prepared:
+    """For one command: the directory with its files, and its route if it has one."""
+
+    # Sourced by the shell before the command. Not on the command line, which others can see.
+    directory: str = ""
+    route: Route | None = None
+
+    @property
+    def prefix(self) -> str:
+        return f". {shlex.quote(f'{self.directory}/env')}\n" if self.directory else ""
+
+
+@dataclass
+class _Found:
+    settings: Settings = field(default_factory=Settings)
+    # The copies, by the kind of file.
+    copies: dict[str, str] = field(default_factory=dict)
+    authorities: list[str] = field(default_factory=list)
+
+
+class LoginStore:
+    """Which login of the user a project may use, as the user answered. Not in the workspace."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def _read(self) -> dict[str, list[list[str]]]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as error:
+            logger.warning("cannot read %s: %s", self.path, error)
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def allowed(self, project: str) -> frozenset[Reach]:
+        entries = self._read().get(project)
+        return frozenset(
+            Reach(e[0], e[1])
+            for e in (entries if isinstance(entries, list) else [])
+            if isinstance(e, list) and len(e) == 2 and all(isinstance(x, str) and x for x in e)
+        )
+
+    def allow(self, project: str, reaches: Iterable[Reach]) -> None:
+        data = self._read()
+        both = self.allowed(project) | {r for r in reaches if r.variable}
+        data[project] = sorted([r.host, r.variable] for r in both)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        temporary.chmod(0o600)
+        temporary.replace(self.path)
+
+
+def _unusable(problem: str) -> str:
+    """A copy that uv refuses to read, and shows. Other package managers are not affected."""
+    return f"Not usable in the sandbox: {' '.join(problem.split())}\n"
+
+
+class Registries:
+    """The registries of a session: one workspace, one home directory, one gateway."""
+
+    def __init__(
+        self,
+        workspace: str | Path,
+        rules: AccessRules,
+        *,
+        env: Mapping[str, str],
+        store: LoginStore,
+        home: Path | None = None,
+        skip_dirs: frozenset[str] = frozenset(),
+        gateway: Gateway | None = None,
+    ) -> None:
+        self.workspace = os.path.realpath(workspace)
+        self.rules = rules
+        self.env = dict(env)
+        self.store = store
+        self.home = home or Path.home()
+        self.gateway = gateway or Gateway(self.env)
+        self._projects = self._project_files(skip_dirs)
+
+    def _project_files(self, skip_dirs: frozenset[str]) -> list[str]:
+        # In each directory `uv.toml` before `pyproject.toml`, as it wins.
+        found = [f"{self.workspace}/{name}" for name in sorted(_PROJECT_FILES, reverse=True)]
+        scanned = 0
+        for directory, names, files in os.walk(self.workspace):
+            names[:] = sorted(n for n in names if n not in skip_dirs)
+            found += [
+                f"{directory}/{n}" for n in sorted(files, reverse=True) if n in _PROJECT_FILES
+            ]
+            scanned += len(names) + len(files)
+            if scanned > 200_000:
+                break
+        return list(dict.fromkeys(found))
+
+    def _find(self) -> _Found:
+        """Read the files as they are now. Raises SettingsError with the name of the file."""
+        out = _Found()
+        texts: dict[str, list[tuple[str, str]]] = {NPMRC: [], PIP: [], UV: []}
+        hidden: set[str] = set()
+
+        def read(path: str, kind: str, home: bool) -> tuple[str, str] | None:
+            shown = path.replace(str(self.home), "~", 1) if home else path
+            try:
+                text = Path(path).read_text(encoding="utf-8")
+                secret = has_secret(kind, text)
+                if secret:
+                    hidden.add(kind)
+                read_settings(out.settings, kind, text, self.env, home=home)
+                copy = cleaned(kind, text)
+            except FileNotFoundError:
+                return None
+            except (OSError, UnicodeDecodeError, SettingsError) as error:
+                raise SettingsError(f"{shown} cannot be used: {error}") from None
+            if home and kind == NPMRC:
+                out.authorities += [expand(p, self.env) for p in _CAFILE.findall(text)]
+            return (shown, copy) if home or secret else None
+
+        for kind, paths in HOME_FILES.items():
+            for name in paths:
+                if found := read(str(self.home / name[2:]), kind, True):
+                    texts[kind].append(found)
+        projects: list[tuple[str, str]] = []
+        for path in self._projects:
+            if path.endswith("/pyproject.toml"):
+                try:
+                    read_pyproject(out.settings, Path(path).read_text("utf-8"), self.env)
+                except (OSError, UnicodeDecodeError, SettingsError):
+                    pass  # uv says what is wrong with it
+                continue
+            kind = kind_of(path)
+            if kind in (None, YARN):
+                continue
+            found = read(path, kind, False)
+            # Those of uv are put together in `_uv_copy`.
+            if found and kind == NPMRC:
+                projects.append(found)
+        read_variables(out.settings, self.env)
+        read_general(out.settings, self.home)
+        for kind in hidden:
+            if kind == NPMRC:
+                try:
+                    merged = merged_npmrc(projects)
+                except SettingsError as error:
+                    names = ", ".join(name for name, _ in projects)
+                    raise SettingsError(f"{names} cannot be used together: {error}") from None
+                out.copies[kind] = "\n".join([*(t for _, t in texts[kind]), merged])
+            elif kind == UV:
+                out.copies[kind] = self._uv_copy()
+            elif texts.get(kind):
+                out.copies[kind] = merged_pip(t for _, t in texts[kind])
+        return out
+
+    def _uv_copy(self) -> str:
+        """uv's settings of the project and of the user in one file. Which directory's settings uv
+        would take is not known here, so those of the project have to be the same."""
+        found: dict[str, dict] = {}
+        for path in self._projects:
+            directory, name = os.path.split(path)
+            # `uv.toml` comes first, and replaces what `pyproject.toml` next to it says.
+            if name == ".npmrc" or directory in found:
+                continue
+            try:
+                text = Path(path).read_text(encoding="utf-8")
+                settings = uv_settings(text, pyproject=name == "pyproject.toml")
+            except FileNotFoundError:
+                continue
+            except (OSError, UnicodeDecodeError, SettingsError) as error:
+                return _unusable(f"{path} cannot be used: {error}")
+            if settings or name == "uv.toml":
+                found[directory] = settings
+        kinds = [s for i, s in enumerate(found.values()) if s not in list(found.values())[:i]]
+        if len(kinds) > 1:
+            names = ", ".join(sorted(found))
+            return _unusable(f"the settings of uv in {names} differ, and a login is involved")
+        try:
+            user = parse_toml((self.home / HOME_FILES[UV][0][2:]).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            user = {}
+        return merged_uv(kinds[0] if kinds else {}, user)
+
+    def _route(self, settings: Settings, reach: frozenset[Reach]) -> Route:
+        approved = reach | self.store.allowed(self.workspace)
+        downloads = frozenset(self.rules.downloads)
+        logins, pending = [], {}
+        for login in settings.logins:
+            wanted = Reach(login.host, login.variable)
+            if login.home or not login.variable or wanted in approved:
+                logins.append(login)
+            elif login.host not in downloads:
+                pending.setdefault(login.host, wanted)
+        named = settings.home_hosts | {r.host for r in approved}
+        return Route(
+            registries=frozenset(self.rules.registries) | (named - downloads),
+            downloads=downloads,
+            logins=tuple(logins),
+            pending=pending,
+            posts=tuple(re.compile(p) for p in self.rules.posts),
+        )
+
+    def _proxy_variables(
+        self, address: str, directory: str, settings: Settings, own_loopback: bool
+    ) -> dict[str, str]:
+        bundle, own = f"{directory}/authorities.pem", f"{directory}/gateway.pem"
+        # A registry on this machine is asked directly, unless it needs a login or the command, with
+        # a loopback of its own, does not reach it.
+        hosts = {entry.host for entry in settings.logins}
+        if own_loopback:
+            hosts |= settings.home_hosts
+        local = any(host.split(":")[0] in ("localhost", "127.0.0.1") for host in hosts)
+        direct = "" if local else "localhost,127.0.0.1,::1"
+        out = {
+            **dict.fromkeys(("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"), address),
+            **dict.fromkeys(("NO_PROXY", "no_proxy", "npm_config_noproxy"), direct),
+            # What a file says about a proxy or certificates is for the gateway.
+            "npm_config_proxy": address,
+            "npm_config_https_proxy": address,
+            "npm_config_cafile": bundle,
+            "NODE_EXTRA_CA_CERTS": own,
+            # For install scripts that call `fetch`. Node 22 warns about it in every program.
+            "NODE_USE_ENV_PROXY": "1",
+            "NODE_NO_WARNINGS": "1",
+            **dict.fromkeys(
+                ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT"), bundle
+            ),
+            "GIT_SSL_CAINFO": bundle,
+            # The certificates of the system do not include this one. The other name is that of
+            # older versions of uv; newer ones print a warning about it.
+            "UV_SYSTEM_CERTS": "false",
+            **({"UV_NATIVE_TLS": "false"} if "UV_NATIVE_TLS" in self.env else {}),
+            # `sharp` calls `brew` while it installs, and nobody should be asked about this host.
+            "HOMEBREW_NO_ANALYTICS": "1",
+            # These are off in a sandbox without any network, where waiting has no use.
+            "npm_config_fetch_retries": "2",
+            "UV_HTTP_RETRIES": "3",
+        }
+        for login in settings.logins:
+            out |= dict.fromkeys(login.variable.split(), HELD)
+        for name in ADDRESS_VARIABLES:
+            if name in self.env:
+                out[name] = without_logins(expand(self.env[name], self.env))
+        return out
+
+    @contextmanager
+    def prepare(
+        self,
+        parent: str,
+        *,
+        routed: bool = False,
+        reach: frozenset[Reach] = frozenset(),
+        own_loopback: bool = False,
+    ) -> Iterator[Prepared]:
+        """The files and the route for one command, in a new directory below `parent`. With
+        `own_loopback` the command reaches the gateway through a socket in there. Raises
+        SettingsError if a command with a route would work with other settings than the user's."""
+        try:
+            found = self._find()
+        except SettingsError:
+            if routed:
+                raise
+            found = _Found()
+        if not routed and not found.copies:
+            yield Prepared()
+            return
+        directory = tempfile.mkdtemp(dir=parent)
+        try:
+            variables: dict[str, str] = {}
+            for kind, text in found.copies.items():
+                variable, name = _COPIES[kind]
+                Path(directory, name).write_text(text, encoding="utf-8")
+                variables[variable] = f"{directory}/{name}"
+            if not routed:
+                self._write(directory, variables)
+                yield Prepared(directory)
+                return
+            for file in found.authorities:
+                try:
+                    self.gateway.trust(os.path.expanduser(file))
+                except OSError as error:
+                    raise SettingsError(f"the cafile {file} cannot be used: {error}") from None
+            certificate = self.gateway.certificate
+            Path(directory, "gateway.pem").write_bytes(certificate)
+            Path(directory, "authorities.pem").write_bytes(
+                Path(certifi.where()).read_bytes() + b"\n" + certificate
+            )
+            route = self._route(found.settings, reach)
+            with self.gateway.open(route, directory if own_loopback else "") as address:
+                variables |= self._proxy_variables(address, directory, found.settings, own_loopback)
+                self._write(directory, variables)
+                yield Prepared(directory, route)
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    @staticmethod
+    def _write(directory: str, variables: Mapping[str, str]) -> None:
+        lines = [f"export {name}={shlex.quote(value)}\n" for name, value in variables.items()]
+        Path(directory, "env").write_text("".join(lines), encoding="utf-8")

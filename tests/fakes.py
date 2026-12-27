@@ -47,6 +47,8 @@ class OpenSandbox:
     """Stands in for a sandbox where one may not be available: it limits nothing."""
 
     name = "open"
+    routes = False
+    own_loopback = False
 
     def __init__(self, workspace: Path) -> None:
         self.limits = Limits(workspace=str(workspace.resolve()), tmp="/nonexistent")

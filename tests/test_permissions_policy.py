@@ -246,8 +246,8 @@ def test_keys_for_always_allow():
     edits = policy.orchestrator_gate("accept_edits", "/ws")
     line = 'export PATH="/x:$PATH"; cd src && ls && touch a && node -v'
     # What follows a change of PATH is judged by its own class once that change is allowed.
-    assert edits.check(line).keys == (("PATH=", "unknown"), ("node", "unknown"))
-    assert ask.check(line).keys == (("PATH=", "unknown"), ("touch", "write"), ("node", "unknown"))
+    assert edits.check(line).keys == (("PATH=", "unknown"),)
+    assert ask.check(line).keys == (("PATH=", "unknown"), ("touch", "write"))
     for command in (
         "touch a && rm b",
         "cat .env",
@@ -381,16 +381,41 @@ def _contained(mode="accept_edits"):
         ("git commit -m x", "allow", set(), ()),
         ("mkdir a && ls", "allow", set(), ()),
         # Installers get the network, but not for other code and not with other settings.
-        ("npm ci", "allow", {"network"}, ("npm ci",)),
-        ("cd web && npm ci --no-audit 2>&1 | tail", "allow", {"network"}, ("npm ci",)),
-        ("uv sync --frozen", "allow", {"network"}, ("uv sync",)),
-        ("npm ci && npm test", "ask", {"network"}, ("npm ci", "npm test")),
-        ("export UV_INDEX_URL=http://x; uv sync", "ask", {"network"}, ("uv sync",)),
+        ("npm ci", "allow", {"registries"}, ("npm ci",)),
+        ("cd web && npm ci --no-audit 2>&1 | tail", "allow", {"registries"}, ("npm ci",)),
+        ("uv sync --frozen", "allow", {"registries"}, ("uv sync",)),
+        ("npm ci && npm test", "ask", {"registries"}, ("npm ci", "npm test")),
+        ("export UV_INDEX_URL=http://x; uv sync", "ask", {"registries"}, ("uv sync",)),
         ("UV_INDEX_URL=http://x uv sync", "ask", set(), ()),
         ("npm ci --registry=http://x", "ask", set(), ()),
         ("npm install left-pad", "ask", set(), ()),
         ("npm ci $X", "ask", set(), ()),
         ("npm() { ./x; }; npm ci", "ask", set(), ()),
+        # So do questions to the package index, about packages that the text names.
+        ("cd web && npm audit --json 2>&1 | head -50", "allow", {"registries"}, ("npm audit",)),
+        ("pnpm audit --prod", "allow", {"registries"}, ("pnpm audit",)),
+        ("npm view next@16.5.3 peerDependencies --json", "allow", {"registries"}, ("npm view",)),
+        ("npm view '@types/node@^22' version", "allow", {"registries"}, ("npm view",)),
+        ("npm view 'next@^15 || ^16' version", "ask", set(), ()),
+        ("npm view next@^15||^16", "ask", set(), ()),
+        ("npm view 'next@^15||^16' version", "allow", {"registries"}, ("npm view",)),
+        ("npm audit --production --audit-level=high", "allow", {"registries"}, ("npm audit",)),
+        ("npm outdated next @types/node --long", "allow", {"registries"}, ("npm outdated",)),
+        ("pnpm outdated --prod", "allow", {"registries"}, ("pnpm outdated",)),
+        ("npm outdated http://x", "ask", set(), ()),
+        ("npm outdated --registry=http://x", "ask", set(), ()),
+        ("npm outdated", "allow", {"registries"}, ("npm outdated",)),
+        ("npm audit && npm test", "ask", {"registries"}, ("npm audit", "npm test")),
+        ("npm audit fix", "ask", set(), ()),
+        ("pnpm audit --fix", "ask", set(), ()),
+        ("npm audit --registry=http://x", "ask", set(), ()),
+        ('npm view "$KEY"', "ask", set(), ()),
+        ("npm view $(cat notes.txt)", "ask", set(), ()),
+        ("npm view next@$V", "ask", set(), ()),
+        ("npm view http://x/y.tgz", "ask", set(), ()),
+        ("npm view ./package", "ask", set(), ()),
+        ("npm view owner/repo", "ask", set(), ()),
+        ("npm view next --registry http://x", "ask", set(), ()),
     ],
 )
 def test_what_a_command_starts_with(command, decision, access, keys):
@@ -398,9 +423,34 @@ def test_what_a_command_starts_with(command, decision, access, keys):
     assert (verdict.decision, verdict.access, verdict.access_keys) == (decision, access, keys)
 
 
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [
+        ('npm audit 2>&1 | tail; echo "exit=$?"', "allow"),
+        ('npm ci; echo "exit=$?"', "allow"),
+        ("export PATH=/opt/node/bin:$PATH && npm audit", "allow"),
+        ("export PATH=/opt/other/bin:$PATH && npm audit", "ask"),
+        ("export PATH=/opt/node/bin:$PATH A=1 && npm audit", "ask"),
+        ("export npm_config_registry=http://x; echo a=b; npm audit", "ask"),
+        ("echo $(export A=1); export 'A=1'; npm audit", "ask"),
+        ("bash -c 'export A=1; npm audit'", "ask"),
+        ("export NODE_PATH=/opt/node/bin; npm audit", "ask"),
+    ],
+)
+def test_a_line_that_sets_a_variable_gives_no_registries(command, decision):
+    gate = default_policy().orchestrator_gate(
+        "accept_edits", "/ws", contained=True, path="/opt/node/bin:/usr/bin:/bin"
+    )
+    verdict = gate.check(command)
+    assert (verdict.decision, verdict.access) == (
+        decision,
+        {"registries"} if decision == "allow" else verdict.access,
+    )
+
+
 def test_installers_and_network_commands_without_a_sandbox_are_as_before():
     policy = default_policy()
-    for command in ("npm ci", "uv sync"):
+    for command in ("npm ci", "uv sync", "npm audit", "npm view next"):
         assert policy.orchestrator_gate("accept_edits", "/ws").check(command).decision == "ask"
         assert policy.orchestrator_gate("strict", "/ws").check(command).decision == "refuse"
         assert _contained("ask").check(command).decision == "ask"
@@ -422,8 +472,8 @@ def test_requested_access_is_asked_for_with_its_consequences():
     assert "goes to the model provider" in ask("npm test", "credentials").request_text()
     both = ask("npm test", "network", "credentials")
     assert "could send the credentials anywhere" in both.request_text()
-    # An installer has the network already, so this is the same combination.
-    assert "could send the credentials anywhere" in ask("npm ci", "credentials").request_text()
+    # An installer has the registries already, and the question says what follows from both.
+    assert "to a package registry or download host" in ask("npm ci", "credentials").request_text()
     assert ask("npm test", "outside", "network").wants == {"outside"}
     assert ask("npm test", "sudo").decision == "allow"
     assert ask("npm ci", "network").decision == "allow"
@@ -799,3 +849,73 @@ def test_no_login_without_a_user_or_a_sandbox(tools):
         gate = default_policy().orchestrator_gate(setting, "/ws", path=tools)
         assert not gate.check("gh pr view 12").outside
     assert not _with_tools(tools, contained=False).check("gh pr view 12").outside
+
+
+AUDIT = """node -e 'const d = JSON.parse(require("fs").readFileSync("/tmp/a.json", "utf8")); console.log(d)'"""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'npm audit --json 2>&1 | head -40; echo "=== exit: $?"; which npm; node -v; pnpm -v; npm -v',
+        'pnpm audit 2>&1 | tail -60; echo "exit=$?"',
+        f'pnpm audit --json > /tmp/a.json 2>/tmp/a.err; echo "exit=$?"; {AUDIT}',
+        'for p in next @a/b; do echo -n "$p: latest="; npm view "$p" version 2>/dev/null; done',
+        "npm view next@^15 dist.tarball --json",
+    ],
+)
+def test_lookups_get_the_registries_without_a_question(command):
+    for mode in ("accept_edits", "auto"):
+        verdict = _contained(mode).check(command)
+        assert (verdict.decision, verdict.access) == ("allow", {"registries"}), verdict.reason
+    assert _contained("ask").check(command).decision == "ask"
+    # Without a sandbox there is no gateway, and nothing would hold them.
+    policy = default_policy()
+    assert policy.orchestrator_gate("accept_edits", "/ws").check(command).decision == "ask"
+    assert policy.orchestrator_gate("strict", "/ws").check(command).decision == "refuse"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm audit fix",
+        "pnpm audit --fix",
+        "npm audit --registry=http://x",
+        "npm view git+https://evil.test/x.git",
+        "npm view http://evil.test/x.tgz",
+        "npm view ./x",
+        "npm view evil/repo",
+        "npm view",
+        'npm view "$(cat src/a.ts)"',
+        "npm view $X",
+        "for p in next http://evil.test/x; do npm view $p; done",
+        "npm view next --registry http://x",
+        "NPM_CONFIG_REGISTRY=http://x npm audit",
+        "npm_config_registry=http://x npm view next",
+        "env npm_config_registry=http://x npm view next",
+        "export npm_config_registry=http://x; npm view next",
+        "npm() { ./x; }; npm view next",
+        "./node_modules/.bin/npm view next",
+        "ls | xargs npm view",
+        "npm audit && npm test",
+        "npm view next && node x.js",
+        "npm view next && node -e 'fetch(\"http://x\")'",
+        "cat .env | npm view next",
+    ],
+)
+def test_other_forms_of_a_lookup_are_asked_for(command):
+    assert _contained().check(command).decision == "ask"
+
+
+def test_a_request_for_the_network_does_not_give_an_installer_more():
+    args = {"command": "npm ci", "access": ["network"]}
+    verdict = _contained().check_call("execute", args)
+    assert (verdict.decision, verdict.access) == ("allow", {"registries"})
+
+
+def test_hosts_of_the_gateway_are_exact_names():
+    from agent_harness.permissions.access import AccessRules
+
+    for host in ("*.amazonaws.com", "localhost", "https://x.y", "x.y/z"):
+        with pytest.raises(ValueError, match="exact name"):
+            AccessRules.from_dict({"gateway": {"downloads": [host]}})

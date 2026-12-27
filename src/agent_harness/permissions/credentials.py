@@ -23,6 +23,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from agent_harness.permissions.registries import HOME_FILES, SettingsError, has_secret, kind_of
+
 if TYPE_CHECKING:
     from agent_harness.permissions.classifier import Arg
 
@@ -86,6 +88,8 @@ class CredentialRules:
     # Files and directories in the home directory (`~/...`) that hold logins of other tools.
     logins: tuple[str, ...] = ()
     not_files: tuple[str, ...] = ()
+    # Files that may hold a login next to settings (`permissions.registries`).
+    settings: tuple[str, ...] = ()
     keyed: tuple[str, ...] = ()
     variables: tuple[str, ...] = ()
     skip_dirs: frozenset[str] = frozenset()
@@ -102,6 +106,7 @@ class CredentialRules:
             files=tuple(data.get("files") or ()),
             logins=tuple(data.get("logins") or ()),
             not_files=tuple(data.get("not_files") or ()),
+            settings=tuple(data.get("settings") or ()),
             keyed=tuple(data.get("keyed") or ()),
             variables=tuple(data.get("variables") or ()),
             skip_dirs=frozenset(data.get("skip_dirs") or ()),
@@ -113,6 +118,9 @@ class CredentialRules:
     def is_file(self, path: str) -> bool:
         """True if `path` (absolute, or as written) names a credential file."""
         return self._matches(path, self.files) and not self._matches(path, self.not_files)
+
+    def is_settings(self, path: str) -> bool:
+        return self._matches(path, self.settings)
 
     def is_keyed(self, path: str) -> bool:
         return self._matches(path, self.keyed)
@@ -144,19 +152,37 @@ class CredentialRules:
 # --- finding the sources that exist --------------------------------------------------------
 
 
+def _holds_login(path: str) -> bool:
+    """Whether a login is written out in a file of settings. One that cannot be read counts."""
+    kind = kind_of(path)
+    if kind is None:
+        return False
+    try:
+        return has_secret(kind, Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError, SettingsError):
+        return True
+
+
 def find_credentials(
     workspace: str | Path, rules: CredentialRules, home: str | Path | None = None
 ) -> CredentialSources:
     """The credential files below `workspace`, and the usual ones in the home directory.
 
     Directories of installed packages are skipped: the certificates in them are not secrets.
+    Files of settings are only among them while a login is written out in them.
     """
+
+    def counts(path: str) -> bool:
+        return _holds_login(path) if rules.is_settings(path) else rules.is_file(path)
+
     root = os.path.realpath(workspace)
     found: list[str] = []
     scanned = 0
     for directory, names, files in os.walk(root):
         names[:] = [n for n in names if n not in rules.skip_dirs]
-        found += [p for name in files if rules.is_file(p := os.path.join(directory, name))]
+        found += [p for name in files if counts(p := os.path.join(directory, name))]
         scanned += len(names) + len(files)
         if scanned > MAX_SCANNED_ENTRIES:
             logger.warning(
@@ -172,9 +198,15 @@ def find_credentials(
         candidates = [
             c for p in rules.files if p.startswith("~/") for c in _files_matching(base, p[2:])
         ]
+        candidates += [
+            path
+            for names in HOME_FILES.values()
+            for n in names
+            if counts(str(path := base / n[2:]))
+        ]
         for directory in (base, base / ".ssh"):
             try:
-                candidates += [e for e in directory.iterdir() if rules.is_file(str(e))]
+                candidates += [e for e in directory.iterdir() if counts(str(e))]
             except OSError:
                 continue
         found += [os.path.realpath(c) for c in candidates if c.is_file()]
@@ -636,7 +668,7 @@ class ExposureRules:
                 continue  # a directory: `credentials/`
             # A path pattern (`/proc/*/environ`) needs the directory too.
             full = resolve(replace(arg, value=candidate, text=candidate)) or [candidate]
-            if any(self.rules.is_file(p) for p in (candidate, *full)):
+            if any(self.rules.is_file(p) or p in self.sources.paths for p in (candidate, *full)):
                 return [self.file(full[0], candidate)]
         return []
 

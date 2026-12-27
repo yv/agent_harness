@@ -25,6 +25,7 @@ from agent_harness.permissions.access import (
     ACCESS,
     NETWORK,
     OUTSIDE,
+    REGISTRIES,
     AccessRules,
     calls_directly,
     consequences,
@@ -32,7 +33,6 @@ from agent_harness.permissions.access import (
     is_assignment,
     keys_of,
     runs_code,
-    sets_variables,
 )
 from agent_harness.permissions.classifier import (
     GIT_CONFIG,
@@ -131,6 +131,11 @@ def mcp_servers_file() -> Path:
     """The user's MCP servers. An entry is a program that the harness starts outside the
     sandbox, so this file is protected like the policy itself."""
     return user_policy_file().with_name("mcp.json")
+
+
+def registry_logins_file() -> Path:
+    """Which project may use which login of the user for a package registry."""
+    return user_policy_file().with_name("registry-logins.json")
 
 
 def user_plugins_directory() -> Path:
@@ -801,7 +806,8 @@ class Gate:
         """The sandbox for a line whose code the mode runs without a question.
 
         The limits hold for the line as a whole. So an installer gets the network by itself
-        only if nothing else in the line runs code or sets a variable.
+        only if nothing else in the line runs code or sets a variable (`assigns_new`). An accepted script that
+        only reads may stand next to it: nothing in its text could use a network.
         """
         code = tuple(p for p in result.parts if runs_code(p))
         if not code or (result.effect == Effect.READ and not requested):
@@ -812,11 +818,16 @@ class Gate:
         verdict = replace(verdict, code=code)
         wants = requested
         if any(self.policy.access.is_installer(p) for p in code):
-            alone = all(self.policy.access.is_installer(p) for p in code)
-            if alone and not sets_variables(result):
-                verdict = replace(verdict, access=frozenset({NETWORK}))
-            else:
-                wants |= {NETWORK}
+            alone = all(
+                self.policy.access.is_installer(p) or (p.script and p.effect == Effect.READ)
+                for p in code
+            )
+            if alone and not result.assigns_new:
+                verdict = replace(verdict, access=frozenset({REGISTRIES}))
+                # Enough for what an installer is known to do. Any other host is asked for by name.
+                wants -= {NETWORK}
+            elif NETWORK not in wants:
+                wants |= {REGISTRIES}
         wants -= verdict.access
         if OUTSIDE in wants:
             wants = frozenset({OUTSIDE})
@@ -847,7 +858,8 @@ class Gate:
         absolute = self._absolute(path)
         rules = self.policy.tables.credentials
         # The name as given, and the file behind a symbolic link.
-        if not any(rules.is_file(p) for p in (absolute, os.path.realpath(absolute))):
+        names = (absolute, os.path.realpath(absolute))
+        if not any(rules.is_file(p) or p in self.credentials.paths for p in names):
             return None
         return self._exposed(f"reading `{path}`", self._exposure_rules.file(absolute, path))
 
@@ -1130,6 +1142,7 @@ def load_policy(user_file: Path | None = None, plugins: tuple[Plugin, ...] | Non
             raise PolicyError(f"{POLICY_PATH}: subagents.{name}: '{profile}' is not in {PROFILES}")
 
     protected = [TABLES_PATH, POLICY_PATH, SCRIPTS_PATH, user_policy_file(), mcp_servers_file()]
+    protected.append(registry_logins_file())
     protected.append(user_plugins_directory())
     user: dict[str, Any] = {}
     if user_file is not None and user_file.is_file():

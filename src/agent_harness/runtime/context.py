@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,10 +20,12 @@ from agent_harness.permissions import (
     Policy,
     default_policy,
     find_credentials,
+    registry_logins_file,
 )
 from agent_harness.runtime.observer import Observer
 from agent_harness.runtime.permissions import Approver, SessionMode
 from agent_harness.runtime.processes import OwnProcesses
+from agent_harness.runtime.registries import LoginStore, Registries
 from agent_harness.runtime.sandbox import Sandbox, make_sandbox
 from agent_harness.trace import TraceRecorder, state_dir
 
@@ -63,6 +66,17 @@ def session_sandbox(
     )
 
 
+def session_registries(policy: Policy, cwd: Path | str, env: Mapping[str, str]) -> Registries:
+    """The package registries for the commands of an interactive session."""
+    return Registries(
+        cwd,
+        policy.access,
+        env=env,
+        store=LoginStore(registry_logins_file()),
+        skip_dirs=policy.tables.credentials.skip_dirs,
+    )
+
+
 @dataclass
 class HarnessContext:
     bundle: Bundle
@@ -81,6 +95,8 @@ class HarnessContext:
     credentials: CredentialSources = NO_CREDENTIALS
     # The sandbox for shell commands; None if they run directly on the machine.
     sandbox: Sandbox | None = None
+    # Its way to package registries, in an interactive session.
+    registries: Registries | None = None
     # The user of an interactive session, for questions while a command runs.
     approver: Approver | None = None
     # The session's mode, where the user can change it during a turn.

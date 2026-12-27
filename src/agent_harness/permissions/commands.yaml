@@ -18,6 +18,9 @@
 #   subcommands   NAME: entry. The first argument selects the entry; a name that is not listed
 #                 is unknown
 #   skip_options  options that may stand before the subcommand
+#   lookup        a question to a package registry, which goes through the gateway without being
+#                 asked for if every argument has this form: `options`, and patterns for the `first`
+#                 word and the `others`; `bare` if it needs no word
 #
 # A command with `options`, `patterns`, `with_args` or `max_args` is unknown as soon as one
 # argument could be an option the classifier cannot see (a variable, a glob starting with `*`).
@@ -47,6 +50,8 @@ null_targets: [/dev/null, /dev/stdout, /dev/stderr, /dev/tty]
 #   not_files     exceptions: files without a secret in them
 #   keyed         files of NAME=value lines, where `cut -d= -f1` hides the values
 #   variables     names of credential variables
+#   settings      files that may hold a login next to settings. They count only while a login is
+#                 written out in them; one that names a variable (`${NPM_TOKEN}`) is no secret
 #   skip_dirs     directories of installed packages, not searched for credential files
 #   no_content    commands that do not print the content of a file given to them
 #   silent        commands that do not print the value of a variable given to them either
@@ -113,6 +118,7 @@ credentials:
     - "~/.cursor/projects/*/mcp-auth.json"
     - "~/.copilot/mcp-oauth-config/*"
     - "~/.copilot/mcp-secrets/*"
+    - "~/.local/share/uv/credentials/*"
     - "~/.config/agent-harness/env"
     - "~/.config/agent-harness/oauth/oauth.sqlite3"
     - "/proc/*/environ"
@@ -129,6 +135,7 @@ credentials:
   not_files: [.env.example, .env.sample, .env.template, "*.pub"]
   keyed: [.env, ".env.*", .npmrc, "~/.aws/credentials", "~/.aws/config", "~/.config/agent-harness/env"]
   variables: ["*KEY*", "*TOKEN*", "*SECRET*", "*PASSWORD*"]
+  settings: [.npmrc, pip.conf, uv.toml, .yarnrc.yml, "~/.config/pnpm/*", "~/Library/Preferences/pnpm/*"]
   skip_dirs: [.git, node_modules, .venv, venv, site-packages, __pycache__, .tox, .next]
   no_content:
     - echo
@@ -231,11 +238,11 @@ wrappers:
 shells: [bash, sh, zsh, dash]
 
 # Interpreters: a file inside the workspace is project code (write). Inline code is unknown, unless
-# its text passes the lists in scripts.yaml.
+# its text passes the lists in scripts.yaml. `read_options` alone only print something.
 interpreters:
-  python: {inline: [-c], skip_options: [-u, -B, -O, -q, -I, -s, -E], modules: [pytest, unittest, mypy, ruff, compileall]}
+  python: {inline: [-c], read_options: [-V, --version], skip_options: [-u, -B, -O, -q, -I, -s, -E], modules: [pytest, unittest, mypy, ruff, compileall]}
   python3: python
-  node: {inline: [-e, --eval, -p, --print], skip_options: [--no-warnings, --input-type=module, --input-type=commonjs, --experimental-strip-types, --experimental-sqlite]}
+  node: {inline: [-e, --eval, -p, --print], read_options: [-v, --version], skip_options: [--no-warnings, --input-type=module, --input-type=commonjs, --experimental-strip-types, --experimental-sqlite]}
 
 commands:
   # --- output and shell state -------------------------------------------------------------
@@ -409,12 +416,47 @@ runners:
   tsc: {runner: true}
   eslint: {runner: true}
   make: {runner: true, options: {-C: unknown, --directory: unknown, -f: unknown, --file: unknown, --makefile: unknown}}
-  npm: &npm
+  npm:
     subcommands:
       test: {runner: true}
       run: {runner: true}
-  pnpm: *npm
-  yarn: *npm
+      ls: {effect: read}
+      list: {effect: read}
+      why: {effect: read}
+      explain: {effect: read}
+      -v: {effect: read}
+      --version: {effect: read}
+      # A name, maybe with a version, and fields. An address, a directory or `USER/REPO` would be
+      # fetched from there.
+      view: &npm_view
+        lookup:
+          options: [--json]
+          first: '(@[a-z0-9][\w.-]*/)?[A-Za-z0-9][\w.-]*(@[\w.^~<>=*|+-]+)?'
+          others: '[A-Za-z][\w.-]*(\[\d*\])?'
+      info: *npm_view
+      show: *npm_view
+      outdated:
+        lookup: &outdated
+          bare: true
+          options: [--json, --long, --prod, -P, --dev, -D]
+          first: &name '(@[a-z0-9][\w.-]*/)?[A-Za-z0-9][\w.-]*'
+          others: *name
+  # Every command of pnpm but `view` loads `.pnpmfile.cjs`, which is code of the project.
+  pnpm:
+    subcommands:
+      test: {runner: true}
+      run: {runner: true}
+      ls: {runner: true}
+      list: {runner: true}
+      why: {runner: true}
+      view: *npm_view
+      info: *npm_view
+      show: *npm_view
+      outdated: {lookup: *outdated}
+  yarn:
+    subcommands:
+      test: {runner: true}
+      run: {runner: true}
   # `npx` downloads a package that is not installed, so only named tools are listed.
   npx:
     subcommands:
@@ -446,24 +488,46 @@ access:
   # Need the network, and often keys: the user is asked, and an approved one runs outside.
   network:
     [curl, wget, ssh, scp, sftp, rsync, glab, nc, git push, git fetch, git pull, git clone,
-     git ls-remote, npm audit, npm view, npm info, npm show, npm outdated, npm search, npm publish, npm install, npm i, npm add, npm update, pnpm add, pnpm publish,
+     git ls-remote, npm audit, npm view, npm info, npm show, npm outdated, npm search, npm publish, npm install, npm i, npm add, npm update, pnpm audit,
+     pnpm outdated, pnpm view, pnpm info, pnpm show, pnpm add, pnpm publish,
      yarn add, uv add, uv publish, uv pip, pip install, pip3 install, python -m pip,
      python3 -m pip, brew, cargo publish, cargo install, docker, podman, kubectl, aws, gcloud, az]
-  # Fetch what a lock file or manifest of the project names: get the network without a question,
-  # and no credential file. Only with these arguments: another one may name an index or a package.
+  # Fetch what a lock file or manifest of the project names: get the registries (`gateway`) without
+  # a question, and no login. Only with these arguments: another one may name an index or a package.
   installers:
     npm ci: &npm_flags [--ignore-scripts, --no-audit, --no-fund, --silent, -s, --omit=dev, --prefer-offline]
     npm install: *npm_flags
     npm i: *npm_flags
     pnpm install: [--frozen-lockfile, --ignore-scripts, --silent, --prefer-offline, --prod]
     yarn install: [--frozen-lockfile, --immutable, --ignore-scripts, --silent]
+    # `pnpm -v` too loads `.pnpmfile.cjs`, and is often in one line with the others.
+    npm audit: [--json, --omit=dev, --production, --audit-level=low, --audit-level=moderate, --audit-level=high, --audit-level=critical]
+    pnpm audit: [--json, --prod, -P, --dev, -D, --audit-level=low, --audit-level=moderate, --audit-level=high, --audit-level=critical]
+    pnpm -v: []
+    pnpm --version: []
     uv sync: [--frozen, --locked, --dev, --no-dev, --all-extras, --all-groups, --all-packages, -q, --quiet]
+  # What a command with the access `registries` reaches: a proxy of the harness that lets through GET
+  # and HEAD, adds the user's login for a registry, and refuses every other host by name. Exact names
+  # only: where anybody can rent one (`*.amazonaws.com`), its owner can read what a request says.
+  #   registries  may get a login. Those that the user's own settings name are added
+  #   downloads   where packages get programs and archives while they install; never with a login
+  #   posts       patterns for paths to which a POST only asks something
+  gateway:
+    registries: [registry.npmjs.org, registry.yarnpkg.com, pypi.org, files.pythonhosted.org]
+    downloads:
+      [github.com, codeload.github.com, raw.githubusercontent.com, objects.githubusercontent.com,
+       release-assets.githubusercontent.com, nodejs.org, repo.yarnpkg.com, download.pytorch.org,
+       download-r2.pytorch.org, releases.astral.sh, binaries.prisma.sh, cdn.playwright.dev,
+       playwright.download.prss.microsoft.com, download.cypress.io, cdn.cypress.io]
+    posts: ['/-/npm/v1/security/(audits(/quick)?|advisories/bulk)$', '/git-upload-pack$']
   # May run twice: after a failure in the sandbox the user is asked to allow a second run.
   # Patterns. Any other command is given back to the agent, which decides what to repeat.
   repeatable:
     [pytest, tox, ruff, mypy, pyright, tsc, eslint, "python -m pytest", "python -m unittest",
      "python -m mypy", "python3 -m pytest", "python3 -m unittest", "python3 -m mypy",
      "npm ci", "npm install", "npm i", "pnpm install", "yarn install", "uv sync",
+     "npm audit", "pnpm audit", "npm outdated", "pnpm outdated", "npm view", "npm info", "npm show",
+     "pnpm view", "pnpm info", "pnpm show", "pnpm -v", "pnpm --version", "pnpm ls", "pnpm why",
      "npm test", "pnpm test", "yarn test", "* run test", "* run test:*", "* run build",
      "* run build:*", "* run lint", "* run lint:*", "* run typecheck", "* run type-check",
      "* run check", "npx tsc", "npx eslint", "npx vitest", "npx jest", "npx prettier",
