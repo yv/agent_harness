@@ -331,7 +331,7 @@ unknown	git remote	git remote add x y
 unknown	not in the tables	git $SUB
 unknown	not in the tables	npm install
 unknown	not in the tables	npx next dev
-unknown	npm	npm -v
+read	npm -v	npm -v
 unknown	make -C	make -C /tmp
 unknown	uv run	uv run -m http.server
 unknown	arithmetic	(( x++ ))
@@ -417,3 +417,19 @@ destructive	git reflog	git reflog expire --expire=now --all
 destructive	git gc	git gc --prune=now
 unknown	git gc	git gc
 destructive	git filter-branch	git filter-branch --all
+#
+# --- package managers: lookups are unknown to the classifier, like installers; the gateway serves them
+read	node -v	node -v
+read	python3 -V	python3 -V
+unknown	node	node -v x.js
+unknown	python	python3 -v x.py
+read	npm ls	npm ls --depth 0
+read	npm why	npm why esbuild
+read	npm explain	npm explain esbuild
+write	runner: pnpm ls	pnpm ls --depth 0
+write	runner: pnpm why	pnpm why next
+unknown	uses the network	npm view next version
+unknown	npm audit	npm audit fix
+unknown	-	yarn why x
+unknown	uses the network	npm outdated
+unknown	not in the tables	npm audit

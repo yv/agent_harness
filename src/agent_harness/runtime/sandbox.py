@@ -21,9 +21,9 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import Any, Protocol
@@ -33,6 +33,10 @@ from deepagents.backends.local_shell import _CommandCancelled
 from deepagents.backends.protocol import ExecuteResponse
 
 from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_tables
+from agent_harness.permissions.registries import Reach, SettingsError
+from agent_harness.runtime import forwarder
+from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
+from agent_harness.runtime.registries import Prepared, Registries
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
 SEATBELT = "/usr/bin/sandbox-exec"
@@ -82,6 +86,8 @@ _NETWORKING = (
     # The same for the system's curl.
     "com.apple.TrustEvaluationAgent",
 )
+# With a route to package registries: uv does not start without the settings of the network.
+_ROUTED = ("com.apple.SystemConfiguration.configd",)
 # Asked for in passing by Node, Ruby and curl, which do the same without an answer.
 _TRIAL_IGNORED = (
     "com.apple.coreservices.launchservicesd",
@@ -138,6 +144,12 @@ class Limits:
     # Servers on this machine, with the network off: to listen, and to connect to them. With
     # `bwrap` a command has a loopback of its own and reaches only what it started itself.
     localhost: bool = False
+    # Where the files are that the harness makes for single commands (`runtime.registries`), and
+    # the one directory in it that this command may read.
+    prepared: str = ""
+    own_prepared: str = ""
+    # Whether the command has a route to package registries: a server on this machine.
+    routed: bool = False
     # Whether the workspace cannot be written either.
     read_only_workspace: bool = False
     # The only files and directories of the workspace that can be written, if not all of it.
@@ -154,6 +166,10 @@ class Sandbox(Protocol):
     name: str
     # Reads that do not work inside, by the classifier's key.
     unsandboxed: tuple[str, ...]
+    # Whether a command inside reaches the gateway on this machine without having the network.
+    routes: bool
+    # Whether it has a loopback of its own, where only what it started itself is found.
+    own_loopback: bool
     limits: Limits
 
     def wrap(
@@ -167,12 +183,15 @@ class Sandbox(Protocol):
         read_only: bool = False,
         hide_logins: bool = False,
         only: tuple[str, ...] | None = None,
+        own_prepared: str = "",
+        routed: bool = False,
     ) -> str:
         """The command line that runs `command` inside. The options lift limits for this one
         command: `readable` for these files, the network, servers on this machine, and with
         `interactive` those and writing to /tmp. `read_only` closes the workspace for writing,
         `hide_logins` the logins of other tools for reading, and `only` leaves these paths of the
-        workspace writable and no others."""
+        workspace writable and no others. `own_prepared` is the directory with files for this
+        command, and `routed` says that it uses the gateway."""
 
 
 def _environment(limits: Limits, tmp: str) -> list[str]:
@@ -269,6 +288,8 @@ def _names(services: tuple[str, ...]) -> str:
 class Seatbelt:
     name = "seatbelt"
     unsandboxed = ("ps",)  # it has special rights, and cannot start
+    routes = True
+    own_loopback = False
 
     def __init__(self, limits: Limits, denied_file: str = "") -> None:
         self.limits = limits
@@ -276,6 +297,15 @@ class Seatbelt:
     @staticmethod
     def _quoted(path: str) -> str:
         return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def _prepared(self, limits: Limits) -> list[str]:
+        """A route is for one command: another that runs at the same time cannot take it."""
+        lines = []
+        if limits.prepared:
+            lines.append(f"(deny file-read* (subpath {self._quoted(limits.prepared)}))")
+        if limits.own_prepared:
+            lines.append(f"(allow file-read* (subpath {self._quoted(limits.own_prepared)}))")
+        return lines
 
     def profile(self, readable: frozenset[str] = frozenset()) -> str:
         limits = self.limits
@@ -311,10 +341,13 @@ class Seatbelt:
             "(deny mach-lookup)",
             f"(allow mach-lookup {_names(_SERVICES + _WATCHING)})",
         ]
+        lines += self._prepared(limits)
+        if limits.routed:
+            lines.append(f"(allow mach-lookup {_names(_ROUTED)})")
         if limits.network:
             lines.append(f"(allow mach-lookup {_names(_NETWORKING)})")
             lines += rule("deny network-outbound", "literal", limits.sockets)
-        if limits.network or limits.hide_logins:
+        if limits.network or limits.hide_logins or limits.routed:
             lines += rule("deny file-read-data", "subpath", limits.logins)
         if not limits.network:
             # This includes the system's resolver: a name to look up can carry data out.
@@ -339,10 +372,13 @@ class Seatbelt:
         read_only: bool = False,
         hide_logins: bool = False,
         only: tuple[str, ...] | None = None,
+        own_prepared: str = "",
+        routed: bool = False,
     ) -> str:
         limits = _lifted(self.limits, network, interactive, localhost)
         limits = replace(limits, read_only_workspace=read_only, hide_logins=hide_logins)
         limits = _narrowed(limits, only)
+        limits = replace(limits, own_prepared=own_prepared, routed=routed)
         return shlex.join(
             [
                 *_environment(limits, limits.tmp),
@@ -398,6 +434,7 @@ class Seatbelt:
                 '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
                 *_HERE_DOCUMENTS,
                 *([f"(deny file-read-data file-link {hidden} {logged})"] if hidden else []),
+                *self._prepared(limits),
             ]
         )
 
@@ -423,6 +460,8 @@ class Bubblewrap:
     # With processes and a loopback of its own, a command sees none of the machine's, and
     # `ps` does not even fail.
     unsandboxed = ("ps", "pgrep", "lsof", LOCAL_CURL)
+    routes = True  # through a socket, with `forwarder`
+    own_loopback = True
 
     def __init__(self, limits: Limits, denied_file: str = "") -> None:
         self.limits = limits
@@ -469,7 +508,11 @@ class Bubblewrap:
             # A mount point has to exist; what is not there cannot be read either.
             if os.path.exists(path):
                 out += ["--ro-bind", self.denied_file, path]
-        for path in limits.logins if limits.network or limits.hide_logins else ():
+        if limits.prepared:
+            out += ["--tmpfs", limits.prepared]
+        if limits.own_prepared:
+            out += ["--ro-bind", limits.own_prepared, limits.own_prepared]
+        for path in limits.logins if limits.network or limits.hide_logins or limits.routed else ():
             if os.path.isdir(path):
                 out += ["--tmpfs", path]
             elif os.path.exists(path):
@@ -487,14 +530,19 @@ class Bubblewrap:
         read_only: bool = False,
         hide_logins: bool = False,
         only: tuple[str, ...] | None = None,
+        own_prepared: str = "",
+        routed: bool = False,
     ) -> str:
         limits = _lifted(self.limits, network, interactive, localhost)
         limits = replace(limits, read_only_workspace=read_only, hide_logins=hide_logins)
         limits = _narrowed(limits, only)
+        limits = replace(limits, own_prepared=own_prepared, routed=routed)
+        forward = [sys.executable, "-I", "-S", forwarder.__file__]
         return shlex.join(
             [
                 *_environment(limits, limits.tmp if limits.shared_tmp else "/tmp"),
                 *Bubblewrap(limits, self.denied_file).arguments(readable),
+                *([*forward, f"{own_prepared}/{SOCKET}", str(FORWARDED_PORT)] if routed else []),
                 "/bin/sh",
                 "-c",
                 command,
@@ -584,6 +632,25 @@ def _git_limits(workspace: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return tuple(str(p) for p in paths), (str(git),)
 
 
+def _offer_package_managers(target: str) -> None:
+    """Show corepack the versions of pnpm and yarn that it has downloaded. The cache of a sandbox is
+    empty, and `pnpm` would fetch its latest version, whatever is installed."""
+    source = os.environ.get("COREPACK_HOME") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "node/corepack"
+    )
+    try:
+        versions = [v for v in Path(source, "v1").glob("*/*") if v.is_dir()]
+        for version in versions:
+            link = Path(target, "v1", version.parent.name, version.name)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(version.resolve())
+        chosen = Path(source, "lastKnownGood.json")
+        if versions and chosen.is_file():
+            shutil.copyfile(chosen, Path(target, chosen.name))
+    except OSError:
+        pass  # then it is as in an empty cache
+
+
 def make_sandbox(
     workspace: str | Path,
     *,
@@ -607,6 +674,9 @@ def make_sandbox(
     root = os.path.realpath(holder.name)
     tmp = f"{root}/tmp"
     os.mkdir(tmp)
+    prepared = f"{root}/prepared"
+    os.mkdir(prepared)
+    _offer_package_managers(f"{tmp}/cache/node/corepack")
     workspace = os.path.realpath(workspace)
     if logins is None:
         logins = default_tables().credentials.logins
@@ -625,6 +695,7 @@ def make_sandbox(
         logins=tuple(os.path.realpath(os.path.expanduser(p)) for p in logins),
         sockets=tuple(dict.fromkeys(os.path.realpath(s) for s in sockets)),
         network=network,
+        prepared=prepared,
     )
     sandbox = kind(limits, _denied_file(root))
     sandbox.holder = holder  # type: ignore[union-attr]
@@ -645,6 +716,11 @@ class ShellAccess:
     # Inside, with the network, or with the credential files of the workspace.
     network: bool = False
     credentials: bool = False
+    # Inside, with a route to package registries, and what the user allowed beyond the lists. What
+    # the gateway refused is added to `refused`. Without a gateway this is the network.
+    registries: bool = False
+    reach: frozenset[Reach] = frozenset()
+    refused: set[Reach] = field(default_factory=set)
     # Inside, for code of an interactive session: /tmp can be written, servers on this machine
     # can be reached, and the agent can ask for more. What the command seems to have lacked is added to `blocked`.
     interactive: bool = False
@@ -726,6 +802,18 @@ _STOP_COMMAND = re.compile(r"\b(?:pkill|killall|kill)\b")
 _NOT_STOPPED = re.compile(r"\b(?:pkill|killall|kill)\b[^\n]*(?:not permitted|No such process)")
 
 
+def _refusals(route: Route) -> str:
+    """For the agent: what the command could not reach, which it may not have said."""
+    out = ""
+    if route.refused:
+        names = ", ".join(sorted({r.host for r in route.refused}))
+        out += f"\n[The gateway to the package registries did not let this command reach {names}.]"
+    if route.denied:
+        what = ", ".join(sorted(route.denied))
+        out += f"\n[The gateway only lets commands read. It refused: {what}.]"
+    return out
+
+
 class PlainShellBackend(LocalShellBackend):
     """The local shell without a sandbox. What scripts are run without still applies."""
 
@@ -736,9 +824,16 @@ class PlainShellBackend(LocalShellBackend):
 class SandboxedShellBackend(LocalShellBackend):
     """The local shell backend with every command in a sandbox."""
 
-    def __init__(self, *args: Any, sandbox: Sandbox, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        sandbox: Sandbox,
+        registries: Registries | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.sandbox = sandbox
+        self.registries = registries
 
     @property
     def sandboxed(self) -> bool:
@@ -811,12 +906,37 @@ class SandboxedShellBackend(LocalShellBackend):
             return super()._execute(_hardened(command), **kwargs)
         if access.trial is not None:
             return self._try(command, access.trial, **kwargs)
+        if access.registries and (self.registries is None or not self.sandbox.routes):
+            access = replace(access, registries=False, network=True)
+        try:
+            with self._prepare(access) as prepared:
+                return self._run(command, access, prepared, **kwargs)
+        except SettingsError as error:
+            return ExecuteResponse(
+                output=f"Not run: {error}. Without it the command could ask another registry.",
+                exit_code=1,
+                truncated=False,
+            )
+
+    def _prepare(self, access: ShellAccess):
+        if self.registries is None or not self.sandbox.limits.prepared:
+            return nullcontext(Prepared())
+        return self.registries.prepare(
+            self.sandbox.limits.prepared,
+            routed=access.registries,
+            reach=access.reach,
+            own_loopback=self.sandbox.own_loopback,
+        )
+
+    def _run(
+        self, command: str, access: ShellAccess, prepared: Prepared, **kwargs: Any
+    ) -> ExecuteResponse:
         limits = self.sandbox.limits
         # The files in the home directory stay closed.
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
         readable = access.readable | frozenset(own if access.credentials else ())
         wrapped = self.sandbox.wrap(
-            _hardened(command),
+            prepared.prefix + _hardened(command),
             readable,
             network=access.network,
             interactive=access.interactive,
@@ -824,6 +944,8 @@ class SandboxedShellBackend(LocalShellBackend):
             read_only=access.read_only,
             hide_logins=access.hide_logins,
             only=access.only,
+            own_prepared=prepared.directory,
+            routed=prepared.route is not None,
         )
         # `bwrap` cannot keep a file from being made. Git does not make this one in a `.git`
         # directory, so one that is new came from the command.
@@ -844,6 +966,9 @@ class SandboxedShellBackend(LocalShellBackend):
             )
         if access.interactive and (hint := self._stop_note(command, response)):
             response = replace(response, output=f"{response.output}\n[{hint}]")
+        if prepared.route is not None:
+            access.refused.update(prepared.route.refused)
+            response = replace(response, output=response.output + _refusals(prepared.route))
         # In `npm test | tail` the exit code is that of `tail`.
         if not response.exit_code and not (access.interactive and "|" in command):
             return response
@@ -857,7 +982,7 @@ class SandboxedShellBackend(LocalShellBackend):
             access.blocked.update(needs)
         waited = response.exit_code == 124 and not network  # maybe for an answer
         blocked = response.exit_code and _BLOCKED.search(response.output)
-        own_loopback = self.sandbox.name == Bubblewrap.name and access.interactive and not network
+        own_loopback = self.sandbox.own_loopback and access.interactive and not network
         refused = own_loopback and _REFUSED.search(response.output)
         # `bwrap` puts an empty directory there, so the file seems to be missing.
         closed = access.hide_logins and any(p in response.output for p in limits.logins)
@@ -876,9 +1001,13 @@ class SandboxedShellBackend(LocalShellBackend):
             + (
                 "."
                 if network or not access.interactive
-                else " except for servers that the command itself starts."
-                if own_loopback
-                else " except for servers on this machine."
+                else " except for "
+                + ("package registries and " if access.registries else "")
+                + (
+                    "servers that the command itself starts."
+                    if own_loopback
+                    else "servers on this machine."
+                )
             )
         )
         if access.hide_logins and not access.credentials and access.only is None:

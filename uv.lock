@@ -22,6 +22,8 @@ source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "ast-grep-py" },
+    { name = "certifi" },
+    { name = "cryptography" },
     { name = "deepagents" },
     { name = "deepagents-acp" },
     { name = "httpx" },
@@ -44,6 +46,8 @@ dev = [
 requires-dist = [
     { name = "agent-client-protocol", specifier = ">=1.1,<2" },
     { name = "ast-grep-py", specifier = ">=0.51" },
+    { name = "certifi", specifier = ">=2025" },
+    { name = "cryptography", specifier = ">=45" },
     { name = "deepagents", specifier = ">=0.7.56,<0.8" },
     { name = "deepagents-acp", specifier = ">=0.1.1,<0.2" },
     { name = "httpx", specifier = ">=0.28" },

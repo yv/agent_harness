@@ -48,11 +48,13 @@ from agent_harness.permissions import (
     user_policy_file,
 )
 from agent_harness.permissions.access import describe_access
+from agent_harness.permissions.registries import Reach
 from agent_harness.runtime import (
     DEFAULT_MODE,
     MODES,
     HarnessContext,
     build_orchestrator,
+    session_registries,
     session_sandbox,
     workspace_credentials,
 )
@@ -60,6 +62,7 @@ from agent_harness.runtime.context import current_thread_id
 from agent_harness.runtime.orchestrator import ORCHESTRATOR
 from agent_harness.runtime.permissions import leaves_sandbox
 from agent_harness.runtime.processes import OwnProcesses
+from agent_harness.runtime.registries import Registries
 from agent_harness.runtime.sandbox import Sandbox
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.runtime.terminal import terminal_path
@@ -105,6 +108,7 @@ class _Workspace:
     sandbox: Sandbox | None
     path: str
     processes: OwnProcesses
+    registries: Registries | None
 
 
 class HarnessServer(AgentServerACP):
@@ -145,6 +149,9 @@ class HarnessServer(AgentServerACP):
         self._always_allowed: dict[str, dict[str, Effect]] = {}
         # Likewise what a command may use in the sandbox (`permissions.access`).
         self._granted_access: dict[str, dict[str, frozenset[str]]] = {}
+        # Hosts that package managers may reach beyond the lists, and those that were declined.
+        self._reachable: dict[str, frozenset[Reach]] = {}
+        self._unreachable: dict[str, frozenset[Reach]] = {}
         # What the sandbox kept from commands in the current turn, per session.
         self._stopped: dict[str, frozenset[str]] = {}
         self._asking: dict[str, asyncio.Lock] = {}
@@ -188,7 +195,10 @@ class HarnessServer(AgentServerACP):
             sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True)
             env = shell_env()
             path = terminal_path(cwd, env) or env.get("PATH", "")
-            self._workspaces[cwd] = _Workspace(credentials, sandbox, path, OwnProcesses())
+            registries = session_registries(self._policy, cwd, env) if sandbox else None
+            self._workspaces[cwd] = _Workspace(
+                credentials, sandbox, path, OwnProcesses(), registries
+            )
         return self._workspaces[cwd]
 
     def _build(self, context: AgentSessionContext) -> CompiledStateGraph:
@@ -201,6 +211,7 @@ class HarnessServer(AgentServerACP):
             policy=self._policy,
             credentials=workspace.credentials,
             sandbox=workspace.sandbox,
+            registries=workspace.registries,
             approver=self,
             session_mode=self,
             observer=self._display,
@@ -259,6 +270,7 @@ class HarnessServer(AgentServerACP):
 
     async def _look_again(self, cwd: str) -> None:
         """Find out about the directory anew: files and settings may have changed since."""
+        # The gateway of the one before stays: an open session may still use it.
         self._workspaces.pop(cwd, None)
         self._capabilities[cwd] = await load_capabilities(
             self._bundle, self._mcp, cwd, path=self._workspace(cwd).path
@@ -551,6 +563,41 @@ class HarnessServer(AgentServerACP):
                 self._grant(session_id, keys, question.wants)
             return chosen in ("approve", "approve_always")
 
+    def reachable(self) -> frozenset[Reach]:
+        return self._reachable.get(current_thread_id() or "", frozenset())
+
+    async def may_reach(self, call: dict[str, Any], wanted: frozenset[Reach]) -> frozenset[Reach]:
+        session_id = current_thread_id() or ""
+        async with self._asking.setdefault(session_id, asyncio.Lock()):
+            known = self._reachable.get(session_id, frozenset())
+            left = wanted - known - self._unreachable.get(session_id, frozenset())
+            allowed = wanted & known
+            args = call.get("args") or {}
+            for reach in sorted(left):
+                chosen = await self._request(
+                    session_id,
+                    call["id"],
+                    f"{_reach_question(reach)} Run again: `{args.get('command', '')}`",
+                    args,
+                    [_text_content(_reach_question(reach))],
+                    f"Always send `{reach.variable}` to `{reach.host}` for this project"
+                    if reach.variable
+                    else f"Allow `{reach.host}` in this session",
+                )
+                if chosen is None or chosen == "reject":
+                    declined = self._unreachable.get(session_id, frozenset())
+                    self._unreachable[session_id] = declined | {reach}
+                    continue
+                allowed |= {reach}
+                if chosen != "approve_always":
+                    continue
+                self._reachable[session_id] = self.reachable() | {reach}
+                registries = self._workspace(self._session_cwds.get(session_id) or self._cwd)
+                if reach.variable and registries.registries is not None:
+                    store = registries.registries.store
+                    store.allow(registries.registries.workspace, [reach])
+            return allowed
+
     def allowed_before(self, call: dict[str, Any], question: Verdict) -> bool:
         allowed = self._always_allowed.get(current_thread_id() or "", {})
         return bool(question.keys) and all(
@@ -581,6 +628,20 @@ def _always_label(verdict: Verdict | None, keys: tuple[tuple[str, Effect], ...])
         what = describe_access(verdict.wants)
         suffix = f" {what}" if verdict.wants == {OUTSIDE} else f" to use {what}"
     return f"Always allow {', '.join(f'`{name}`' for name in names)}{suffix} in this session"
+
+
+def _reach_question(reach: Reach) -> str:
+    if reach.variable:
+        names = " and ".join(f"`{name}`" for name in reach.variable.split())
+        return f"Send {names} to `{reach.host}` as the login for this project's packages?"
+    return (
+        f"The command wants to load something from `{reach.host}`, which is not on the list of "
+        "package registries and download hosts. It would get no login."
+    )
+
+
+def _text_content(text: str) -> ContentToolCallContent:
+    return ContentToolCallContent(type="content", content=TextContentBlock(type="text", text=text))
 
 
 def _request_title(tool: str, args: dict[str, Any]) -> str:
@@ -623,8 +684,7 @@ def _request_content(
             kind = ", ".join([part.effect.value, *sorted(part.flags)])
             line = f"- `{text}`: {kind}"
             lines.append(f"{line} **(asks)**" if part in verdict.asked else line)
-    block = TextContentBlock(type="text", text="\n".join(lines))
-    return [ContentToolCallContent(type="content", content=block)]
+    return [_text_content("\n".join(lines))]
 
 
 def base_meta(bundle: Bundle) -> dict[str, Any]:

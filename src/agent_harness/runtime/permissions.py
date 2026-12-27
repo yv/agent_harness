@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
+from dataclasses import replace
 from functools import cache
 from typing import Any, Literal, Protocol
 
@@ -26,6 +27,7 @@ from agent_harness.permissions import (
     LOCAL_CURL,
     NETWORK,
     OUTSIDE,
+    REGISTRIES,
     Classification,
     Decision,
     Effect,
@@ -33,6 +35,7 @@ from agent_harness.permissions import (
     Verdict,
     only_scripts,
 )
+from agent_harness.permissions.registries import Reach
 from agent_harness.runtime.sandbox import ShellAccess, lacking, shell_access
 from agent_harness.runtime.trial import Trial
 
@@ -120,6 +123,13 @@ class Approver(Protocol):
 
     def stopped(self, lacked: frozenset[str]) -> None:
         """The sandbox kept a command from this, and the user has not allowed it."""
+
+    def reachable(self) -> frozenset[Reach]:
+        """The hosts beyond the lists that the user has allowed for the session."""
+
+    async def may_reach(self, call: dict[str, Any], wanted: frozenset[Reach]) -> frozenset[Reach]:
+        """Ask whether a command that the gateway refused these may run again with them. Returns
+        those that were allowed; none if the user declined, now or before in the session."""
 
     async def may_run(self, call: dict[str, Any], question: Verdict, tried: str) -> dict[str, Any]:
         """Ask the policy's question about a command that could not run read-only. The answer
@@ -271,6 +281,8 @@ class PermissionMiddleware(AgentMiddleware):
                 hide_logins=unnamed,
                 outside=OUTSIDE in access,
                 network=NETWORK in access,
+                registries=REGISTRIES in access and NETWORK not in access,
+                reach=self.approver.reachable() if self.approver else frozenset(),
                 credentials=CREDENTIALS in access,
                 interactive=True,
                 blocked=set(),
@@ -315,10 +327,26 @@ class PermissionMiddleware(AgentMiddleware):
             return None
         if not self.gate.policy.access.is_repeatable(verdict.classification):
             return None
-        has = {NETWORK} if access.network else set()
+        has = {NETWORK} if access.network else {REGISTRIES} if access.registries else set()
         has |= {CREDENTIALS} if access.credentials else set()
         wants = frozenset(access.blocked - has)
         return verdict.wanting(wants, frozenset(has)) if wants else None
+
+    async def _reach(self, request, verdict: Verdict, access: ShellAccess) -> frozenset[Reach]:
+        """Ask about the hosts that the gateway refused, if the command can run a second time."""
+        wanted = frozenset(access.refused - access.reach)
+        if not wanted or self.approver is None:
+            return frozenset()
+        if not self.gate.policy.access.is_repeatable(verdict.classification):
+            return frozenset()
+        allowed = await self.approver.may_reach(request.tool_call, wanted)
+        self._emit(
+            "registry_reach",
+            command=verdict.classification.command,
+            wanted=[[r.host, r.variable] for r in sorted(wanted)],
+            allowed=[[r.host, r.variable] for r in sorted(allowed)],
+        )
+        return allowed
 
     def _note_stopped(self, result: Any, access: ShellAccess) -> None:
         """Tell the approver what the sandbox kept from the command. An agent that rewords the
@@ -418,6 +446,10 @@ class PermissionMiddleware(AgentMiddleware):
             with shell_access(access):
                 result = await handler(request)
             # Each round asks for something the command did not have, so this ends.
+            reached = await self._reach(request, verdict, access)
+            if reached:
+                access = replace(access, reach=access.reach | reached, refused=set(), blocked=set())
+                continue
             question = self._question(verdict, access)
             if question is None:
                 self._note_stopped(result, access)
@@ -435,6 +467,8 @@ class PermissionMiddleware(AgentMiddleware):
                 return _with_note(result, "The user was asked to allow more and declined.")
             access = ShellAccess(
                 network=NETWORK in question.access,
+                registries=REGISTRIES in question.access and NETWORK not in question.access,
+                reach=access.reach,
                 credentials=CREDENTIALS in question.access,
                 interactive=True,
                 blocked=set(),

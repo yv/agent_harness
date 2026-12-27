@@ -15,6 +15,7 @@ import fnmatch
 import posixpath
 import re
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from functools import cache
@@ -97,6 +98,8 @@ class Part:
     # It reads a file that its text does not name: a read only where the sandbox keeps the
     # credential files closed.
     unnamed_file: bool = False
+    # It asks a package registry about packages that the line names, and nothing else.
+    lookup: bool = False
     # What it does at a service elsewhere, for a program that a plugin describes. `effect` is the
     # strictest of that and of what it does here.
     remote: RemoteUse | None = None
@@ -132,6 +135,8 @@ class Classification:
     masked: tuple[str, ...] = ()
     # Whether the line sets a variable, for itself or for one of its commands.
     assigns: bool = False
+    # The same without a `PATH` that only has directories that were in it already.
+    assigns_new: bool = False
 
     @property
     def deciding(self) -> Part | None:
@@ -295,6 +300,7 @@ _ENTRY_FIELDS = {
     "subcommands",
     "skip_options",
     "default",
+    "lookup",
 }
 
 
@@ -304,8 +310,18 @@ def _validate_entry(name: str, entry: Any) -> None:
     extra = set(entry) - _ENTRY_FIELDS
     if extra:
         raise ValueError(f"{name}: unknown fields {sorted(extra)}")
-    if not ({"effect", "runner", "subcommands"} & set(entry)):
-        raise ValueError(f"{name}: needs effect, runner or subcommands")
+    if not ({"effect", "runner", "subcommands", "lookup"} & set(entry)):
+        raise ValueError(f"{name}: needs effect, runner, lookup or subcommands")
+    if "lookup" in entry:
+        lookup = entry["lookup"]
+        if not isinstance(lookup, dict) or set(lookup) - {"bare"} != {
+            "options",
+            "first",
+            "others",
+        }:
+            raise ValueError(f"{name}: lookup needs options, first and others")
+        for key in ("first", "others"):
+            re.compile(lookup[key])
     for key in ("effect", "no_args", "with_args", "default"):
         if key in entry:
             Effect(entry[key])
@@ -361,6 +377,7 @@ def classify(
         flags=frozenset().union(*(p.flags for p in parts)),
         masked=tuple(sorted(walker.masked)),
         assigns=walker.assigns,
+        assigns_new=walker.assigns_new,
     )
 
 
@@ -685,7 +702,7 @@ class _Walker:
         # Set while a script is classified (`Part.unnamed_file`).
         self.unnamed_file = False
         # Whether this line, or one around it, sets a variable.
-        self.assigns = False
+        self.assigns = self.assigns_new = False
 
     # --- entry ---------------------------------------------------------------------------
 
@@ -699,6 +716,7 @@ class _Walker:
         self.depth = depth
         self.source = self.source or command
         self.assigns = self.assigns or _sets_variables(root)
+        self.assigns_new = self.assigns_new or _sets_variables(root, self._known_path)
         self.loop_rounds = 0
         if self.config.look is not None:
             self.heredocs = _heredocs(command, root)
@@ -709,7 +727,8 @@ class _Walker:
         seen: set[tuple] = set()
         unique = []
         for p in parts:
-            key = (p.text, p.effect, p.rule, p.confined, p.flags)
+            # `npm view "$p"` in a loop is a lookup for one name and not for another.
+            key = (p.text, p.effect, p.rule, p.confined, p.flags, p.lookup)
             if key not in seen:
                 seen.add(key)
                 unique.append(p)
@@ -719,10 +738,11 @@ class _Walker:
         """The parts of a command line inside this one (`bash -c`, `eval`, a backtick)."""
         walker = _Walker(self.config)
         walker.source = self.source
-        walker.assigns = self.assigns
+        walker.assigns, walker.assigns_new = self.assigns, self.assigns_new
         parts = walker.line(script, st.copy(), self.depth + 1)
         self.masked |= walker.masked
         self.assigns |= walker.assigns
+        self.assigns_new |= walker.assigns_new
         return parts
 
     def _unseen(
@@ -769,6 +789,8 @@ class _Walker:
     # --- statements ----------------------------------------------------------------------
 
     def _add(self, parts: list[Part], st: _State, part: Part) -> None:
+        if st.taint and part.lookup:
+            part = replace(part, lookup=False, rule=f"{part.rule}, after {st.taint}")
         if st.taint and part.effect.rank < Effect.UNKNOWN.rank:
             part = replace(
                 part,
@@ -1764,6 +1786,22 @@ class _Walker:
                 return None
         return effect if urls else None
 
+    @staticmethod
+    def _lookup(label: str, spec: dict, args: list[Arg], text: str, stdin_args: bool) -> Part:
+        """A question to a package registry, if every word has the listed form. Another one could
+        name an address, a directory or another registry. It is `unknown` like an installer: without
+        the gateway it is a command that uses the network."""
+        words = [a.value for a in args if not a.is_option]
+        clear = not stdin_args and all(a.value is not None and not a.glob for a in args)
+        clear = clear and all(a.value in spec["options"] for a in args if a.is_option)
+        listed = (
+            clear
+            and (bool(words) or bool(spec.get("bare")))
+            and all(re.fullmatch(spec["first"], w) for w in words[:1])
+            and all(re.fullmatch(spec["others"], w) for w in words[1:])
+        )
+        return Part(text, Effect.UNKNOWN, f"{label} uses the network", lookup=listed)
+
     def _entry(
         self, label: str, entry: dict, args: list[Arg], st: _State, text: str, stdin_args: bool
     ) -> Part:
@@ -1798,6 +1836,8 @@ class _Walker:
                 return Part(text, Effect.UNKNOWN, f"{label} without a listed subcommand")
             args = rest
 
+        if "lookup" in entry:
+            return self._lookup(label, entry["lookup"], args, text, stdin_args)
         if entry.get("runner"):
             effect, rule = Effect.WRITE, f"runner: {label}"
         else:
@@ -1999,6 +2039,8 @@ class _Walker:
         first = rest[0]
         if first.value is None:
             return Part(text, Effect.UNKNOWN, f"{name}: argument is not literal")
+        if len(args) == 1 and first.value in set(spec.get("read_options") or ()):
+            return Part(text, Effect.READ, f"{name} {first.value}")
         if first.value in set(spec.get("inline") or ()):
             rule = f"{name} {first.value}: inline code"
             code = _shown_code(rest[1]) if len(rest) > 1 else None
@@ -2342,10 +2384,10 @@ def _together(parts: list[Part]) -> RemoteUse | None:
     return together((p.remote for p in parts), (p.effect for p in parts if p.remote is None))
 
 
-def _sets_variables(root: SgNode) -> bool:
-    """Whether the line may set a variable for one of its commands: by an assignment, `env`, or a
-    builtin that takes the name of one."""
-    if root.find(kind="variable_assignment") is not None:
+def _sets_variables(root: SgNode, harmless: Callable[[str], bool] = lambda _: False) -> bool:
+    """Whether the line may set a variable for one of its commands: by an assignment that is not
+    `harmless`, `env`, or a builtin that takes the name of one."""
+    if any(not harmless(n.text()) for n in root.find_all(kind="variable_assignment")):
         return True
     for name in root.find_all(kind="command_name"):
         word = posixpath.basename(name.text().strip("'\""))
