@@ -149,6 +149,10 @@ def build_parser() -> argparse.ArgumentParser:
     permissions.add_argument(
         "--reads", action="store_true", help="also print every command classified as read"
     )
+    scrub = trace_commands.add_parser(
+        "scrub", help="replace credentials in traces, handoffs and logs from before the filter"
+    )
+    scrub.add_argument("--apply", action="store_true", help="change the files (default: only list)")
     replay = trace_commands.add_parser(
         "replay", help="run a subagent again on the task of a recorded handoff"
     )
@@ -183,6 +187,11 @@ def main(argv: list[str] | None = None) -> int:
             from agent_harness.trace.permissions import permissions_command
 
             return permissions_command(args.sessions, limit=args.limit, reads=args.reads)
+
+        if args.trace_command == "scrub":
+            from agent_harness.trace.scrub import scrub_command
+
+            return scrub_command(apply=args.apply)
 
     if args.command == "plugin":
         from agent_harness.plugins.command import plugin_command

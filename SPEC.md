@@ -344,6 +344,7 @@ Implemented with LangChain v1 middleware hooks; parameters live in `harness.yaml
 | Loop guard | all agents | Detects repeated identical tool calls or alternating pairs; injects one warning, then stops |
 | Contract | subagents | Output validation and repair (S3), evidence check (E5) |
 | Handoff | orchestrator | Task validation (S1), compact rendering and storage (S2) |
+| Credentials | all agents, except in `harness eval` | Replaces credentials in tool results and messages by placeholders before truncation; refuses placeholders in files and commands, and credentials in web and MCP arguments |
 | Truncation | all agents | Bounds tool results; stores the full result in the trace |
 | Trace | all agents | Emits events (section 8) |
 
@@ -446,6 +447,7 @@ harness mcp   add NAME (--url URL | -- COMMAND ...) | remove NAME | list
 harness trace list                                         recorded sessions, newest first
 harness trace show SESSION [--events]                      per-agent cost table, handoffs, guard events
 harness trace replay HANDOFF_ID [--cwd DIR]                run a subagent again on a recorded task
+harness trace scrub [--apply]                              replace credentials in what earlier sessions stored
 harness trace export --format atif|otel SESSION            (owed)
 harness improve --experiment ID                            section 9.3 (owed)
 
@@ -479,8 +481,8 @@ run, eval and replay also take --bundle, --profile and --role-model ROLE=MODEL.
 - **T6** Replay: `trace replay <handoff_id>` reruns a subagent live on the recorded task, to try a
   changed bundle or model on a real past input. Deterministic replay from recorded model and tool
   responses, for regression tests, is owed.
-- **T7** Traces stay local. A redaction hook runs before any export; the default redacts values of
-  environment variables whose names look like secrets.
+- **T7** Traces stay local. Credentials are replaced when an event is written, not only on export: known
+  formats, private keys, and the values of environment variables and `.env` entries whose names look like secrets.
 
 ## 9. Evaluation and improvement
 
@@ -670,7 +672,8 @@ T1–T4.
 | Subagents (5.4), workflow (5.5) | Reproducer, fixer, ranker, reviewer, runner; `resolve_issue` | Explorer, and `worker`, which was not in the spec | Owed (stage 6) |
 | Workspace (X1, X2) | Through the client when offered | Local filesystem and shell; unsaved editor buffers are not seen | Owed (stage 8) |
 | Permissions (6) | Allow-always keyed by tool and normalized argument | Built, awaiting review: a policy by class of command, credentials, keys by command and subcommand, a process sandbox (`proposals/shell_permissions_concept.md`) | Subagent requests on child sessions replaced by fixed profiles; sandbox tested on macOS and the benchmark host |
-| Trace export (T5), redaction (T7) | ATIF and OpenTelemetry exporters | Not started | Owed (stage 7) |
+| Trace export (T5) | ATIF and OpenTelemetry exporters | Not started | Owed (stage 7) |
+| Redaction (T7) | Before an export | When written, and in what the model gets (`proposals/content_filters_concept.md`, phase 1) | Built, awaiting review |
 | Replay (T6) | Live and deterministic | Live only | Deterministic replay owed |
 | Suites (9.1, 9.2) | `loc`, `repro`, `swe`, `tb2`; `--remote` | `loc` only, run locally | Owed (stages 6–7) |
 | Improvement loop (9.3) | `harness improve` | Not started | Owed (stage 9) |

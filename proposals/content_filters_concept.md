@@ -1,14 +1,14 @@
 ---
 title: Filters for prompt injection and credentials
 kind: concept
-status: agreed
+status: active
 created: 2026-12-27
 updated: 2026-12-27
 related: [shell_permissions_concept.md, workaround_classifier_concept.md, infrastructure_plugins_concept.md]
 ---
 # Filters for prompt injection and credentials
 
-Status: agreed on 2026-12-27, nothing is built. The user decided the five questions that day (section "Questions"); Q1 changed the design: rules screen
+Status: agreed on 2026-12-27. Phase 1 (credentials) is built and waits for review; phases 2 to 4 are not started. The user decided the five questions that day (section "Questions"); Q1 changed the design: rules screen
 the text first, and a model sees only what they find suspicious. The credential patterns, two local injection models and the screen were tried in sketches
 (section "What was tried"). The judge has not been measured: that needs a model key.
 
@@ -321,12 +321,22 @@ Yes, above 100 characters in the query, as recommended. How often it asks in hon
 
 ## Phases
 
-### Phase 1: credentials [todo]
+### Phase 1: credentials [review]
 
-- [ ] the table and known values as a pure function in `permissions/`, with the 24 cases and a corpus of look-alikes as tests
-- [ ] calls in the four places; a test that no file under the state directory holds the key after a run
-- [ ] placeholders refused in arguments; credentials refused in web and MCP arguments
-- [ ] `harness trace scrub`: the same function over the traces that exist, showing first what it would change
+- [x] the table and known values as a pure function in `permissions/`, with the 24 cases and a corpus of look-alikes as tests
+- [x] calls in the four places; a test that no file under the state directory holds the key after a run
+- [x] placeholders refused in arguments; credentials refused in web and MCP arguments
+- [x] `harness trace scrub`: the same function over the traces that exist, showing first what it would change
+
+**As built (2026-12-27).** Patterns: `credentials.formats` in `permissions/commands.yaml`; the function: `permissions/secrets.py`; the calls:
+`runtime/secrets.py` and the trace recorder; tests: `tests/test_secrets.py`. One test runs a session with a subagent and looks for five credentials in
+everything that was sent and stored. It found that keys shown by our own `read_span` were missed at first, because of its line numbers.
+
+- What the model itself writes is not changed in the conversation, only in the trace.
+- `sessions.db` holds the conversations of older sessions as they were. They are cleaned when they are sent to the model, and `scrub` does not change the file.
+- `scrub` skips files that changed in the last ten minutes, since a running session may still write to them.
+- Not recognized: lines from the middle of a private key without its first or last line, encoded or split keys, and passwords without a format that are in no `.env` file.
+- `harness eval` runs without the filter.
 
 ### Phase 2: origin, clean-up and the way out [todo]
 
