@@ -9,7 +9,7 @@ related: [zones_concept.md, infrastructure_plugins_concept.md, content_filters_c
 # AWS, Terraform and CDK
 
 Status: written on 2026-12-27, the design is still a draft. Only phase 0, faults in today's code, is built and waits for review. The findings under "What was tried" were made that day with Terraform 1.17.3, CDK 2.1152.0 and the policy on `main`, against a simulated AWS (moto), not
-a real account. The user answered the four questions on the same day; what follows from two of the answers, the status `careful` and the setting `contents`, waits for review, and Q5 is new. All names and
+a real account. The user answered the four questions on the same day; what follows from two of the answers, the status `careful` and the setting `contents`, waits for review. All names and
 numbers in the examples are invented. Builds on the statuses and scopes of `zones_concept.md` and on "Large tools" and phase 4 of
 `infrastructure_plugins_concept.md`.
 
@@ -114,6 +114,8 @@ A status says what may be changed. What may be seen of the data inside is anothe
 | `open` | everything a read returns | the rows |
 | `summary` | how many, how large, which fields of which type, how long the values are | `1,204 items; id: text of 36, email: text of 9 to 41, age: number, sometimes missing` |
 | `closed` | that the thing exists, and its configuration | name, key, size in bytes |
+
+Where a zone says nothing, it is `summary`, and `open` for logs (Q5). An `ephemeral` zone is `open`, a `closed` one `closed`.
 
 **`summary` works like credentials today.** The content may be used where it is, but not shown and not carried off:
 
@@ -348,10 +350,9 @@ Decided 2026-12-27: either order is fine. So Terraform first, since nearly all o
 Decided 2026-12-27: an IAM user for trials is made when it is needed, which is phase 2. The guide will say which rights it needs. Its account, names and keys stay out of this repository, which is public: tests read them from the
 environment, and notes on trials say what was found, not where.
 
-### Q5: What are `contents` if nobody has said? [open]
+### Q5: What are `contents` if nobody has said? [done]
 
-Recommended: `summary` for objects, rows, messages and the values of parameters, and `open` for logs, because diagnosing without them is hardly possible. `closed` where the status is `closed`. In an `ephemeral` zone `open`. The alternatives
-are `summary` for logs too, which is safer and makes the agent nearly blind, or `open` for everything that is not declared, which is what a plain reading login gives.
+Decided 2026-12-27: `summary` for objects, rows, messages and the values of parameters, and `open` for logs, because diagnosing without them is hardly possible. `closed` where the status is `closed`, and `open` in an `ephemeral` zone.
 
 ## Phases
 
