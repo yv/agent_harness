@@ -18,6 +18,10 @@
 #   subcommands   NAME: entry. The first argument selects the entry; a name that is not listed
 #                 is unknown
 #   skip_options  options that may stand before the subcommand
+#   read_options  with one of these as the only argument the command only prints something
+#   tasks         REGEX for the words of a build tool, which are all tasks. Any other word makes the
+#                 command unknown, and so does an option that is neither in `task_options` (REGEX
+#                 for the whole option) nor in `task_values` (options with a value)
 #   lookup        a question to a package registry, which goes through the gateway without being
 #                 asked for if every argument has this form: `options`, and patterns for the `first`
 #                 word and the `others`; `bare` if it needs no word
@@ -93,6 +97,7 @@ credentials:
     - "~/.cargo/credentials.toml"
     - "~/.cargo/credentials"
     - "~/.gem/credentials"
+    - "~/.gradle/gradle.properties"
     - "~/.terraform.d/credentials.tfrc.json"
     - "~/.config/containers/auth.json"
     - "~/.config/glab-cli/config.yml"
@@ -503,6 +508,24 @@ runners:
       test: {runner: true}
       vet: {runner: true}
       run: {runner: true}
+  # The sandbox holds what the code does, as with `go run`.
+  java: {runner: true, read_options: [-version, --version]}
+  javac: {runner: true, read_options: [-version, --version]}
+  # A build script can give a task any name, so only those that Gradle's own plugins define, and
+  # none that publishes or installs outside the project. Not in the list of options: another build
+  # (`-p`, `-b`, `-I`, `--include-build`), another home, `--scan`, which uploads, and `-t`, which does not end.
+  gradle: &gradle
+    runner: true
+    read_options: [--version, -v, --help, -h]
+    tasks: ':?([\w.-]+:)*(build|assemble|check|test|jar|javadoc|classes|testClasses|clean|cleanTest|installDist|compile(Test)?(Java|Kotlin|Groovy|Scala)|tasks|projects|dependencies|dependencyInsight|buildEnvironment|help)'
+    task_options:
+      - '--(no-daemon|offline|info|debug|warn|quiet|stacktrace|full-stacktrace|continue|no-continue|dry-run|profile|all)'
+      - '--(rerun|rerun-tasks|refresh-dependencies|no-scan|(no-)?(parallel|build-cache|configuration-cache))'
+      - '-[qiwdsSam]'
+      - '-P[\w.-]+(=.*)?'
+      - '-D(?!(org\.)?gradle\.)[\w.-]+(=.*)?'
+    task_values: [--tests, -x, --exclude-task, --console, --warning-mode, --max-workers, --configuration, --dependency, --task]
+  gradlew: *gradle
 
 # What commands need beyond the sandbox, for interactive sessions that have one. A command that
 # runs code and that nobody was asked about starts with the network off and the credential files
@@ -548,6 +571,8 @@ access:
        download-r2.pytorch.org, releases.astral.sh, binaries.prisma.sh, cdn.playwright.dev,
        playwright.download.prss.microsoft.com, download.cypress.io, cdn.cypress.io]
     posts: ['/-/npm/v1/security/(audits(/quick)?|advisories/bulk)$', '/git-upload-pack$']
+  # Runners that often only read. Where the mode asks about them, they are tried read-only first.
+  tried: [java]
   # May run twice: after a failure in the sandbox the user is asked to allow a second run.
   # Patterns. Any other command is given back to the agent, which decides what to repeat.
   repeatable:
@@ -563,7 +588,7 @@ access:
      "bunx tsc", "bunx eslint", "bunx vitest", "bunx jest", "bunx prettier",
      "make test", "make tests", "make check", "make lint", "make build", "make all",
      "cargo build", "cargo check", "cargo test", "cargo clippy", "cargo fmt",
-     "go build", "go test", "go vet", mkdir, touch]
+     "go build", "go test", "go vet", javac, mkdir, touch]
 
 # By which name "always allow" remembers a command. The name has to say what the command does, since
 # every later command with the same name runs without a question. For a program that is in none of

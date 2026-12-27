@@ -267,6 +267,41 @@ async def test_outside_is_only_by_request(tmp_path, outside):
     assert "argument `access`" not in results[2].text
 
 
+async def test_in_ask_mode_an_approved_test_stays_in_the_sandbox(tmp_path, outside):
+    client, results, events, runs = await session(
+        tmp_path, "outside", [run("make test")], ["approve"], mode="ask"
+    )
+    (request,) = client.requests
+    assert "If you approve, it runs in the sandbox." in request.title
+    assert "ran in a sandbox" in results[0].text and runs == 1 and not outside.exists()
+    (event,) = [e for e in events if e["type"] == "permission"]
+    assert event["contained"] is True and event["decided_by"] == "user"
+
+
+async def test_in_ask_mode_more_than_writing_is_a_second_question(tmp_path):
+    client, results, _, runs = await session(
+        tmp_path,
+        "network",
+        [run("make test"), run("make test", "c2")],
+        ["approve_always", "approve", "reject"],
+        mode="ask",
+    )
+    first, second, third = client.requests
+    assert "asks for the network" not in first.title
+    assert client.options[0]["approve_always"] == "Always allow `make test` in this session"
+    assert "asks for the network" in second.title and "reached" in results[0].text
+    # The write was allowed for the session, the network only once.
+    assert "asks for the network" in third.title and runs == 3
+
+
+async def test_in_ask_mode_the_credentials_stay_closed(tmp_path):
+    client, results, _, _ = await session(
+        tmp_path, "env", [run("make test")], ["approve", "reject"], mode="ask"
+    )
+    assert "credential files" in client.requests[1].title
+    assert "hunter2" not in results[0].text
+
+
 async def test_a_remembered_path_does_not_lift_the_sandbox(tmp_path, outside):
     line = 'export PATH="/nowhere:$PATH"; make test'
     client, results, _, _ = await session(

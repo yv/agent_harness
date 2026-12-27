@@ -433,3 +433,27 @@ unknown	npm audit	npm audit fix
 unknown	-	yarn why x
 unknown	uses the network	npm outdated
 unknown	not in the tables	npm audit
+
+# --- Java
+read	java -version	java -version
+read	javac --version	javac --version
+write	runner: java	java -cp "$CP" exml.Main x.xml
+write	runner: javac	javac -d out $(find src -name '*.java')
+write	runner: gradlew	timeout 900 ./gradlew clean build --no-daemon
+write	runner: gradlew	./gradlew :app:test --tests 'a.B*' -x lint --console=plain
+write	runner: gradlew	cd /ws/android && ./gradlew assemble -Pflavor=x -Dmode=y
+write	runner: gradle	gradle test --offline
+read	gradle --version	gradle --version
+unknown	publishToMavenLocal	./gradlew publishToMavenLocal
+unknown	publish	./gradlew build publish
+unknown	rebuild	./gradlew rebuild
+unknown	without a task	./gradlew
+unknown	-p	./gradlew -p /other build
+unknown	--init-script	./gradlew --init-script x.gradle build
+unknown	-Dgradle.user.home	./gradlew -Dgradle.user.home=/x build
+unknown	--scan	./gradlew build --scan
+unknown	...	./gradlew build $TASK
+unknown	-x	./gradlew build -x $TASK
+unknown	arguments the line	echo publish | xargs ./gradlew build
+unknown	by path	/other/gradlew build
+unknown	by path	../gradlew build

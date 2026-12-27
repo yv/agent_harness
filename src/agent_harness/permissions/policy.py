@@ -249,6 +249,9 @@ class Verdict:
     # The parts that run code nobody was asked about, so that the line runs in the sandbox.
     # Empty for a line without such parts, and where the question was about the command itself.
     code: tuple[Part, ...] = ()
+    # The parts asked about only because the mode asks before every write. Approved, a line whose
+    # code is all of this kind gets what `accept_edits` gives it: it may write, in the sandbox.
+    writes: tuple[Part, ...] = ()
     # What such a line gets in the sandbox (`access.ACCESS`) once the decision is `allow`, and
     # which of it the question is about.
     access: frozenset[str] = frozenset()
@@ -312,7 +315,7 @@ class Verdict:
         # A question about access is not one about the class; see `access_keys`.
         if self.outside:
             return ()  # the answer is about this line, and not about the next one with `ps`
-        asked = [p for p in self.asked if p not in self.code]
+        asked = [p for p in self.asked if p not in self.code or p in self.writes]
         if any(p.flags or p.effect == Effect.DESTRUCTIVE or p.once or not p.key for p in asked):
             return ()
         return tuple(dict.fromkeys((p.key, p.untainted or p.effect) for p in asked if p.key))
@@ -538,7 +541,9 @@ class Gate:
         result = self.classify(command, hides_credentials=self.sandboxed)
         verdict = self._decide(result, requested)
         if any(p.unnamed_file for p in result.parts) and (
-            verdict.decision != Decision.ALLOW or verdict.outside or result.flags
+            (verdict.decision != Decision.ALLOW and not verdict.writes)
+            or verdict.outside
+            or result.flags
         ):
             # Once approved the line runs outside, where no file is closed.
             result = self.classify(command)
@@ -554,15 +559,17 @@ class Gate:
         access = self.policy.access
         return (
             self.trial
-            and result.effect == Effect.UNKNOWN
+            and result.effect in (Effect.UNKNOWN, Effect.WRITE)
             and not result.flags
             and not _BACKGROUND.search(result.command)
             and not _ASKS_WRITABLE.search(result.command)
             and self._needs_outside(result) is None
             and not self._stops(result)
             and not any(
-                p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE)
-                or p.effect == Effect.WRITE
+                (
+                    (p.untainted in (Effect.WRITE, Effect.DESTRUCTIVE) or p.effect == Effect.WRITE)
+                    and not access.often_reads(p)
+                )
                 or access.uses_network(p)
                 or access.is_installer(p)
                 for p in result.parts
@@ -589,12 +596,29 @@ class Gate:
             only_variables = all(is_assignment(p) and not p.flags for p in verdict.asked)
             if self.contained and verdict.decision != Decision.REFUSE and only_variables:
                 return self._contain(verdict, result, requested)
+            if self.contained and verdict.decision == Decision.ASK:
+                writes = self._only_writes(verdict, result, stops)
+                held = self._contain(verdict, result, requested) if writes else verdict
+                if held.code:
+                    return replace(held, writes=writes)
             if verdict.decision == Decision.ASK:
                 # Approved, the line runs outside, where nothing holds the `pkill`.
                 more = tuple(p for p in stops if p not in verdict.asked)
                 verdict = replace(verdict, asked=(*verdict.asked, *more))
             return verdict
         return self._subagent(result)
+
+    def _only_writes(
+        self, verdict: Verdict, result: Classification, stops: tuple[Part, ...]
+    ) -> tuple[Part, ...]:
+        """The parts asked about, if nothing would be asked about but variables where the mode
+        allows writes. The step after reading is then writing, and not everything at once."""
+        relaxed = self._orchestrator(result, held=stops, write=Decision.ALLOW)
+        if relaxed.decision == Decision.REFUSE:
+            return ()
+        if any(p.flags or not is_assignment(p) for p in relaxed.asked):
+            return ()
+        return tuple(p for p in verdict.asked if p not in relaxed.asked)
 
     def check_call(self, tool: str, args: dict[str, Any]) -> Verdict | None:
         """The decision for a tool call; None if the policy has nothing to say about it."""
@@ -956,10 +980,17 @@ class Gate:
             for guarded in self.policy.protected
         )
 
-    def _orchestrator(self, result: Classification, held: tuple[Part, ...] = ()) -> Verdict:
+    def _orchestrator(
+        self,
+        result: Classification,
+        held: tuple[Part, ...] = (),
+        write: Decision | None = None,
+    ) -> Verdict:
         """`held` are parts that stop programs, in a line where the sandbox only lets them reach
-        what the line itself starts."""
+        what the line itself starts. `write` takes the place of what the mode says about writes."""
         row = self.policy.orchestrator[self.setting]
+        if write is not None:
+            row = {**row, Effect.WRITE.value: write}
         decision, part = Decision.ALLOW, None
         asked: list[Part] = []
         rules = self.policy.access

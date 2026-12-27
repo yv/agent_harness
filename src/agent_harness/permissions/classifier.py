@@ -301,6 +301,10 @@ _ENTRY_FIELDS = {
     "skip_options",
     "default",
     "lookup",
+    "read_options",
+    "tasks",
+    "task_options",
+    "task_values",
 }
 
 
@@ -325,6 +329,10 @@ def _validate_entry(name: str, entry: Any) -> None:
     for key in ("effect", "no_args", "with_args", "default"):
         if key in entry:
             Effect(entry[key])
+    if "tasks" in entry:
+        re.compile(entry["tasks"])
+        for option in entry.get("task_options") or ():
+            re.compile(option)
     for key in ("options", "patterns"):
         for value in (entry.get(key) or {}).values():
             Effect(value)
@@ -472,6 +480,8 @@ class _Stage:
 
 
 # The name by which a `curl` that only asks a server on this machine is known.
+# Runners that a project has as a file of its own, usually in its root.
+_PROJECT_SCRIPTS = ("gradlew",)
 LOCAL_CURL = "curl localhost"
 
 # The address ends at a slash, so that nothing after it can name another machine
@@ -1601,6 +1611,8 @@ class _Walker:
             directory, base = posixpath.split(name)
             if self._is_project_tool(name_arg, st):
                 self.key, self.once = base, False
+            elif base in _PROJECT_SCRIPTS and self._locate([name_arg], st) == "inside":
+                pass  # named by its tasks
             elif directory not in tables.standard_dirs:
                 self.key, self.once = name, False
                 if self._locate([name_arg], st) != "inside":
@@ -1802,6 +1814,22 @@ class _Walker:
         )
         return Part(text, Effect.UNKNOWN, f"{label} uses the network", lookup=listed)
 
+    @staticmethod
+    def _tasks(label: str, entry: dict, args: list[Arg], text: str, stdin_args: bool) -> Part:
+        """A build tool whose words are all tasks (`gradle clean test`). Every one has to be in the
+        list, and every option too: others name another build, or a task may publish."""
+        tasks, unlisted = _task_words(entry, args)
+        if stdin_args:
+            return Part(text, Effect.UNKNOWN, f"{label} with arguments the line does not show")
+        if unlisted is not None:
+            return Part(text, Effect.UNKNOWN, f"{label} {unlisted} is not in the tables")
+        if not tasks:
+            return Part(text, Effect.UNKNOWN, f"{label} without a task")
+        for task in tasks:
+            if not re.fullmatch(entry["tasks"], task):
+                return Part(text, Effect.UNKNOWN, f"{label} {task} is not in the tables")
+        return Part(text, Effect.WRITE, f"runner: {label}")
+
     def _entry(
         self, label: str, entry: dict, args: list[Arg], st: _State, text: str, stdin_args: bool
     ) -> Part:
@@ -1836,6 +1864,10 @@ class _Walker:
                 return Part(text, Effect.UNKNOWN, f"{label} without a listed subcommand")
             args = rest
 
+        if len(args) == 1 and not stdin_args and args[0].value in (entry.get("read_options") or ()):
+            return Part(text, Effect.READ, f"{label} {args[0].value}")
+        if "tasks" in entry:
+            return self._tasks(label, entry, args, text, stdin_args)
         if "lookup" in entry:
             return self._lookup(label, entry["lookup"], args, text, stdin_args)
         if entry.get("runner"):
@@ -2406,6 +2438,31 @@ def _union(a: frozenset[str] | None, b: frozenset[str] | None) -> frozenset[str]
     return merged if len(merged) <= MAX_DIRS else None
 
 
+def _task_words(entry: dict, args: list[Arg]) -> tuple[list[str], str | None]:
+    """The tasks of a build tool's command line, and the first argument that is neither a task
+    nor a listed option."""
+    tasks: list[str] = []
+    values = entry.get("task_values") or ()
+    unlisted = None
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg.value is None or arg.glob:
+            unlisted = unlisted or "..."
+        elif arg.value in values:
+            # A value that could turn out to be several words would hide a task.
+            if not rest or (rest[0].value is None and not rest[0].quoted) or rest[0].glob:
+                unlisted = unlisted or arg.value
+            rest = rest[1:]
+        elif not arg.is_option:
+            tasks.append(arg.value)
+        elif not any(re.fullmatch(p, arg.value) for p in entry.get("task_options") or ()) and (
+            arg.value.split("=", 1)[0] not in values or "=" not in arg.value
+        ):
+            unlisted = unlisted or arg.value
+    return tasks, unlisted
+
+
 def _split_options(args: list[Arg]) -> tuple[list[Arg], list[Arg]]:
     """Options and other arguments; after `--` everything is an argument."""
     options: list[Arg] = []
@@ -2525,6 +2582,11 @@ def _command_key(tables: Tables, name: str, args: list[Arg]) -> str | None:
         if not rest or rest[0].value is None:
             return None
         words.append(rest[0].value)
+    elif entry is not None and "tasks" in entry:
+        tasks, unlisted = _task_words(entry, rest)
+        if unlisted is not None and "..." in unlisted:
+            return None
+        words += tasks
     elif name == "make" and rest and not rest[0].is_option:
         if rest[0].value is None:
             return None
@@ -2570,6 +2632,10 @@ def _remembered_key(
 ) -> str | None:
     """The key by which "always allow" may remember a command; None if there is none."""
     entry = _known_entry(tables, name)
+    if entry is not None and "tasks" in entry:
+        # The name has all tasks. An option that is not listed can choose another build.
+        tasks, unlisted = _task_words(entry, args)
+        return key if tasks and unlisted is None and not stdin_args else None
     if entry is not None:
         known = {*(entry.get("subcommands") or ()), *(entry.get("skip_options") or ())}
         first = next((a for a in args if a.value not in known or not a.is_option), None)

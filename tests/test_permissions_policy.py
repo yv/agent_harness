@@ -510,6 +510,40 @@ def test_allowing_a_path_does_not_let_the_code_after_it_out():
     assert verdict.access_keys == ("npm test",) and verdict.access == set()
 
 
+@pytest.mark.parametrize(
+    ("command", "held"),
+    [
+        ("make test", True),
+        ("./gradlew clean test 2>&1 | tail", True),
+        ("mkdir -p out && npm test", True),
+        ("npm ci", True),
+        ('export PATH="/x:$PATH"; npm test', True),
+        # More than writing is asked about, or there is no code to hold.
+        ("npm test && rm -rf src", False),
+        ("npm test; ./deploy.sh", False),
+        ("npm test && git push", False),
+        ("npm test > .git/hooks/pre-commit", False),
+        ("cat .env; npm test", False),
+        ("./gradlew publish", False),
+        ("mkdir out", False),
+    ],
+)
+def test_in_ask_mode_a_yes_to_a_write_is_only_that(command, held):
+    verdict = _contained("ask").check(command)
+    assert verdict.decision == "ask"
+    assert (bool(verdict.code), bool(verdict.writes)) == (held, held)
+    if held:
+        assert verdict.access == _contained("accept_edits").check(command).access
+
+
+def test_what_always_allow_remembers_of_a_held_write():
+    verdict = _contained("ask").check("mkdir a && make test")
+    assert verdict.keys == (("mkdir", "write"), ("make test", "write"))
+    args = {"command": "make test", "access": ["network"]}
+    verdict = _contained("ask").check_call("execute", args)
+    assert verdict.wants == {"network"} and verdict.keys == (("make test", "write"),)
+
+
 def test_which_lines_may_run_twice():
     policy = default_policy()
     gate = _contained("auto")
@@ -518,6 +552,9 @@ def test_which_lines_may_run_twice():
         "cd a && export PATH=/x:$PATH && npm run test:unit > /tmp/o 2>&1; tail /tmp/o": True,
         "uv run pytest | tail": True,
         "make test": True,
+        "./gradlew clean test": True,
+        "./gradlew publish": False,
+        "java Main": False,
         "npm test >> log": False,
         "make": False,
         "make deploy": False,

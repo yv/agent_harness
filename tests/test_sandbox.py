@@ -516,6 +516,14 @@ def test_seatbelt_profile():
     assert '(subpath "/w\\"s")' in odd
 
 
+def test_java_options_of_the_user_are_kept(monkeypatch):
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Xmx1g")
+    ours = "-Djava.io.tmpdir=/run-dir/tmp -XX:-UsePerfData"
+    assert f"JAVA_TOOL_OPTIONS=-Xmx1g {ours}" in shlex.split(Seatbelt(LIMITS).wrap("java"))
+    monkeypatch.delenv("JAVA_TOOL_OPTIONS")
+    assert f"JAVA_TOOL_OPTIONS={ours}" in shlex.split(Seatbelt(LIMITS).wrap_trial("java", "t"))
+
+
 def test_logins_are_closed_while_the_network_is_on():
     limits = dataclasses.replace(LIMITS, logins=("/usr/lib", "/etc/group"))
     online = dataclasses.replace(limits, network=True)

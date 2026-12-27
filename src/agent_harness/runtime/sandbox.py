@@ -36,6 +36,7 @@ from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_
 from agent_harness.permissions.registries import Reach, SettingsError
 from agent_harness.runtime import forwarder
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
+from agent_harness.runtime.gradle import gradle_settings, uses_gradle
 from agent_harness.runtime.registries import Prepared, Registries
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
@@ -97,6 +98,9 @@ _TRIAL_IGNORED = (
     "com.apple.SystemConfiguration.DNSConfiguration",
     # Every program tries it while somebody follows the system's log, as a trial does.
     "com.apple.diagnosticd",
+    # The launcher of Java in /usr/bin, which finds the installed JDK without them.
+    "com.apple.CoreServices.coreservicesd",
+    "com.apple.DiskArbitration.diskarbitrationd",
 )
 # What tools write beside the source. Caches are never source; the others only count where git
 # ignores them and has no file in them.
@@ -221,6 +225,18 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
             ]
         ),
     ]
+
+
+def _java_options(tmp: str) -> list[str]:
+    """On macOS Java takes the temporary directory from the system and not from `TMPDIR`, and that
+    one cannot be written. The file with its performance data is there whatever the option says, so
+    it is turned off. Every JVM reads this variable, also those that a build tool starts; each says
+    so in a line on stderr."""
+    directory = f"-Djava.io.tmpdir={tmp}"
+    if any(c.isspace() for c in tmp):
+        directory = f'"{directory}"'
+    options = [os.environ.get("JAVA_TOOL_OPTIONS", ""), directory, "-XX:-UsePerfData"]
+    return ["JAVA_TOOL_OPTIONS=" + " ".join(o for o in options if o)]
 
 
 def _model_cache(limits: Limits) -> list[str]:
@@ -400,6 +416,7 @@ class Seatbelt:
         return shlex.join(
             [
                 *_environment(limits, limits.tmp),
+                *_java_options(limits.tmp),
                 *_model_cache(limits),
                 SEATBELT,
                 "-p",
@@ -445,6 +462,9 @@ class Seatbelt:
                 "(allow ipc-posix-sem ipc-posix-shm-read*)",
                 # `du` turns off downloads from iCloud for itself.
                 '(allow sysctl-write (sysctl-name "vfs.nspace.prevent_materialization"))',
+                # A question in the form of a write: whether this machine runs programs for a
+                # processor. The launcher of Java finds no JDK without the answer.
+                '(allow sysctl-write (sysctl-name "kern.grade_cputype"))',
                 "(allow signal (target same-sandbox))",
                 f"(allow mach-lookup {_names(_SERVICES)})",
                 f"(deny mach-lookup {_names(_TRIAL_IGNORED)} (with no-log))",
@@ -461,6 +481,7 @@ class Seatbelt:
         return shlex.join(
             [
                 *_environment(self.limits, self.limits.tmp),
+                *_java_options(self.limits.tmp),
                 # Both write only to be faster the next time.
                 "GIT_OPTIONAL_LOCKS=0",
                 "PYTHONDONTWRITEBYTECODE=1",
@@ -958,8 +979,12 @@ class SandboxedShellBackend(LocalShellBackend):
         # The files in the home directory stay closed.
         own = tuple(p for p in limits.unreadable if p.startswith(limits.workspace + "/"))
         readable = access.readable | frozenset(own if access.credentials else ())
+        settings = ""
+        if uses_gradle(command, limits.workspace):
+            own_tmp = self.sandbox.own_loopback and not (limits.shared_tmp or access.interactive)
+            settings = gradle_settings(limits.tmp, "/tmp" if own_tmp else limits.tmp)
         wrapped = self.sandbox.wrap(
-            prepared.prefix + _hardened(command),
+            settings + prepared.prefix + _hardened(command),
             readable,
             network=access.network,
             interactive=access.interactive,
