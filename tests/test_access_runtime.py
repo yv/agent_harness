@@ -194,6 +194,56 @@ async def test_a_command_that_may_not_repeat_goes_back_to_the_agent(tmp_path):
     assert "hunter2" in done.text and runs == 2
 
 
+OUTSIDE_NOTE = "If you approve, it runs without the sandbox and can read the credential files."
+STOPPED_NOTE = (
+    "Earlier in this turn the sandbox stopped a command that needed the workspace's "
+    "credential files."
+)
+
+
+async def test_a_reworded_command_is_asked_about_with_what_the_sandbox_stopped(tmp_path):
+    client, results, _, _ = await session(
+        tmp_path,
+        "env",
+        [
+            # The failure is in a file, and shows only when that is read.
+            run("make deploy > out.txt 2> err.txt; echo ended"),
+            run("tail err.txt", "c2"),
+            run("make -C . deploy", "c3"),
+        ],
+        ["approve"],
+    )
+    assert "ended" in results[0].text and "PermissionError" in results[1].text
+    (request,) = client.requests
+    text = request.content[0].content.text
+    assert "cannot be classified" in text and f"{OUTSIDE_NOTE} {STOPPED_NOTE}" in text
+    # Verre shows only the title.
+    assert f"{OUTSIDE_NOTE} {STOPPED_NOTE} Execute: `make -C . deploy`" in request.title
+    assert "hunter2" in results[2].text
+
+
+async def test_without_a_failure_the_question_only_names_the_sandbox(tmp_path):
+    client, _, _, runs = await session(
+        tmp_path,
+        "plain",
+        [run("make test"), run("make -C . deploy", "c2"), run("rm runs", "c3")],
+        ["reject", "reject"],
+    )
+    unclear, known = (r.content[0].content.text for r in client.requests)
+    assert OUTSIDE_NOTE in unclear and "Earlier" not in unclear
+    assert known == "`rm runs` is destructive" and runs == 1
+
+
+async def test_access_that_was_allowed_is_not_reported_as_stopped(tmp_path):
+    client, _, _, _ = await session(
+        tmp_path,
+        "env",
+        [run("make test"), run("make -C . deploy", "c2")],
+        ["approve", "reject"],
+    )
+    assert "Earlier" not in client.requests[1].title
+
+
 async def test_access_asked_for_and_refused_does_not_run(tmp_path):
     client, _, _, runs = await session(
         tmp_path, "outside", [run("make test", access=["outside"])], ["reject"]

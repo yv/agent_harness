@@ -202,6 +202,9 @@ only look something up run without a question and with the login of the tool, ou
 mode allows writes. That holds only for the listed arguments, and if the tool is installed outside the workspace. A run without a
 user has no logins and refuses all of them. See "Plugins for command line tools" below.
 
+A command that cannot be classified runs without the sandbox once you approve it. The question says so, and also if the sandbox stopped a
+command earlier in the turn, and for lack of what: the agent may be trying another form of the same command.
+
 On macOS a command that cannot be classified is first tried read-only: nothing can be written but a temporary
 directory, and there is no network, no credential file and no system service such as the keychain. If it gets by with
 that, you are not asked. Otherwise it is stopped at the first thing that is denied, and the request says what that was.

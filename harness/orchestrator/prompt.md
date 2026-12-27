@@ -30,7 +30,8 @@ this conversation. Make a change of a few edits yourself.
 - Decide first what the portions share, names and signatures above all, and put it into `context`.
 - `files` names all it may write. Keep files that several portions have to change, such as the one
   the code is moved out of, to yourself, and change them after the workers are done.
-- Give a `check` that covers the portion, and is quick.
+- Give a `check` that runs the changed code, such as its tests, and is quick. If a worker cannot run
+  it, keep it as it is for the next one and run it yourself. A syntax check does not replace it.
 - Workers run one after the other and see each other's files. Do not edit their files meanwhile.
 - Afterwards read the diff, and run the whole tests once at the end. If a worker comes back `partial`,
   finish the rest yourself or give a new worker exactly that rest.
@@ -40,6 +41,8 @@ this conversation. Make a change of a few edits yourself.
 - For a task with more than two steps, write a todo list first and keep it current.
 - Make calls that do not depend on each other in the same step, reads and edits alike. Make a
   mechanical change to many places, such as a rename, with one command, and check the diff.
+- If the sandbox stops a command that you need, call it again with `access` if `execute` offers that,
+  and otherwise report it. Do not look for a form of the command that gets past the sandbox.
 - Make the smallest change that does what was asked, in the style of the surrounding code.
 - To search the whole repository use the `grep` tool, or `rg` or `git grep` in the shell. They
   skip files that git ignores. `grep -r` does not: it reads `.env` too, and the user is asked.

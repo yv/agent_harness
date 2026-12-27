@@ -26,13 +26,14 @@ from agent_harness.permissions import (
     LOCAL_CURL,
     NETWORK,
     OUTSIDE,
+    Classification,
     Decision,
     Effect,
     Gate,
     Verdict,
     only_scripts,
 )
-from agent_harness.runtime.sandbox import ShellAccess, shell_access
+from agent_harness.runtime.sandbox import ShellAccess, lacking, shell_access
 from agent_harness.runtime.trial import Trial
 
 # Where deepagents' file tools have the path.
@@ -117,6 +118,9 @@ class Approver(Protocol):
     def allowed_before(self, call: dict[str, Any], question: Verdict) -> bool:
         """Whether an answer for the session already covers the question."""
 
+    def stopped(self, lacked: frozenset[str]) -> None:
+        """The sandbox kept a command from this, and the user has not allowed it."""
+
     async def may_run(self, call: dict[str, Any], question: Verdict, tried: str) -> dict[str, Any]:
         """Ask the policy's question about a command that could not run read-only. The answer
         has a `type`, and with a rejection maybe a `message` for the model."""
@@ -154,6 +158,20 @@ def _offer_access(tool: Any) -> Any:
 def confined(gate: Gate, *, hardened: bool = False) -> ShellAccess:
     """The sandbox for a subagent that writes: only the files of its task."""
     return ShellAccess(only=gate.writable, localhost=True, hide_logins=True, hardened=hardened)
+
+
+def _plain_read(result: Classification) -> bool:
+    # A command of a service's program needs the network and its login, whatever it does here.
+    remote = any(p.remote is not None for p in result.parts)
+    return result.effect == Effect.READ and not result.flags and not remote
+
+
+def leaves_sandbox(verdict: Verdict) -> bool:
+    """Whether the command runs outside the sandbox once the user has approved it."""
+    result = verdict.classification
+    if result is None or verdict.code:
+        return False
+    return verdict.outside or not _plain_read(result)
 
 
 class PermissionMiddleware(AgentMiddleware):
@@ -257,11 +275,9 @@ class PermissionMiddleware(AgentMiddleware):
                 interactive=True,
                 blocked=set(),
             )
-        # A command of a service's program needs the network and its login, whatever it does here.
-        remote = any(p.remote is not None for p in result.parts)
-        plain_read = result.effect == Effect.READ and not result.flags and not remote
+        plain_read = _plain_read(result)
         return ShellAccess(
-            outside=self.asked and (verdict.outside or not plain_read),
+            outside=self.asked and leaves_sandbox(verdict),
             localhost=self.asked and any(p.key == LOCAL_CURL for p in result.parts),
             # The whole line is known, and none of it shows the values.
             readable=frozenset(result.masked) if plain_read and not unnamed else frozenset(),
@@ -303,6 +319,21 @@ class PermissionMiddleware(AgentMiddleware):
         has |= {CREDENTIALS} if access.credentials else set()
         wants = frozenset(access.blocked - has)
         return verdict.wanting(wants, frozenset(has)) if wants else None
+
+    def _note_stopped(self, result: Any, access: ShellAccess) -> None:
+        """Tell the approver what the sandbox kept from the command. An agent that rewords the
+        command next may come to a form that the user is asked about and that runs outside."""
+        if self.approver is None or access.outside or not isinstance(result, ToolMessage):
+            return
+        lacked = set(access.blocked or ())
+        if not access.credentials:
+            # Also in a command that succeeds: `python x.py 2> err; tail err`.
+            files = tuple(self.gate.credentials.paths)
+            lacked |= lacking(result.text, network=True, unreadable=files)
+        if access.network:
+            lacked.discard(NETWORK)
+        if lacked:
+            self.approver.stopped(frozenset(lacked))
 
     def _offer(self, request):
         if not self.gate.contained:
@@ -389,6 +420,7 @@ class PermissionMiddleware(AgentMiddleware):
             # Each round asks for something the command did not have, so this ends.
             question = self._question(verdict, access)
             if question is None:
+                self._note_stopped(result, access)
                 return result
             allowed = await self.approver.may_rerun(request.tool_call, question)
             self._emit(
@@ -399,6 +431,7 @@ class PermissionMiddleware(AgentMiddleware):
                 decision="allow" if allowed else "reject",
             )
             if not allowed:
+                self._note_stopped(result, access)
                 return _with_note(result, "The user was asked to allow more and declined.")
             access = ShellAccess(
                 network=NETWORK in question.access,

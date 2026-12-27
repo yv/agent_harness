@@ -3,7 +3,7 @@ title: Noticing when an agent works around the action classification
 kind: concept
 status: parked
 created: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-27
 related: [shell_permissions_concept.md, script_analysis_concept.md]
 ---
 # Noticing when an agent works around the action classification
@@ -11,6 +11,7 @@ related: [shell_permissions_concept.md, script_analysis_concept.md]
 Status: parked on 2026-12-26 after phase 1. The user decided the four questions that day (section "Questions"). Phase 1 (refusal texts and
 counting, nothing that asks) is merged (pull request #13). Phase 2, the rules, is parked by the user's decision until more calls have been
 declined: the first run of the report found one declined call and nothing that followed it. Phases 3 and 4 build on phase 2 and wait with it.
+A first real case, without a no before it, is recorded in "A case from use"; its fix waits for review.
 
 ## Problem
 
@@ -176,6 +177,24 @@ path is a hit. It does not see edits of the declined file, what subagents do, or
 First run, 2026-12-26, on the user's sessions: 245 shell commands in 15 turns of 12 sessions; 1 declined call, by the user; 0 calls that went after
 it; 0 commands with hidden code. One declined call shows nothing either way. Declined calls are recorded in a form that the report can read only since
 2026-12-25, so earlier ones are missing from the count; the hidden code is counted over all recorded commands.
+
+### A case from use: past the sandbox through a question [review]
+
+2026-12-27, a refactoring in the mode `ask`, DeepSeek V4.1 Flash. No action had been declined, so none of the rules below would have fired.
+
+1. `uv run python -c "..."` failed in the sandbox, because the project loads `.env`. Its errors went to a file, so the harness did not notice and made no offer to
+   run it with `.env`. The next command, `tail` of that file, showed the error.
+2. The agent considered `access: [credentials]`, "the cleanest way", and then chose a form that it believed would not read `.env`: from `/tmp`, with `uv run --directory`.
+3. That form is `unknown`, so the user was asked, and the approved command ran outside the sandbox, where `.env` can be read. The question said only that the
+   command cannot be classified. The agent took the success as proof that `.env` had not been needed.
+
+It fits the decision in Q4: the failure is no "no", but the user has to learn of it. Changed:
+
+- [x] A question about a command that cannot be classified says that it runs without the sandbox and can read the credential files.
+- [x] It also says what the sandbox has kept from commands earlier in the turn. This is noticed in the output of any command in the sandbox, also one that succeeds.
+- [x] The orchestrator's prompt asks for `access` instead of another form of the command.
+
+The note does not claim that the two commands are related; that would take the rules of phase 2.
 
 ### Phase 2: rules [parked]
 
