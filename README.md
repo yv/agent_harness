@@ -256,8 +256,10 @@ terminal has there, whichever version manager selects it. The shell is asked onc
 `PATH` to directories that it already contains needs no approval.
 
 Looking at this machine is a read: `lsof`, `ps` without the environment of the programs, and `curl` that gets something from
-`localhost`. Where the sandbox cannot serve them (`ps` on macOS, all three on Linux) a line that only reads runs outside it,
-and any other line with them is asked for, unless all it does besides is a plain write that the mode allows.
+`localhost`. Where the sandbox cannot serve them (`ps` on macOS, `ps` and `lsof` on Linux) a line that only reads runs outside it,
+and any other line with them is asked for, unless all it does besides is a plain write that the mode allows. On Linux a command has a
+`localhost` of its own; `curl` gets a way to the ports of this machine that the line names, and to nothing else. This needs `curl` 7.84
+or later. With an older one such a line runs outside the sandbox, like one with `ps`.
 
 `curl` is judged by its host. "Always allow" remembers that host, and the method if it sends something (`curl example.com`, `curl POST example.com`).
 From a package repository it gets its answer through the gateway, which refuses other hosts, also after a redirect. Options that hide where a

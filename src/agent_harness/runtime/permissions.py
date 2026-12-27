@@ -35,6 +35,7 @@ from agent_harness.permissions import (
     Gate,
     Verdict,
     hidden_exits,
+    local_ports,
     only_scripts,
     shorten,
 )
@@ -292,6 +293,7 @@ class PermissionMiddleware(AgentMiddleware):
                 reach=self.approver.reachable() if self.approver else frozenset(),
                 credentials=CREDENTIALS in access,
                 interactive=True,
+                ports=local_ports(result),
                 blocked=set(),
                 cargo=self._cargo(verdict),
             )
@@ -299,6 +301,7 @@ class PermissionMiddleware(AgentMiddleware):
         return ShellAccess(
             outside=self.asked and leaves_sandbox(verdict),
             localhost=self.asked and any(p.key == LOCAL_CURL for p in result.parts),
+            ports=local_ports(result) if self.asked else frozenset(),
             # The whole line is known, and none of it shows the values.
             readable=frozenset(result.masked) if plain_read and not unnamed else frozenset(),
             hardened=scripts,

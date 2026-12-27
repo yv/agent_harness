@@ -7,6 +7,7 @@ from agent_harness.permissions.access import (
     REGISTRIES,
     AccessRules,
     hidden_exits,
+    local_ports,
     only_scripts,
 )
 from agent_harness.permissions.classifier import (
@@ -84,6 +85,7 @@ __all__ = [
     "find_credentials",
     "hidden_exits",
     "load_policy",
+    "local_ports",
     "mcp_servers_file",
     "only_scripts",
     "registry_logins_file",

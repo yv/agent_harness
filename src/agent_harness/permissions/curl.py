@@ -29,7 +29,7 @@ class Word(Protocol):
 
 # The address ends at a slash, so that nothing after it can name another machine
 # (`http://127.0.0.1:3000$p` with `@example.com` in `p`).
-_LOCAL_URL = re.compile(r"(?:https?://)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:/|$)")
+_LOCAL_URL = re.compile(r"(?:(https?)://)?(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?(?:/|$)")
 # Another host only as a plain name: no login, and no `{a,b}` or `[1-9]`, which stand for many.
 _URL = re.compile(r"(?:(https?)://)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::\d+)?)(?:[/?#]|$)")
 
@@ -78,6 +78,8 @@ class Request:
     # Hosts other than this machine, with a port if there is one.
     hosts: tuple[str, ...] = ()
     local: bool = False
+    # The ports of this machine. The address always shows them.
+    ports: frozenset[int] = frozenset()
     # Whether every address says `https` and is literal.
     secure: bool = True
     # Whether everything in it can be read in the line.
@@ -116,6 +118,7 @@ def read_request(args: Sequence[Word]) -> Request | None:
     rest = list(args)
     flags: set[str] = set()
     hosts: dict[str, None] = {}
+    ports: set[int] = set()
     writes: list[Word] = []
     method = None
     local = body = upload = False
@@ -126,8 +129,9 @@ def read_request(args: Sequence[Word]) -> Request | None:
         if shown is None:
             return None
         if not shown.startswith("-"):
-            if _LOCAL_URL.match(shown):
+            if here := _LOCAL_URL.match(shown):
                 local = True
+                ports.add(int(here[2]) if here[2] else 443 if here[1] == "https" else 80)
                 continue
             match = _URL.match(shown) if arg.value is not None else None
             if match is None:
@@ -197,6 +201,7 @@ def read_request(args: Sequence[Word]) -> Request | None:
     return Request(
         hosts=tuple(hosts),
         local=local,
+        ports=frozenset(ports),
         secure=secure,
         literal=literal,
         method=method,

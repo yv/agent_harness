@@ -15,7 +15,7 @@ merged the same day (pull request #4), and so were the faults found by a compari
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
 orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
 after the merge and waiting for review: stopping programs that the agent started, and questions to the npm index
-(both phase 8), what two long runs on Python and Java projects showed (phase 9, 2026-12-27), and `curl` by host (phase 10, 2026-12-28). The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
+(both phase 8), what two long runs on Python and Java projects showed (phase 9, 2026-12-27), `curl` by host (phase 10, 2026-12-28), and `curl` to this machine from inside `bwrap` (phase 11, 2026-12-28). The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
 were merged on 2026-12-26 and 27 (pull requests #14, #16, #19).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
 A change of the mode during a turn (phase 4) is built and waits for review.
@@ -852,7 +852,7 @@ Limits:
   also change a local database, as it could before.
 - A command in the background (`npm run dev &`) returns at once with success, so its failure is not seen.
 - Downloads are not kept between sessions, since the caches in the home directory cannot be written.
-- With `bwrap` a server outside the sandbox looks like one that is not running. No question comes up, but the agent is
+- With `bwrap` a server outside the sandbox looks like one that is not running, except for `curl` (phase 11). No question comes up, but the agent is
   told that only servers of the command itself can be reached, and can ask for the network.
 
 ### Phase 9: what two long runs were asked for [review]
@@ -877,6 +877,24 @@ Replayed in `accept_edits`, the questions per turn go from 15.4 to 8.4.
 
 Still asked for: scripts that change `sys.path` or import `tempfile`, installed programs by path (`/tmp/env/bin/tool`), and `rm` after `cd /tmp/x && a; `,
 where the `cd` may have failed.
+
+### Phase 11: `curl` to this machine from inside `bwrap` [review]
+
+2026-12-28. With `--unshare-net` a command has a loopback of its own, so a line with `curl localhost` ran outside the sandbox, where only the
+reading of its text held it. The real network inside is no way out, since `bwrap` cannot limit it to this machine.
+
+- [ ] [review] **A proxy for one command.** `curl` takes `ALL_PROXY=socks5h://localhost/path/to/socket`, also for `localhost`. The socket is in the
+  directory of the one command, and the proxy behind it connects only to this machine, on the ports that the line names. The network of the
+  command stays off. The variables of other proxies are unset for it, and the command itself is not changed.
+- [ ] [review] **Not for a line that runs code** (`npm run dev & curl localhost:3000`): it means the server that it starts, which is inside.
+  An accepted script (`curl ... | python3 -c ...`) starts none. So a POST with one behind it is no longer asked for.
+- [ ] [review] **If no server answers**, `curl` fails with 97 and speaks of a proxy, not with 7. The agent is told which port was silent.
+
+As built: `runtime/local.py`, `local_ports` in `permissions/access.py`, `ShellAccess.ports`. Tried with `curl` 8.18 and `bwrap` 0.11.1 on Ubuntu 26.04.
+
+Limits: needs `curl` 7.84; with an older one, or a `TMPDIR` too long for a socket, the line runs outside as before. A line that only sends something
+(`curl -d`) is a plain write, and runs outside on both systems like `mkdir`. A `~/.curlrc` with a proxy wins over the variable, and then `curl`
+reaches nothing. `ps`, `pgrep` and `lsof` still run outside. Other programs (`wget`, a script) do not get this way.
 
 ### Phase 10: `curl` by host, and programs behind a `cd` [review]
 
@@ -982,7 +1000,7 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
 - **`ps`** is asked for with `-E` or `e`, which show the environment of programs. Command lines are shown, and with them a key
   that somebody passed as an argument.
 - **Outside the sandbox:** `ps` cannot start in Seatbelt. In `bwrap`, `ps` and `lsof` show only the sandbox's own processes
-  without an error (3 of 368), and `curl` finds no server. So these run outside if the whole line is a literal read; a
+  without an error (3 of 368), and `curl` finds no server (it does since phase 11). So these run outside if the whole line is a literal read; a
   line with a variable or with code is asked for, and the answer is not remembered.
 - **`pkill` and `kill`** (decided and built 2026-12-25). In the recorded sessions 8 lines stop something, and 6 of them start
   the server in the same line. Such a line runs in the sandbox, which lets it signal only what it started itself, whatever
