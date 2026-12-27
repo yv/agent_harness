@@ -1,16 +1,16 @@
 ---
 title: Zones for permission decisions
 kind: concept
-status: draft
+status: active
 created: 2026-12-27
 updated: 2026-12-27
 related: [shell_permissions_concept.md, infrastructure_plugins_concept.md, worker_subagent_concept.md, workaround_classifier_concept.md]
 ---
 # Zones for permission decisions
 
-Status: draft of 2026-12-27, nothing is built. The findings under "What was tried" were made that day on Linux with the policy on `main`. Five questions wait
-for a decision (section "Questions"). If Q3 is decided as recommended, this replaces the file `environments.yaml` from
-`infrastructure_plugins_concept.md`, which is agreed but not built.
+Status: written on 2026-12-27. The user decided Q1, Q4 and Q5 the same day; Q2 is open, and Q3 (one file for zones and environments) waits for review. Phase 1, the local
+zones without configuration, is built and tested on Linux and waits for review and for a test on macOS. The other phases are not started: Kubernetes is put off until there is a
+cluster to try it on, and AWS gets a proposal of its own that also covers Terraform and CDK. "What was tried" describes the policy before phase 1.
 
 ## Problem
 
@@ -42,6 +42,8 @@ The code has the idea in three places already, each on its own: `temp_dirs` (`/t
 | `durable` | has to outlive the session | as the mode says | asked | `work` |
 | `ephemeral` | nothing is lost with it | runs | runs | `throwaway` |
 
+For remote things "runs" has a limit, see "What a status allows at a service".
+
 What nobody has declared is `durable` in the workspace. Elsewhere it keeps the rules it has: a write outside the workspace is asked for, and so is every change at a service
 (the level `ask`).
 
@@ -64,8 +66,8 @@ These are the lists of the worker's sandbox. For all but `/tmp`:
 
 - The path is literal, inside the workspace, and leads through no symbolic link.
 - `git ls-files --cached --others --exclude-standard -- DIR` prints nothing. That covers tracked files as well as new ones that git does not ignore.
-- The ignoring rule (`git check-ignore -v` names its file) was not changed in this session. Otherwise the agent could add a line and then delete.
-- The directory holds no credential file and no `.git` of its own.
+- The file with the ignoring rule (`git check-ignore -v` names it) is committed as it is. Otherwise the agent could add a line and then delete. `.git/info/exclude` does not count.
+- The directory holds no credential file, and no `.git` in itself or one level below.
 - Without a git repository only the caches count.
 
 If one of these fails, the command is decided as today. The check runs directly before the command, not once per session.
@@ -80,17 +82,20 @@ If one of these fails, the command is decided as today. The check runs directly 
 | `pytest`, `ruff check .`, `npx tsc --noEmit` | `write` | ask | run | in `ask`: runs where only ephemeral zones can be written (Q1) |
 | `echo x > src/__pycache__/a.pyc`, `cp x build/` | `write` | ask | run | as today |
 | `mv data/orders.json /tmp/x` | `write` | ask | run | asked: it takes something durable away |
+| `mv .env notes.txt`, `cp .env build/`, `cat .env > notes.txt` | `write` | ask | run | asked: the copy is no longer protected |
 | `rm -rf data` (ignored by git), `git clean -fdX` | `destructive` | ask | ask | as today |
 
 The harness has no plan mode; `ask` is the mode meant here, and a plan mode would use the same column. `strict` also runs what is ephemeral; today it refuses `rm -rf build`.
-A worker can remove its own build output, which it cannot today.
+A worker may remove its own build output through the shell. On Linux the directory itself stays, because it is a mount point.
 
-Three rows need a reason:
+Four rows need a reason:
 
 - **Own content in a cache stays a `write`.** A `.pyc` file or `dist/cli.js` is code that the user will start later, outside the sandbox. That a tool fills a
   cache is harmless; that the agent writes a line into one is not what caches are for.
 - **Moving something durable into an ephemeral zone counts as deleting it.** Otherwise two harmless steps make a deletion: `mv data /tmp/x`, then `rm -rf /tmp/x`. Both run
   in `auto` without a question today. More ephemeral zones would mean more such ways.
+- **A credential has to stay recognizable.** It is protected by its name: the questions and the sandbox know `.env`, not `notes.txt`. So a move, copy, link or redirect is asked for if the new name is
+  not that of a credential file, or if it lies in an ephemeral zone. `mv .env .env.bak` stays an ordinary write. `strict` and subagents refuse.
 - **Checks in `ask`.** What `pytest` does is not in its text, so the class cannot say that it only writes caches. The sandbox can: the workspace is read only
   except for the ephemeral zones. If the command wants more, the user is asked, as with the read-only trials of phase 8 in `shell_permissions_concept.md`.
 
@@ -116,23 +121,61 @@ The syntax is the one the user proposed: a scope is a list of `key=value`, all o
 not accept in `{ns: *}` (tried).
 
 ```yaml
-  - scope: [context=prod-eu, ns=shop]
+zones:
+  - name: production
+    scope: [context=prod-eu]
     status: readonly
-  - scope: [context=staging, ns=test-*]
-    status: ephemeral
-  - scope: [context=staging, ns=shop, volume=data-mysql-*]
+    read_as: {context: prod-eu-viewer}      # optional: another login for reads
+    notes: Payments run in namespace `pay`. Deployments go through Argo, never `kubectl apply`.
+  - name: production                        # the same environment, seen by another tool
+    scope: [profile=shop-prod]
     status: readonly
+  - name: staging
+    scope: [context=staging]
+    status: durable
+    zones:
+      - scope: [ns=test-*]
+        status: ephemeral
+      - scope: [ns=shop, volume=data-mysql-*]
+        status: readonly
   - scope: [host=web-1.example.com, path=/srv/releases/**]
     status: readonly
-  - scope: [profile=shop-dev, bucket=shop-scratch]
-    status: ephemeral
 ```
+
+### One file, and environments as named zones
+
+The planned `environments.yaml` was a flat list: a name, the targets, a level. It already needed a hierarchy, since its `scratch` was a namespace inside the cluster of `staging`, and could only
+express it by repeating the context. Zones have that hierarchy. So there is one file, and the two proposals divide the work:
+
+| | Says | Where |
+|---|---|---|
+| Plugin | which argument names the context, namespace, profile; how the current target is found and pinned; how to look up mounts | `infrastructure_plugins_concept.md` |
+| Zone | what a target is worth, its notes, its login for reads | here, `zones.yaml` |
+| Policy | what a mode does with status and class | `policy.yaml` |
+
+- **An environment is a zone with a `name`.** Entries with the same name belong together, which is how one environment covers several tools. Questions and the trace use the name.
+- **`zones:` inside a zone inherits the scope** of the one around it, and its name, notes and `read_as` unless it has its own. It is only a shorter way to write the full scope; the rules below
+  work on the full ones. Two levels are enough for all examples so far, but nothing limits the depth.
+- **A child may be looser than its parent** (an `ephemeral` namespace in a `readonly` cluster). The user wrote both.
+
+### What a status allows at a service
+
+| Status | Reads | Writes | Unknown programs in a pod or on a server | Deletes |
+|---|---|---|---|---|
+| `closed` | refused | refused | refused | refused |
+| `readonly` | run | refused, with the reason and the notes | refused | refused |
+| not declared | run, after one question per target and session | asked | asked | asked |
+| `durable` | run | like local writes: asked in `ask`, run in `accept_edits` and `auto` | asked | asked |
+| `ephemeral` | run | like local writes | like local writes | like local writes |
+
+This is the table decided on 2026-12-25, with the new names. `readonly` and `closed` hold in every mode, and a question cannot override them. `ephemeral` does not cover the flag `secret`,
+or an argument that is unlisted or names another server or login.
 
 | Where | Keys | What is ephemeral without being told | What can enforce it |
 |---|---|---|---|
 | Kubernetes | `context`, `ns`, `pod` and other kinds, `volume`, `path` | `/tmp` in a pod, if no lasting volume is mounted there | a login that may only read (`read_as`) |
 | Server over ssh | `host`, `path` | `/tmp` | another user on the server |
-| AWS | `profile`, `region`, a resource (`bucket`, `arn`), `tag` | nothing | a role with a session policy, which can only take rights away |
+| AWS | `profile` and more, in the separate proposal | | |
 
 ### Which declaration counts
 
@@ -161,8 +204,6 @@ not accept in `{ns: *}` (tried).
 - **Kubernetes:** the pod's `volumes` and `volumeMounts` say what lies behind a path. `persistentVolumeClaim`, `hostPath`, `nfs` and `csi` count as durable, `configMap` and `secret`
   as read only, `emptyDir` like the pod. One `kubectl get pod -o json` per pod, a read, kept until the pod is replaced.
 - **ssh:** `findmnt -T PATH` says whether a path is on a network file system.
-- **AWS:** little can be looked up in general. An instance can take its volumes with it (`DeleteOnTermination`), a database its automatic backups. So
-  only what is declared counts, and a delete stays asked for if the plugin does not know what goes with it.
 
 If a lookup fails, the thing counts as undeclared, never as ephemeral.
 
@@ -171,14 +212,10 @@ If a lookup fails, the thing counts as undeclared, never as ephemeral.
 It is not quite the `/tmp` at home. Databases keep sockets there, other users and programs share it, and a pod that writes more than its limit of ephemeral
 storage is evicted. So creating a file there is free, and removing is free only for what the agent created in this session (Q5).
 
-### Tags
-
-A tag such as `purpose=scratch` is the handiest scope in AWS, but the agent could set it itself. Setting a tag that a zone uses is therefore always asked for.
-
 ## One function
 
 Everything goes through `zone_of(thing) -> status, and who says so` in `permissions/zones.py`. It is used by the path rule of the classifier, the `delete` tool and the file
-tools, the sandbox (what is read only, what a worker or a check in `ask` may write), and later the plugins. `by_products` moves there. `policy.yaml` gets the rows `ephemeral` and
+tools, the sandbox (what is read only, what a worker or a check in `ask` may write), and later the plugins. Phase 1 has the part for ephemeral files. `policy.yaml` has a row `ephemeral` and later gets
 `remote_ephemeral`; `readonly` and `closed` need none, since no mode changes them.
 
 - **Trace:** the `permission` event names the zone and its source (built in, git, declaration), so that a wrong guess can be found.
@@ -188,8 +225,8 @@ tools, the sandbox (what is read only, what a worker or a check in `ask` may wri
 ## What was tried
 
 - **Decisions:** the columns for today in "What changes" are from the policy itself, 29 commands in four settings, in a small repository with `build/`, `dist/` and `data/` ignored.
-- **`git check-ignore` is not enough, and the worker's sandbox has this gap.** With `keep/*` and `!keep/k.txt` in `.gitignore`, git reports `keep/` as ignored, although `k.txt`
-  is a new file it does not ignore. `by_products` asks only this and for tracked files, so it would open such a `build/`. `git ls-files --others --exclude-standard` shows the file.
+- **`git check-ignore` is not enough, and the worker's sandbox had this gap** (closed in phase 1). With `keep/*` and `!keep/k.txt` in `.gitignore`, git reports `keep/` as ignored, although `k.txt`
+  is a new file it does not ignore. `by_products` asked only this and for tracked files, so it opened such a `build/`. `git ls-files --others --exclude-standard` shows the file.
 - **`CACHEDIR.TAG` is no proof.** pytest and ruff put this standard mark into their caches, but uv also puts it into `.venv`. Its specification calls the mark a hint.
 - **Tests with a read-only workspace:** in `bwrap`, 30 tests of this repository passed with nothing in the workspace writable. pytest gave a warning about its cache and ended with 0. A test
   that wrote a file failed with "Read-only file system".
@@ -211,29 +248,45 @@ distinguishes files that may be deleted from files that may be changed.
 
 ## Questions
 
-### Q1: May `ask` run tests and linters without a question? [open]
+### Q1: May `ask` run tests and linters without a question? [done]
 
-Recommended: yes, where the sandbox lets them write only ephemeral zones, first on macOS, where a denied write is noticed. The code they run is the project's, and every edit to
-it was approved. The alternative is to free only the deletions, and to keep asking for `pytest` in `ask`.
+Decided 2026-12-27: yes, where the sandbox lets them write only ephemeral zones. The code they run is the project's, and every edit to it was approved.
 
 ### Q2: Do `node_modules` and `.venv` count as ephemeral? [open]
 
-Recommended: no, not by default. They can be made again, but only with the network, and they may hold packages installed by hand. A user who wants it declares it.
+Built as: no. The user is not sure about the default, and points out that a stuck agent has to be able to start over.
 
-### Q3: One file for all zones? [open]
+**Why they often cannot be made again:**
 
-Recommended: yes, `zones.yaml` in place of the agreed `environments.yaml`, with the four statuses in place of its five levels; the fifth, `ask`, is what is not declared. `notes` and `read_as`
-move along. The decisions behind the levels stay. The alternative is two files with two vocabularies for one idea.
+- **What made them is not always written down.** Without a committed lockfile the next install picks other versions. A `pip install x` by hand, `npm link`, a sibling project installed as editable, a patch
+  made in place: nothing records these, and nobody notices until something fails.
+- **The way back is narrower than the way in.** The sandbox lets installers reach package registries. A package that downloads a program from another host while it installs, or comes from a git repository,
+  needs a question; a private registry needs a login, which may have expired.
+- **It fails at the worst moment.** The old state is gone before the new one is known to work. An agent that was stuck with a broken package is then stuck without any, and offline there is no way back.
 
-### Q4: Does `ask` also ask in an ephemeral namespace? [open]
+**Why they often can:** with a committed lockfile, public packages and a network, a new install gives practically the same. That is the normal case in a maintained project, so "in most cases it cannot be
+recreated" would claim too much. The point is that the harness cannot see which case it has.
 
-Recommended: yes, as decided on 2026-12-25 for `throwaway`: creating a pod is more than a cache, and the mode promises questions. It would differ from local ephemeral files, which
-run in `ask`. The alternative is to treat both alike.
+**A stuck agent has a better way.** `npm ci` and `uv sync` run in `accept_edits` and `auto` without a question today (tried), and `npm ci` empties `node_modules` itself. They name the lockfile as the source, which a
+bare `rm -rf` does not.
 
-### Q5: `/tmp` in a pod or on a server that nobody declared? [open]
+| Option | Stuck agent | Risk |
+|---|---|---|
+| a. asked for, and the question and the refusal name `npm ci` or `uv sync` (recommended) | one question, or none if it reinstalls | none new |
+| b. free in `accept_edits` and `auto` if a lockfile is committed and unchanged | no question | things installed by hand, and a failing install |
+| c. ephemeral like `build/` | no question, also in `ask` | all of the above |
 
-Recommended: creating is like a local write, removing is free only for what the agent created in this session, and everything under a `readonly` declaration is refused. The
-alternative is to ask for every write to an undeclared target, as agreed for the level `ask`.
+### Q3: One file for zones and environments? [review]
+
+The user asked on 2026-12-27 for a proposal that removes the overlap. It is the section "One file, and environments as named zones", and the infrastructure proposal is shortened to match.
+
+### Q4: Does `ask` also ask in an ephemeral namespace? [done]
+
+Decided 2026-12-27: yes. Temporary resources can be created freely in `accept_edits` and `auto`; `ask`, or a plan mode, asks.
+
+### Q5: `/tmp` in a pod or on a server that nobody declared? [done]
+
+Decided 2026-12-27: creating is like a local write, removing is free only for what the agent created in this session, and everything under a `readonly` declaration is refused.
 
 ## Phases
 
@@ -241,33 +294,45 @@ alternative is to ask for every write to an undeclared target, as agreed for the
 
 - [ ] count in the recorded sessions how many questions were about caches, build output and `/tmp`, and how many about checks in `ask`
 
-### Phase 1: local zones without configuration [todo]
+### Phase 1: local zones without configuration [review]
 
-- [ ] `zones.py` with the rules above, used by the classifier, the `delete` tool and the worker's sandbox; closes the gap in `by_products`
-- [ ] row `ephemeral` in `policy.yaml`; zone in the trace; `harness zones explain`
-- [ ] moving something durable into an ephemeral zone is `destructive`
-- [ ] tests: every condition once violated, links, `build/../src`, a `.gitignore` changed in the session
+- [ ] [review] `permissions/zones.py` with the rules above, used by the classifier, the `delete` tool and the worker's sandbox; names in `commands.yaml`, row `ephemeral` in `policy.yaml`, zone in the trace
+- [ ] [review] moving something durable into an ephemeral zone is `destructive`
+- [ ] [review] a credential that is moved or copied to where it is not protected is asked for (`secret`)
+- [ ] [review] a build directory for a worker has to be ignored with everything in it; the prompts of the orchestrator and the worker say so
+- [ ] test on macOS, by the user
+
+As built (2026-12-27):
+
+- **Prompt and check, both.** The user suggested to have the prompt require that build directories are in `.gitignore` before a worker uses them. It now tells the orchestrator, because a worker cannot change
+  `.gitignore`. The sandbox checks it all the same, since a prompt can be ignored. A rule that is not committed yet is enough for a worker to write there, but not for deleting without a question.
+- **What stays an ordinary write:** `tee`, `cp` and redirects into a cache. Only `mkdir`, `touch`, `rmdir`, `rm`, the `delete` tool and the `find ... -exec rm` form above are free.
+- **`git mv` into an ignored directory** is not treated as a move away: git still tracks the files there, so the directory does not count as ephemeral.
+- **Moves inside a script** (`shutil.move`) are not recognized.
+- **Found on the way:** `rm -rf` on a directory below `/tmp` that contains the workspace counted as removing temporary files, and ran in `accept_edits` and `auto`. Fixed.
+- **Asked for that was not before:** `cat .env > copy.txt`, which phase 3 of `shell_permissions_concept.md` let pass as a copy inside the workspace.
 
 ### Phase 2: checks in `ask` [todo]
 
-- [ ] runners tried with only ephemeral zones writable (macOS); a longer limit than the 30 seconds of a trial
+- [ ] runners with only ephemeral zones writable (macOS); a longer limit than the 30 seconds of a trial
 - [ ] [open] Linux: an overlay where `bwrap` offers it, otherwise the question as today
 
 ### Phase 3: `zones.yaml` for local paths [todo]
 
 - [ ] declarations, validation, `readonly` in the sandbox and the file tools, notes in refusals
+- [ ] `harness zones explain PATH`
 
-### Phase 4: Kubernetes [todo]
+### Phase 4: Kubernetes [parked]
 
-Together with phase 2 of `infrastructure_plugins_concept.md`.
+Put off on 2026-12-27: it needs a temporary cluster (k3s) to try it on. Goes together with phase 2 of `infrastructure_plugins_concept.md`.
 
-- [ ] scopes, the five rules, lookup of mounts, `read_as`
-- [ ] tried against a local cluster with a persistent volume shared by two pods
+- [ ] [parked] scopes, nested zones, the five rules, lookup of mounts, `read_as`
+- [ ] [parked] tried against a local cluster with a persistent volume shared by two pods
 
 ### Later [parked]
 
 - [ ] [parked] a record of what the agent created, so that it counts as ephemeral, with a list of what is left at the end; needed for removing files in a remote `/tmp`
-- [ ] [parked] ssh and AWS, once they have plugins
+- [ ] [parked] ssh, once it has a plugin
 - [ ] [parked] a repository may bring zones that only tighten (`readonly`, `closed`)
 - [ ] [parked] an answer "treat this directory as ephemeral" in the question itself
 
@@ -278,4 +343,3 @@ Together with phase 2 of `infrastructure_plugins_concept.md`.
 - Claude Code sandboxing: <https://code.claude.com/docs/en/sandboxing>
 - Kubernetes volumes and their lifetime: <https://kubernetes.io/docs/concepts/storage/volumes/>
 - Limits of ephemeral storage and eviction: <https://kubernetes.io/docs/concepts/storage/ephemeral-storage/>
-- AWS session policies: <https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html>
