@@ -47,6 +47,7 @@ PROGRAMS = {
     # Not below /tmp, which these commands may write.
     "outside": "open(open('target').read(), 'w').write('x')",
     "plain": "print('fine')",
+    "fails": "raise SystemExit('one test failed')",
     "sleep": "import time\ntime.sleep(30)",
 }
 
@@ -103,6 +104,26 @@ async def test_a_command_that_needs_nothing_runs_once_without_a_question(tmp_pat
     assert client.requests == [] and runs == 1 and "fine" in results[0].text
     (event,) = [e for e in events if e["type"] == "permission"]
     assert event["contained"] is True and event["access"] == []
+
+
+HIDDEN = "[Exit code 0 does not say whether `make test"
+
+
+@pytest.mark.parametrize("mode", ["accept_edits", "ask"])
+async def test_a_failure_behind_a_pipe_is_not_reported_as_a_success(tmp_path, mode):
+    line = "make test 2>&1 | tail -5"
+    _, results, _, _ = await session(tmp_path, "fails", [run(line)], ["approve"], mode=mode)
+    text = results[0].text
+    assert "one test failed" in text and "with exit code 0]" in text and HIDDEN in text
+
+
+async def test_an_exit_code_that_counts_needs_no_note(tmp_path):
+    lines = ["make test", "set -o pipefail; make test | tail", "ls | head"]
+    _, results, _, _ = await session(
+        tmp_path, "fails", [run(line, f"c{i}") for i, line in enumerate(lines)], ["approve"] * 3
+    )
+    assert not any("Exit code 0 does not say" in r.text for r in results)
+    assert "with exit code 0]" not in results[0].text + results[1].text
 
 
 async def test_a_test_with_a_local_server_needs_no_question(tmp_path):

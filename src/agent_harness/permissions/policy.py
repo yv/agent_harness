@@ -292,7 +292,7 @@ class Verdict:
     def wanting(self, wants: frozenset[str], granted: frozenset[str] = frozenset()) -> Verdict:
         """The question whether this line may have `wants`, on top of what it has."""
         total = self.access | wants | granted
-        names = ", ".join(dict.fromkeys(f"`{_shorten(p.text)}`" for p in self._own_code))
+        names = ", ".join(dict.fromkeys(f"`{shorten(p.text)}`" for p in self._own_code))
         verb = "asks for" if len(self._own_code) == 1 else "ask for"
         if wants == {OUTSIDE}:
             verb = verb.removesuffix(" for")
@@ -330,7 +330,7 @@ class Verdict:
         if self.part is not None and self.part.exposure and self.part.exposure.included:
             text = _included(self.part.exposure)
         elif self.classification is not None:
-            whole = f"`{_shorten(self.classification.command)}` "
+            whole = f"`{shorten(self.classification.command)}` "
             if text.startswith(whole):
                 text = f"This command {text.removeprefix(whole)}"
         text = text[:1].upper() + text[1:]
@@ -438,7 +438,7 @@ _ASKS_WRITABLE = re.compile(r"(?:\btest|\[)\s[^\]]*-w\s|os\.access|accessSync|W_
 _GIT_REASON = "changes git hooks or configuration, which can run programs outside the sandbox"
 
 
-def _shorten(text: str) -> str:
+def shorten(text: str) -> str:
     text = " ".join(text.split())
     return text if len(text) <= 120 else text[:117] + "..."
 
@@ -448,7 +448,7 @@ def _included(exposure: Exposure) -> str:
 
 
 def _describe(part: Part) -> str:
-    text = _shorten(part.text)
+    text = shorten(part.text)
     if PROTECTED in part.flags:
         return f"`{text}` changes a permission policy file"
     if GIT_CONFIG in part.flags:
@@ -686,7 +686,7 @@ class Gate:
             if targets.foreign:
                 more = len(targets.foreign) - 1
                 reason = (
-                    f"`{_shorten(part.text)}` would stop a program that the agent did not start "
+                    f"`{shorten(part.text)}` would stop a program that the agent did not start "
                     f"in this session: {targets.foreign[0]}" + (f" and {more} more" if more else "")
                 )
                 return Verdict(
@@ -704,7 +704,7 @@ class Gate:
         return Verdict(
             decision,
             part=stops[0],
-            reason=f"`{_shorten(stops[0].text)}` stops a program that the agent started",
+            reason=f"`{shorten(stops[0].text)}` stops a program that the agent started",
             classification=result,
             asked=stops if decision == Decision.ASK else (),
             outside=True,
@@ -750,7 +750,7 @@ class Gate:
         if found is None:
             return None
         program = found.remote.program
-        reason = f"`{_shorten(found.text)}` uses the login of `{program}`"
+        reason = f"`{shorten(found.text)}` uses the login of `{program}`"
         if not asked:
             return Verdict(
                 Decision.ALLOW, part=found, reason=reason, classification=result, outside=True
@@ -814,7 +814,7 @@ class Gate:
         plain = plain and not any(p.script for p in result.parts)
         if plain and not re.search(r"[$`]|[<>]\(", result.command):
             return replace(verdict, outside=True)
-        reason = f"`{_shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"
+        reason = f"`{shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"
         return replace(
             verdict,
             decision=Decision.ASK,
@@ -1047,7 +1047,7 @@ class Gate:
             and rules.uses_network(part)
             and (row[part.effect.value] != Decision.ASK)
         ):
-            reason = f"`{_shorten(part.text)}` uses the network"
+            reason = f"`{shorten(part.text)}` uses the network"
         if decision == Decision.REFUSE:
             reason += f", which is refused in a `{self.setting}` run."
         return Verdict(

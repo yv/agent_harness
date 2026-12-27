@@ -143,6 +143,23 @@ def runs_code(part: Part) -> bool:
     return part.effect.rank >= Effect.UNKNOWN.rank
 
 
+# With these the author of the line has thought of it.
+_KEEPS_EXIT_CODE = re.compile(r"\bpipefail\b|\bPIPESTATUS\b")
+
+
+def hidden_exits(result: Classification) -> tuple[str, ...]:
+    """The commands of a line whose failure a pipe hides: `npm test` in `npm test | tail`. Only
+    those that run code, and no accepted script, which can only fail with a message."""
+    if _KEEPS_EXIT_CODE.search(result.command):
+        return ()
+    found = (
+        p.text
+        for p in result.parts
+        if p.piped and runs_code(p) and not p.script and p.untainted != Effect.READ
+    )
+    return tuple(dict.fromkeys(found))
+
+
 def only_scripts(result: Classification) -> bool:
     """Whether the code in the line is all scripts whose text was accepted. They can do without
     what other programs may need, such as making code from strings."""

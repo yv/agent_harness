@@ -9,7 +9,7 @@ related: [shell_permissions_concept.md, registry_logins_concept.md]
 # Java projects in the sandbox
 
 Status: phases 1 (Java in a read-only trial, temporary directory) and 2 (build and test in the sandbox) are built and wait for review, with
-phase 3. Phases 4 and 5 wait for a decision. Everything here was looked at on macOS with JDK 25 and Gradle 9.7.1; Maven and Linux were not tried.
+phases 3 and 5. Phase 4 waits for a decision. Everything here was looked at on macOS with JDK 25 and Gradle 9.7.1; Maven and Linux were not tried.
 
 ## The problem
 
@@ -127,7 +127,15 @@ New versions of dependencies need the network. The gateway of [registry_logins_c
 - It has a trust store of its own, so the certificate of the session probably has to be put into one. Not tried.
 - Logins are in `~/.m2/settings.xml` and `~/.gradle/gradle.properties`. Neither may be shown to the command.
 
-## Phase 5: a failed build behind a pipe [open]
+## Phase 5: a failed build behind a pipe [review]
 
 `./gradlew build 2>&1 | tail -60` was reported as "Command succeeded with exit code 0" after `BUILD FAILED`. The model saw it in the text
-here. This is not special to Java. Possible: say in the result that the exit code is that of `tail`, whenever the line ends in a pipe.
+here. This is not special to Java: in the recorded sessions (705 commands) 122 lines with a build or a test in front of a pipe reported 0, and the
+output of up to 32 of them looks like a failure (a rough search for words such as `FAILED`).
+
+As built (2026-12-27): if the exit code is 0 and a command that runs code is the first of a pipe, the result ends with "Exit code 0 does not say whether
+`./gradlew build` succeeded: a pipe has the exit code of its last command. Look at the output." The command runs unchanged. There is no note for
+plain reads (`grep x | head`), nor if the line has `pipefail` or `PIPESTATUS`. On the recorded commands it would have come 180 times, mostly for `pytest`,
+Gradle, linters and `tsc`. `hidden_exits` in `permissions/access.py`, `_with_hidden_exits` in `runtime/permissions.py`.
+
+Not covered: `npm test; echo done`, where the last command hides the exit code without a pipe, and a program in the middle of a pipe.

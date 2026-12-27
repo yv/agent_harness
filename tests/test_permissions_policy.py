@@ -14,6 +14,7 @@ from agent_harness.permissions import (
     PolicyError,
     Targets,
     default_policy,
+    hidden_exits,
     load_policy,
     user_policy_file,
 )
@@ -542,6 +543,34 @@ def test_what_always_allow_remembers_of_a_held_write():
     args = {"command": "make test", "access": ["network"]}
     verdict = _contained("ask").check_call("execute", args)
     assert verdict.wants == {"network"} and verdict.keys == (("make test", "write"),)
+
+
+@pytest.mark.parametrize(
+    ("command", "hidden"),
+    [
+        ("npm test 2>&1 | tail -20", ("npm test",)),
+        (
+            "cd web && timeout 9 ./gradlew build | grep -v WARN | tail",
+            ("timeout 9 ./gradlew build",),
+        ),
+        ("make lint | tail; make test | tail; git diff", ("make lint", "make test")),
+        ("export PATH=/x:$PATH; npm test | tail", ("npm test",)),
+        ("bash probe.sh | head", ("bash probe.sh",)),
+        ("npm ci | tail -3", ("npm ci",)),
+        ("npm test", ()),
+        ("npm test > log; tail log", ()),
+        ("cat log | npm test", ()),
+        ("grep -rn x src | head", ()),
+        ("export PATH=/x:$PATH; ls | tail", ()),
+        ("python3 -c 'print(1)' | head", ()),
+        ("set -o pipefail; npm test | tail", ()),
+        ("npm test | tail; echo ${PIPESTATUS[0]}", ()),
+    ],
+)
+def test_which_failures_a_pipe_hides(command, hidden):
+    found = hidden_exits(_contained().classify(command))
+    # The text of a part has its redirects or not; both name the command.
+    assert tuple(t.removesuffix(" 2>&1") for t in found) == hidden
 
 
 def test_which_lines_may_run_twice():

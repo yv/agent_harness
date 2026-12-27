@@ -33,7 +33,9 @@ from agent_harness.permissions import (
     Effect,
     Gate,
     Verdict,
+    hidden_exits,
     only_scripts,
+    shorten,
 )
 from agent_harness.permissions.registries import Reach
 from agent_harness.runtime.sandbox import ShellAccess, lacking, shell_access
@@ -426,7 +428,7 @@ class PermissionMiddleware(AgentMiddleware):
         if refused is not None:
             return refused
         with shell_access(self._access(verdict)) if verdict else nullcontext():
-            return handler(self._without_access(request))
+            return _with_hidden_exits(handler(self._without_access(request)), verdict)
 
     async def awrap_tool_call(self, request, handler):
         request = self._in_workspace(request)
@@ -434,7 +436,7 @@ class PermissionMiddleware(AgentMiddleware):
         if verdict is not None and verdict.trial:
             result = await self._try(request, verdict, handler)
             if result is not None:
-                return result
+                return _with_hidden_exits(result, verdict)
         refused, verdict = self._check(request, verdict)
         if refused is not None:
             return refused
@@ -453,7 +455,7 @@ class PermissionMiddleware(AgentMiddleware):
             question = self._question(verdict, access)
             if question is None:
                 self._note_stopped(result, access)
-                return result
+                return _with_hidden_exits(result, verdict)
             allowed = await self.approver.may_rerun(request.tool_call, question)
             self._emit(
                 "sandbox_rerun",
@@ -464,6 +466,7 @@ class PermissionMiddleware(AgentMiddleware):
             )
             if not allowed:
                 self._note_stopped(result, access)
+                result = _with_hidden_exits(result, verdict)
                 return _with_note(result, "The user was asked to allow more and declined.")
             access = ShellAccess(
                 network=NETWORK in question.access,
@@ -473,6 +476,24 @@ class PermissionMiddleware(AgentMiddleware):
                 interactive=True,
                 blocked=set(),
             )
+
+
+def _with_hidden_exits(result: Any, verdict: Verdict | None) -> Any:
+    """Say so if the result reports a success that only the end of a pipe had."""
+    if verdict is None or verdict.classification is None or not isinstance(result, ToolMessage):
+        return result
+    if not isinstance(result.artifact, dict) or result.artifact.get("exit_code") != 0:
+        return result
+    hidden = hidden_exits(verdict.classification)
+    if not hidden:
+        return result
+    names = ", ".join(f"`{shorten(text)}`" for text in hidden[:3])
+    names += " and others" if len(hidden) > 3 else ""
+    return _with_note(
+        result,
+        f"Exit code 0 does not say whether {names} succeeded: a pipe has the exit code of its "
+        "last command. Look at the output.",
+    )
 
 
 def _with_note(result: Any, note: str) -> Any:

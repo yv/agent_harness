@@ -106,6 +106,8 @@ class Part:
     # The absolute paths that it writes to or deletes, as far as its text names them. A move
     # touches both ends.
     touches: tuple[str, ...] = ()
+    # It is the first command of a pipe, whose exit code is that of the last one.
+    piped: bool = False
 
     @property
     def rows(self) -> tuple[str, ...]:
@@ -479,9 +481,9 @@ class _Stage:
     output: str | None = None
 
 
-# The name by which a `curl` that only asks a server on this machine is known.
 # Runners that a project has as a file of its own, usually in its root.
 _PROJECT_SCRIPTS = ("gradlew",)
+# The name by which a `curl` that only asks a server on this machine is known.
 LOCAL_CURL = "curl localhost"
 
 # The address ends at a slash, so that nothing after it can name another machine
@@ -883,6 +885,8 @@ class _Walker:
                 st.dirs = _union(before, st.dirs)
             if stage is None:
                 stage = _Stage(strictest(*(p.effect for p in parts[here:])))
+            if i == 0 and len(stages) > 1:
+                parts[here:] = [replace(p, piped=True) for p in parts[here:]]
             if i:
                 self._absorb(parts, start, stage, here)
             st.piped, st.names = True, stage.names
