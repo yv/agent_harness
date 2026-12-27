@@ -8,7 +8,7 @@ related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
 ---
 # AWS, Terraform and CDK
 
-Status: draft of 2026-12-27, nothing is built. The findings under "What was tried" were made that day with Terraform 1.17.3, CDK 2.1152.0 and the policy on `main`, against a simulated AWS (moto), not
+Status: draft of 2026-12-27. Only phase 0, faults in today's code, is built and waits for review. The findings under "What was tried" were made that day with Terraform 1.17.3, CDK 2.1152.0 and the policy on `main`, against a simulated AWS (moto), not
 a real account. Four questions wait for a decision. Builds on the statuses and scopes of `zones_concept.md` (pull request 27, not merged yet) and on "Large tools" and phase 4 of
 `infrastructure_plugins_concept.md`.
 
@@ -293,11 +293,14 @@ The simulation does not check rights, and the reading login is the most importan
 
 ## Phases
 
-### Phase 0: faults that exist today [todo]
+### Phase 0: faults that exist today [review]
 
-- [ ] `terraform`, `tofu`, `cdk`, `sam` and `pulumi` are asked for in `auto`, with and without a sandbox
-- [ ] "always allow" for them keeps the subcommand (also behind `npx`), and is not offered for `apply`, `destroy`, `deploy` and `state`
-- [ ] state files and `*.tfvars` are credential files
+Built on 2026-12-27 in pull request 29, apart from this proposal.
+
+- [ ] [review] commands of `terraform`, `tofu`, `cdk`, `sam` and `pulumi` that apply or delete are `destructive`, also behind `npx` and the like: asked for in `auto`, with and without a sandbox. `terraform plan` and
+  `cdk diff` are asked for with a sandbox, because they need the network; without one they run in `auto`, like every unknown command
+- [ ] [review] "always allow" keeps the subcommand behind `npx`, and is not offered for what applies or deletes
+- [ ] [review] state files and `*.tfvars` are credential files
 
 ### Phase 1: judging a Terraform plan [todo]
 
