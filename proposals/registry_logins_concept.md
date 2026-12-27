@@ -8,8 +8,9 @@ related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
 ---
 # Private registries and their logins
 
-Status: agreed on 2026-12-27 (Q1 to Q4 decided). Phases 1, 2 and 4 and the uv part of phase 3 are built, for macOS and Linux, and wait for review; pip
-and hf are not done.
+Status: agreed on 2026-12-27 (Q1 to Q4 decided). Phases 1 and 2, the uv part of phase 3 and the gateway on Linux are done: closed on 2026-12-27 after tests
+with the real tools on macOS and Linux (section "Acceptance"). Bun (phase 5) and models for Python code (phase 6) are built and wait for review. pip is not done; `hf download` stays outside the sandbox. Where pnpm's
+store goes on Linux is open.
 
 ## The problem
 
@@ -28,7 +29,7 @@ localhost. A sandboxed command reaches the gateway and nothing else. For each re
 3. lets through GET and HEAD, and only those other requests that a plugin lists (`npm audit` is a POST);
 4. passes redirects back, so the login never follows one to a storage host.
 
-This is a third kind of access next to `network`: **`registries`**. Installers and lookups (`npm view`, `npm audit`, `hf download`)
+This is a third kind of access next to `network`: **`registries`**. Installers and lookups (`npm view`, `npm audit`)
 get it instead of the open network, which also makes them safer than now for public packages.
 
 ## How it is general
@@ -36,10 +37,10 @@ get it instead of the open network, which also makes them safer than now for pub
 The gateway knows hosts and headers, not tools. What differs per tool is data, in the plugin format of
 [infrastructure_plugins_concept.md](infrastructure_plugins_concept.md):
 
-| | npm, pnpm | uv, pip | hf |
+| | npm, pnpm, bun | uv, pip | hf |
 |---|---|---|---|
 | Public hosts | `registry.npmjs.org` | `pypi.org`, `files.pythonhosted.org` | `huggingface.co`, its storage hosts |
-| Where a login is | `//HOST/:_authToken` in `.npmrc` | URL, netrc, `UV_INDEX_<NAME>_USERNAME`/`_PASSWORD`, uv's store, keyring | token file, `HF_TOKEN` |
+| Where a login is | `//HOST/:_authToken` in `.npmrc`; for bun also `bunfig.toml`, `BUN_CONFIG_TOKEN` | URL, netrc, `UV_INDEX_<NAME>_USERNAME`/`_PASSWORD`, uv's store, keyring | token file, `HF_TOKEN` |
 | Header | Bearer or Basic | Basic | Bearer |
 | Settings that are not secret | `@scope:registry=` | index names and URLs | `HF_ENDPOINT` |
 | Requests besides GET | audit | none | to be listed |
@@ -144,16 +145,16 @@ anybody can rent a name (`*.amazonaws.com`, `*.cloudfront.net`) is not on it, si
 
 ## Phases
 
-### Phase 1: close the gaps [review]
+### Phase 1: close the gaps [done]
 
-- [ ] [review] the login files named above on the credential list, while a login is written out in them
-- [ ] [review] files without a literal secret stay readable; cleaned copies of the others for npm, pnpm, pip and uv
+- [x] the login files named above on the credential list, while a login is written out in them
+- [x] files without a literal secret stay readable; cleaned copies of the others for npm, pnpm, pip and uv
 
-### Phase 2: gateway for npm and pnpm [review]
+### Phase 2: gateway for npm and pnpm [done]
 
-- [ ] [review] gateway with host list, methods, logins and a password; a question for other hosts and for logins that a project names
-- [ ] [review] access `registries` in place of `network` for installers, with `npm view` and the audits
-- [ ] [review] tests with a stand-in registry: the token shows up neither in the environment, the files nor the trace
+- [x] gateway with host list, methods, logins and a password; a question for other hosts and for logins that a project names
+- [x] access `registries` in place of `network` for installers, with `npm view` and the audits
+- [x] tests with a stand-in registry: the token shows up neither in the environment, the files nor the trace
 
 As built (2026-12-27): `permissions/registries.py` (reads settings), `runtime/registries.py` (copies and route of one command),
 `runtime/gateway.py`, section `access.gateway` of `commands.yaml`, `tests/test_registries.py`. Tried with npm, pnpm, yarn 1 and uv against a stand-in
@@ -169,6 +170,7 @@ registry with TLS, and with the public ones.
 - **A settings file that gets a login during a session** is hidden from the next session on.
 - **A company's proxy and certificates** are taken from the environment and the `cafile` of `~/.npmrc`; not tried with a real one.
 - **With the network allowed as well** a command runs without the gateway, and so without logins.
+- **Yarn 1 stops at a project `.npmrc` with a login written out in it** (`EPERM`, `EACCES`): it does not skip a file that it cannot read. It asks no other registry.
 - Berry (yarn 2 and later) is not supported: a `.yarnrc.yml` with a token is hidden, and nothing replaces it.
 
 Built with it, for fewer questions about lookups:
@@ -180,13 +182,18 @@ Built with it, for fewer questions about lookups:
 
 ### Phase 3: uv, pip and hf [doing]
 
-- [ ] [review] uv, with logins from `uv.toml`, `UV_INDEX_<NAME>_PASSWORD`, addresses in variables, netrc and its store
+- [x] uv, with logins from `uv.toml`, `UV_INDEX_<NAME>_PASSWORD`, addresses in variables, netrc and its store
 - [ ] pip as an installer, and its check of certificates
-- [ ] `hf download` moves into the sandbox; Xet
+- [ ] [dropped] `hf download` moves into the sandbox; Xet
 
-### Phase 4: Linux [review]
+**`hf download` stays outside**, decided by the user on 2026-12-27: it runs no code from what it downloads, so the reason for the gateway does not apply, and
+outside Xet works. The plugin `hf` already does this, with fixed arguments and `--local-dir` only in the workspace or below `/tmp`.
+Tried before that, in the sandbox with `hf` 2.5.0 on macOS: with `huggingface.co` as a registry and `us.aws.cdn.hf.co` for downloads, files of a gated model
+arrive with the login added by the gateway, and without it the answer is 401. With Xet on it hangs, since it keeps trying `cas-server.xethub.hf.co`.
 
-- [ ] [review] the gateway through a Unix socket and a small forwarder inside, since `bwrap` gives a command a loopback of its own
+### Phase 4: Linux [open]
+
+- [x] the gateway through a Unix socket and a small forwarder inside, since `bwrap` gives a command a loopback of its own
 - [ ] [open] `pnpm install` cannot write its store in `~/.local/share/pnpm`
 
 As built (2026-12-27): `runtime/forwarder.py`, `Gateway.open(route, directory)`. The network of the command stays off.
@@ -205,6 +212,66 @@ Tried with the test suite and with npm and uv: Ubuntu 26.04 (kernel 7.0, `bwrap`
 npm 8.5.1) and 24.04 (0.9.0, npm 9.2.0) on the same kernel. Yarn 1, and pnpm with another store, on 26.04. Not tried: the kernels
 of 22.04 (5.15) and 24.04 (6.8). Nothing used here is newer than those.
 
+### Phase 5: bun [review]
+
+- [ ] [review] `bunfig.toml` and `~/.bunfig.toml` on the credential list, while a login is written out in them; their logins, and `BUN_CONFIG_TOKEN`, in the gateway
+- [ ] [review] bun gets its settings without the logins
+- [ ] [review] `bun install`, `ci`, `audit`, `outdated`, `info` with access `registries`; `bun test`, `bun run`, `bunx` as for npm
+
+Before this, with a login in `.npmrc`, `bun install` asked the public registry for `@corp/x`, silently, and a token in `bunfig.toml` could be read in the sandbox.
+As built (2026-12-27), tried with bun 1.3.12 and 1.5.0; what the documentation does not say was found by trying:
+
+- **Proxy and certificate** need nothing new: bun takes `HTTPS_PROXY` with its password, and `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE`.
+- **`BUN_OPTIONS=--config=FILE` names the copy.** `NPM_CONFIG_USERCONFIG` is ignored by 1.3.12, and `XDG_CONFIG_HOME` would move the settings of other tools too.
+  The option replaces both `bunfig.toml`, so the copy holds what all of them and the `.npmrc` files say.
+- **Only for a command with a route**, since the option also changes what `bun test` reads. The sections of the copy besides `[install]` are those of the first
+  `bunfig.toml` of the project, so an install script that runs bun in another directory of a monorepo gets those.
+- **`.npmrc` or `bunfig.toml`:** the first wins in 1.3.12, the second in 1.5.0. If they name different registries for a scope, or two directories of a project do, bun stops
+  with a message; only bun, and only if a login or a certificate is involved.
+- **A `cafile` of the user** makes 1.5.0 refuse the gateway's certificate, so then there is a copy too. One in the home directory is trusted by the gateway.
+- **`$NAME` in a `bunfig.toml`** is asked for like `${NAME}` in an `.npmrc`. If the variable is only in `.env`, which bun loads, the login is missing.
+- **`BUN_CONFIG_TOKEN`** (or `NPM_CONFIG_TOKEN`) goes to the default registry. If a project's file names that one, the user is asked first.
+- **`bun info` of 1.3.12** misreads its arguments if `BUN_OPTIONS` is set, so with a copy it fails. `bun pm view` works, and so do both in 1.5.0.
+- **Other settings in a hidden `.npmrc`** (`save-exact`) do not reach 1.3.12.
+- **`bun run`** takes files and code as well as scripts: `-e`, standard input, an address, and paths outside the project are asked for.
+
+### Phase 6: Python code that uses models and datasets [review]
+
+- [ ] [review] code in the sandbox finds what `hf download` got outside
+
+Raised by the user on 2026-12-27. Unlike `hf download` this is any code, also from the model (`trust_remote_code`), so it stays in the sandbox, and without the login.
+As built (2026-12-27, `_model_cache` in `runtime/sandbox.py`), for commands without the network:
+
+- **`HF_HUB_CACHE` names the user's cache,** which can be read and not written. Before, `huggingface_hub` looked in the empty cache of the sandbox.
+- **`HF_HUB_OFFLINE=1`,** since otherwise a model that is there is still looked up in the network: loading one took over 90 seconds, now 2.5.
+- **With the network** neither is set: a download needs a cache that can be written, so it goes to that of the sandbox, and is gone after the session.
+- **What the user has set** (`HF_HOME`, `HF_HUB_CACHE`, `HF_HUB_OFFLINE`, `HF_ENDPOINT`) stays.
+- **A model that is missing** counts as a lack of the network, so the user can be asked, and the agent is told about `hf download`.
+- **`load_dataset("NAME")` does not work offline** with a dataset that was only downloaded; that is how `datasets` is made. `load_dataset(snapshot_download(NAME, repo_type="dataset"))` does,
+  and the agent is told. The cache of `datasets` stays that of the sandbox, since it writes what it converts.
+- **Tests of a project that replace the HTTP calls to the hub** may fail in offline mode, and then lead to the question about the network.
+  Patched functions and a client factory of their own work (tried); libraries that intercept the default client were not tried.
+
+Tried with `transformers` and `datasets` on macOS and Ubuntu 26.04, with a tiny model and a tiny dataset. On Ubuntu also as a session of the harness with a
+scripted model, in `accept_edits`: `hf download` of SmolLM2-135M-Instruct (1.8 GB with all its files) outside, then `pytest` in the sandbox, which generated text with it.
+There was no question, and the tests could not write to the cache.
+
 ### Later [parked]
 
 - Logins that expire, git over HTTPS with a login, cargo and Go
+- [ ] [parked] Hugging Face through the gateway for Python code, where "download first" (phase 6) is not enough: the hosts named in phase 3, the login for
+  `huggingface.co`, and `HF_HUB_DISABLE_XET=1`. Any script could then read what the login can read, so it needs a question. Not tried with `transformers` or `datasets`.
+
+## Acceptance
+
+On 2026-12-27 the real tools ran in the sandbox against a stand-in private registry with TLS that answers 401 without its login, and against the public ones. On
+macOS (npm 10.9.4, pnpm 10.33.0, yarn 1.22.22, bun 1.3.12 and 1.5.0, uv 0.9.7) and Ubuntu 26.04 (npm 9.2.0, the same pnpm, yarn and bun). The test suite passed on both.
+
+- **Logins:** `~/.npmrc`; a project's `.npmrc` with the login or with a variable, refused before and accepted after the answer; for bun the same with `bunfig.toml`;
+  for uv `uv.toml`, `UV_INDEX_CORP_PASSWORD`, an address in `UV_INDEX`, netrc and its store. Also a second install from the lockfile.
+- **In each case** the public registry was not asked in place of the private one, and the token was not in the output or in any file left in the workspace. The private npm package
+  has an install script that writes down its environment and the settings files.
+- **Lookups:** `view` of a private and a public package, `audit` of a public one, for npm, pnpm and bun.
+- **Files:** all eleven kinds of login file hidden with and without a route, and readable (five tried) without a literal login; pip reads its copy.
+- **Failed:** `bun info` of 1.3.12 with a copy, and yarn 1 with a login in a project's `.npmrc`; both are described above.
+- **Not tried:** a real company's registry, proxy or certificates; the kernels of Ubuntu 22.04 and 24.04.

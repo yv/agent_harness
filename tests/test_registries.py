@@ -28,6 +28,7 @@ from agent_harness.acp.server import HarnessServer
 from agent_harness.bundle import load_bundle
 from agent_harness.permissions import default_policy, find_credentials
 from agent_harness.permissions.registries import (
+    BUN,
     HOME_FILES,
     NPMRC,
     PIP,
@@ -37,11 +38,14 @@ from agent_harness.permissions.registries import (
     Reach,
     Settings,
     SettingsError,
+    bun_file,
+    bun_settings,
     cleaned,
     has_secret,
     merged_npmrc,
     merged_pip,
     read_settings,
+    read_variables,
 )
 from agent_harness.runtime import forwarder
 from agent_harness.runtime import gateway as gateway_module
@@ -79,11 +83,16 @@ SCOPED = f"@corp:registry=https://{HOST}/\n//{HOST}/:_authToken="
         (UV, 'index-url = "https://u:p@x.y/simple"\n', True),
         (YARN, "npmAuthToken: abc\n", True),
         (YARN, 'npmAuthToken: "${NPM_TOKEN}"\n', False),
+        (BUN, '[install.scopes]\ncorp = {url = "https://x.y/", token = "$NPM_TOKEN"}\n', False),
+        (BUN, '[install.scopes]\ncorp = {url = "https://x.y/", token = "abc"}\n', True),
+        (BUN, '[install]\nregistry = "https://u:p@x.y/"\n', True),
+        (BUN, '[install.scopes]\ncorp = "https://u:$PASS@x.y/"\n', True),
+        (BUN, '[install]\nregistry = "https://x.y/"\n[test]\ncoverage = true\n', False),
     ],
 )
 def test_the_content_says_whether_a_file_is_a_secret(kind, text, secret):
     assert has_secret(kind, text) is secret
-    assert not has_secret(kind, cleaned(kind, text)) or kind == YARN
+    assert not has_secret(kind, cleaned(kind, text)) or kind in (YARN, BUN)
 
 
 def test_a_cleaned_copy_keeps_the_other_settings():
@@ -110,6 +119,61 @@ def test_logins_of_an_npmrc():
         ("e.test", "/", "Bearer two", "SET"),
     ]
     assert "one" not in repr(out)
+
+
+def test_logins_of_a_bunfig():
+    out = Settings()
+    text = """[install]
+registry = {url = "https://a.test/npm/", token = "$SET"}
+[install.scopes]
+one = {url = "https://b.test/", username = "u", password = "p"}
+"@two" = "https://u:p@c.test/"
+three = {url = "https://d.test/", token = "$MISSING"}
+"""
+    read_settings(out, BUN, text, {"SET": "two"}, home=False)
+    basic = "Basic " + base64.b64encode(b"u:p").decode()
+    assert {(x.host, x.path, x.header, x.variable) for x in out.logins} == {
+        ("a.test", "/npm", "Bearer two", "SET"),
+        ("b.test", "/", basic, ""),
+        ("c.test", "/", basic, ""),
+    }
+    # The user's token would go to the registry that the project names, so it has to be asked for.
+    read_variables(out, {"BUN_CONFIG_TOKEN": "t"})
+    login = out.logins[-1]
+    assert (login.host, login.home, login.variable) == ("a.test", False, "BUN_CONFIG_TOKEN")
+    named = Settings()
+    read_variables(
+        named, {"BUN_CONFIG_TOKEN": "t", "BUN_CONFIG_REGISTRY": "https://mine.test/", "X": "y"}
+    )
+    assert (named.logins[-1].host, named.logins[-1].home) == ("mine.test", True)
+
+
+def test_the_settings_for_bun_are_those_of_all_its_files():
+    npmrcs = [
+        ("~/.npmrc", "@corp:registry=https://a.test\n//a.test/:_authToken=hidden\n", True),
+        (".npmrc", "registry=https://b.test/\n", False),
+    ]
+    bunfigs = [
+        ("~", '[install.scopes]\nx = {url = "https://c.test/", token = "hidden"}\n', True),
+        ("p", '[install]\nexact = true\ncafile = "own.pem"\n[test]\ncoverage = true\n', False),
+    ]
+    text = bun_file(bun_settings(npmrcs, bunfigs, {}), "/x/ca.pem")
+    assert tomllib.loads(text) == {
+        "test": {"coverage": True},
+        "install": {
+            "exact": True,
+            "cafile": "/x/ca.pem",
+            "registry": "https://b.test/",
+            "scopes": {"@corp": "https://a.test/", "@x": "https://c.test/"},
+        },
+    }
+    # Which of the two files wins depends on the version of bun.
+    other = [("p", '[install.scopes]\ncorp = "https://other.test/"\n', False)]
+    with pytest.raises(SettingsError, match="different registries for @corp"):
+        bun_settings(npmrcs, other, {})
+    with pytest.raises(SettingsError, match="q and p name different registries for @corp"):
+        two = [*other, ("q", '[install.scopes]\ncorp = "https://third.test/"\n', False)]
+        bun_settings([], two, {})
 
 
 def test_project_files_that_disagree_cannot_be_one():
@@ -425,6 +489,27 @@ def test_a_command_uses_a_login_that_it_cannot_see(tmp_path, registry):
     # A command without the route gets the settings, but does not reach the registry.
     alone, _ = run(shell, "npm ci")
     assert alone.exit_code and "granted" not in alone.output and len(asked) == 1
+
+
+@needs_gateway
+@pytest.mark.parametrize("file", [".npmrc", ".bunfig.toml"])
+def test_bun_gets_its_settings_without_the_login(tmp_path, registry, file):
+    make, _ = registry
+    workspace = project(tmp_path)
+    bunfig = f'[install.scopes]\ncorp = {{url = "https://{HOST}/", token = "{TOKEN}"}}\n'
+    text = bunfig if file == ".bunfig.toml" else f"{SCOPED}{TOKEN}\n"
+    (tmp_path / "home" / file).write_text(text)
+    shell = backend(tmp_path, workspace, make(), {"BUN_OPTIONS": "--smol"})
+    look = f'echo "$BUN_OPTIONS"; cat "${{BUN_OPTIONS##*=}}"; cat ~/{file}'
+    done, _ = run(shell, look, registries=True)
+    assert "--smol --config=" in done.output and TOKEN not in done.output
+    assert f'"@corp" = "https://{HOST}/"' in done.output
+    # `--config` also replaces what `bun test` reads, so other commands do not get it.
+    assert "--config" not in run(shell, 'echo "$BUN_OPTIONS"')[0].output
+    # A problem with bun's settings is only one for bun.
+    (workspace / "bunfig.toml").write_text("not toml")
+    assert "granted" in run(shell, "npm ci", registries=True)[0].output
+    assert "Not usable in the sandbox" in run(shell, look, registries=True)[0].output
 
 
 @needs_gateway

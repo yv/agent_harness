@@ -2520,7 +2520,7 @@ def _command_key(tables: Tables, name: str, args: list[Arg]) -> str | None:
             return None
         words.append(rest[0].value)
         entry = entry["subcommands"].get(rest.pop(0).value, {})
-    if words[1:] == ["run"] and name in ("npm", "pnpm", "yarn"):
+    if words[1:] == ["run"] and name in ("npm", "pnpm", "yarn", "bun"):
         # The script is what runs, not npm.
         if not rest or rest[0].value is None:
             return None

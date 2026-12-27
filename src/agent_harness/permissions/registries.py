@@ -1,6 +1,6 @@
 """The settings of package managers: which registries they name, and which logins.
 
-A file of settings (`.npmrc`, `pip.conf`, `uv.toml`) can hold a login next to settings that a
+A file of settings (`.npmrc`, `bunfig.toml`, `pip.conf`, `uv.toml`) can hold a login next to settings that a
 command needs. A file without a literal secret stays readable. For one with a secret there is a
 copy without it (`cleaned`), and the login goes to the gateway (`runtime.gateway`), which adds it to
 requests to its host. Only text is judged here. Design: proposals/registry_logins_concept.md.
@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-NPMRC, PIP, UV, YARN = "npmrc", "pip", "uv", "yarn"
+NPMRC, PIP, UV, YARN, BUN = "npmrc", "pip", "uv", "yarn", "bun"
 _HOME_NPMRC = (
     "~/.npmrc",
     "~/.config/pnpm/rc",
@@ -35,9 +35,21 @@ _HOME_PIP = (
     "~/Library/Application Support/pip/pip.conf",
 )
 # In the order in which they are read: a later one wins.
-HOME_FILES = {NPMRC: tuple(reversed(_HOME_NPMRC)), PIP: _HOME_PIP, UV: ("~/.config/uv/uv.toml",)}
+HOME_FILES = {
+    NPMRC: tuple(reversed(_HOME_NPMRC)),
+    PIP: _HOME_PIP,
+    UV: ("~/.config/uv/uv.toml",),
+    BUN: ("~/.bunfig.toml", "~/.config/.bunfig.toml"),
+}
 UV_STORE = "~/.local/share/uv/credentials/credentials.toml"
-_KINDS = {".npmrc": NPMRC, "pip.conf": PIP, "uv.toml": UV, ".yarnrc.yml": YARN}
+_KINDS = {
+    ".npmrc": NPMRC,
+    "pip.conf": PIP,
+    "uv.toml": UV,
+    ".yarnrc.yml": YARN,
+    "bunfig.toml": BUN,
+    ".bunfig.toml": BUN,
+}
 
 # Variables with addresses of indexes, maybe with a login in them.
 ADDRESS_VARIABLES = (
@@ -49,11 +61,18 @@ ADDRESS_VARIABLES = (
     "PIP_EXTRA_INDEX_URL",
     "npm_config_registry",
     "NPM_CONFIG_REGISTRY",
+    "BUN_CONFIG_REGISTRY",
 )
+# Variables with a login for bun's default registry. The first one that is set counts.
+_BUN_TOKENS = ("BUN_CONFIG_TOKEN", "NPM_CONFIG_TOKEN", "npm_config_token")
+_BUN_REGISTRIES = ("BUN_CONFIG_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry")
+PUBLIC_NPM = "https://registry.npmjs.org/"
 
 _URL = re.compile(r"https?://[^\s\"'<>,;]+")
 _USER = re.compile(r"(?P<scheme>https?://)(?P<user>[^\s\"'/@]+)@")
 _VARIABLE = re.compile(r"\$\{(\w+)\??\}")
+# In `bunfig.toml`; bun does not know `${NAME}` there.
+_BUN_VARIABLE = re.compile(r"\$([A-Za-z_]\w*)")
 _YARN_SECRET = re.compile(r"^\s*npmAuth(?:Token|Ident):\s*(?![\"']?\$\{\w+\})\S", re.MULTILINE)
 _SCOPED = re.compile(r"//(?P<where>[^:]+(?::\d+)?[^:]*):(?P<name>[\w-]+)")
 # Settings of npm and pnpm that hold a login, or name a program that prints one.
@@ -94,6 +113,8 @@ class Settings:
     home_hosts: set[str] = field(default_factory=set)
     # Names of uv's indexes, with their address and whether the home directory says so.
     indexes: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    # The default registry of npm and bun, and whether the home directory says so. The last counts.
+    default: tuple[str, bool] = (PUBLIC_NPM, True)
     # Whether a file has a secret written out in it.
     secret: bool = False
 
@@ -150,6 +171,12 @@ def _is_npm_secret(name: str) -> bool:
 
 def has_secret(kind: str, text: str) -> bool:
     """Whether a login is written out in the file, and not only the name of a variable."""
+    if kind == BUN:
+        return any(
+            _is_literal(value)
+            for entry in bun_registries(parse_toml(text)).values()
+            for value in (entry["token"], entry["password"], _user_of(entry["url"]))
+        )
     if any(_is_literal(m["user"].replace(":", "")) for m in _USER.finditer(text)):
         return True
     if kind == NPMRC:
@@ -206,6 +233,65 @@ def _add_addresses(out: Settings, text: str, env: Mapping[str, str], home: bool)
             out.home_hosts.add(host)
 
 
+def _user_of(url: str) -> str:
+    match = _USER.match(url)
+    return match["user"].replace(":", "") if match else ""
+
+
+def bun_registries(data: Mapping) -> dict[str, dict[str, str]]:
+    """The registries in a `bunfig.toml`, by scope and with "" for the default one: `url`, `token`,
+    `username` and `password`, or "" for what is not there. Variables are written `${NAME}`."""
+    install = data.get("install")
+    if not isinstance(install, dict):
+        return {}
+    scopes = install.get("scopes")
+    entries = (
+        {"@" + str(k).lstrip("@"): v for k, v in scopes.items()} if isinstance(scopes, dict) else {}
+    )
+    if "registry" in install:
+        entries[""] = install["registry"]
+    out = {}
+    for scope, entry in entries.items():
+        if isinstance(entry, str):
+            entry = {"url": entry}
+        if not isinstance(entry, dict):
+            raise SettingsError(f"a registry in it for {scope or 'everything'} that is no address")
+        out[scope] = {
+            key: _BUN_VARIABLE.sub(r"${\1}", str(entry.get(key) or ""))
+            for key in ("url", "token", "username", "password")
+        }
+    return out
+
+
+def _add_bunfig(out: Settings, text: str, env: Mapping[str, str], home: bool) -> None:
+    for scope, entry in bun_registries(parse_toml(text)).items():
+        url = entry["url"] or PUBLIC_NPM
+        _add_addresses(out, url, env, home)
+        bare = without_logins(expand(url, env))
+        if not scope and entry["url"]:
+            out.default = (bare, home)
+        used = entry["token"] or entry["password"]
+        variables = _VARIABLE.findall(entry["token"] or entry["username"] + entry["password"])
+        if not used or any(v not in env for v in variables):
+            continue
+        if entry["token"]:
+            header = f"Bearer {expand(entry['token'], env)}"
+        else:
+            header = basic(expand(entry["username"], env), expand(entry["password"], env))
+        _add_login(out, bare, header, home, " ".join(variables))
+
+
+def _add_login(out: Settings, url: str, header: str, home: bool, variable: str) -> None:
+    if "\n" in header or "\r" in header:
+        raise SettingsError("a login in it with a line break")
+    try:
+        host = host_of(url)
+    except ValueError:
+        raise SettingsError("an address in it that is none") from None
+    path = "/" + urlsplit(url).path.strip("/")
+    out.logins.append(Login(host, header, path, home, variable))
+
+
 def _add_npmrc(out: Settings, text: str, env: Mapping[str, str], home: bool) -> None:
     default = "registry.npmjs.org/"
     found: dict[str, dict[str, str]] = {}
@@ -214,7 +300,9 @@ def _add_npmrc(out: Settings, text: str, env: Mapping[str, str], home: bool) -> 
         if name == "registry" or name.endswith(":registry"):
             _add_addresses(out, value, env, home)
             if name == "registry":
-                default = without_logins(expand(value, env)).partition("//")[2]
+                address = without_logins(expand(value, env))
+                default = address.partition("//")[2]
+                out.default = (address, home)
         match = _SCOPED.fullmatch(name)
         if match is not None:
             found.setdefault(match["where"], {})[match["name"].lower()] = value
@@ -262,6 +350,8 @@ def read_settings(
     out.secret |= has_secret(kind, text)
     if kind == NPMRC:
         _add_npmrc(out, text, env, home)
+    elif kind == BUN:
+        _add_bunfig(out, text, env, home)
     elif kind in (PIP, UV):
         _add_addresses(out, text, env, home)
     if kind == UV:
@@ -325,6 +415,76 @@ def merged_uv(project: dict, user: dict) -> str:
     return without_logins("".join(f"{_toml(k)} = {_toml(v)}\n" for k, v in merged.items()))
 
 
+def _npmrc_for_bun(text: str, env: Mapping[str, str]) -> dict[str, str]:
+    found = {}
+    for _, name, value in _npm_lines(text):
+        if name == "registry" or name.endswith(":registry"):
+            found[name.removesuffix("registry").removesuffix(":")] = expand(value, env)
+    return found
+
+
+def bun_settings(
+    npmrcs: Iterable[tuple[str, str, bool]],
+    bunfigs: Iterable[tuple[str, str, bool]],
+    env: Mapping[str, str],
+) -> dict:
+    """What bun makes of all its settings, as one `bunfig.toml` without logins. Of each file its
+    name, its text and whether it is one of the home directory; those come first.
+
+    Of a project bun reads the files in one directory, which is not known here, and whether an
+    `.npmrc` or a `bunfig.toml` wins depends on the version of bun. So the project's files may not
+    contradict each other, and neither may the two kinds."""
+    both: list[dict[str, str]] = []
+    rest: dict = {}
+    install: dict = {}
+    for kind, files in ((NPMRC, npmrcs), (BUN, bunfigs)):
+        user: dict[str, str] = {}
+        project: dict[str, tuple[str, str]] = {}
+        for where, text, home in files:
+            if kind == NPMRC:
+                registries = _npmrc_for_bun(text, env)
+            else:
+                data = parse_toml(text)
+                registries = {
+                    k: expand(v["url"], env) for k, v in bun_registries(data).items() if v["url"]
+                }
+                own = data.pop("install", None) or {}
+                install |= {k: v for k, v in own.items() if k not in ("registry", "scopes")}
+                if not home:
+                    # Of the first one: that of the workspace, if it has one.
+                    rest = rest or data
+            for scope, url in registries.items():
+                url = without_logins(url).rstrip("/") + "/"
+                if home:
+                    user[scope] = url
+                elif project.setdefault(scope, (url, where))[0] != url:
+                    raise SettingsError(
+                        f"{where} and {project[scope][1]} name different registries for "
+                        f"{scope or 'all packages'}"
+                    )
+        both.append(user | {scope: url for scope, (url, _) in project.items()})
+    npm, bun = both
+    for scope in npm.keys() & bun.keys():
+        if npm[scope] != bun[scope]:
+            raise SettingsError(
+                f".npmrc and bunfig.toml name different registries for {scope or 'all packages'}"
+            )
+    merged = npm | bun
+    if "" in merged:
+        install["registry"] = merged.pop("")
+    if merged:
+        install["scopes"] = merged
+    return {**rest, "install": install}
+
+
+def bun_file(settings: Mapping, cafile: str) -> str:
+    """The text for `bun_settings`, where bun trusts what is in `cafile`."""
+    install = {k: v for k, v in settings["install"].items() if k != "ca"} | {"cafile": cafile}
+    return "".join(
+        f"{_toml(k)} = {_toml(v)}\n" for k, v in {**settings, "install": install}.items()
+    )
+
+
 def merged_pip(texts: Iterable[str]) -> str:
     """One pip.conf with what pip makes of several: the later one wins, setting by setting."""
     merged: dict[str, dict[str, str]] = {}
@@ -356,6 +516,10 @@ def read_variables(out: Settings, env: Mapping[str, str]) -> None:
     for name in ADDRESS_VARIABLES:
         if name in env:
             _add_addresses(out, env[name], env, True)
+    if token := next((name for name in _BUN_TOKENS if env.get(name)), None):
+        named = next((env[name] for name in _BUN_REGISTRIES if env.get(name)), None)
+        url, home = (without_logins(named), True) if named else out.default
+        _add_login(out, url, f"Bearer {env[token]}", home, token)
     for name, (url, home) in out.indexes.items():
         upper = re.sub(r"[^A-Z0-9]", "_", name.upper())
         user, password = f"UV_INDEX_{upper}_USERNAME", f"UV_INDEX_{upper}_PASSWORD"
