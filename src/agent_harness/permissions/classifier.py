@@ -1847,6 +1847,9 @@ class _Walker:
                     words = _leading_words(args)
                     self.once = words is None or stdin_args
                     self.key = " ".join([name, *(words or ())])
+                if _only_destroys(tables, base):
+                    # `./node_modules/.bin/cdk deploy`
+                    return self._entry(base, tables.commands[base], args, st, text, stdin_args)
                 if python is not None:
                     return self._by_environment(python, name_arg, args, st, text)
                 return Part(text, Effect.UNKNOWN, "command given by path")
@@ -1922,6 +1925,12 @@ class _Walker:
         if entry is None:
             return Part(text, Effect.UNKNOWN, f"{name} is not in the tables")
         part = self._entry(name, entry, args, st, text, stdin_args)
+        launched = _launched(name, args)
+        if launched is not None and _only_destroys(tables, launched.program):
+            entry = tables.commands[launched.program]
+            inner = self._entry(launched.program, entry, launched.args, st, text, stdin_args)
+            if inner.effect.rank > part.effect.rank:
+                return inner
         if name == "git" and part.rule.startswith("git push") and not stdin_args:
             push = self._push(args, st)
             if push.address and push.address != push.origin:
@@ -2939,10 +2948,80 @@ def _values(args: list[Arg]) -> list[str | None]:
 def _known_entry(tables: Tables, name: str) -> dict | None:
     """The entry of a command whose name says what it does. One that only tells when an unknown
     command destroys (`rsync`) does not count: its name is no more than that of any other."""
+    return None if _only_destroys(tables, name) else tables.commands.get(name)
+
+
+def _only_destroys(tables: Tables, name: str) -> bool:
+    """Whether the entry of a command is only there to say when it destroys."""
     entry = tables.commands.get(name)
-    if entry is None or (entry.get("effect") == "unknown" and "subcommands" not in entry):
+    return entry is not None and entry.get("effect") == "unknown" and "subcommands" not in entry
+
+
+@dataclass(frozen=True)
+class _Launched:
+    """A program that `npx` and the like start."""
+
+    program: str
+    args: list[Arg]
+    # The launcher as part of a name for "always allow". None for a script of the project, which
+    # has a name of its own, and where an option chooses another package.
+    prefix: str | None
+
+
+# The words after which the program stands. `run` starts a script, which is often named after the
+# program (`npm run cdk -- deploy`), and without a word yarn, pnpm and bun do the same.
+_LAUNCHERS = {
+    "npx": ("",),
+    "bunx": ("",),
+    "npm": ("exec", "x", "run", "run-script"),
+    "pnpm": ("exec", "dlx", "run", ""),
+    "yarn": ("exec", "dlx", "run", ""),
+    "bun": ("x", "run", ""),
+}
+_LAUNCH_FLAGS = {
+    "-y",
+    "--yes",
+    "--no",
+    "--no-install",
+    "-q",
+    "--quiet",
+    "-s",
+    "--silent",
+    "--bun",
+    "--",
+}
+_LAUNCH_PACKAGE = {"-p", "--package"}
+
+
+def _launched(name: str, args: list[Arg]) -> _Launched | None:
+    """The program in `npx cdk deploy`. None if there is none, or if it cannot be told."""
+    words = _LAUNCHERS.get(name)
+    if words is None:
         return None
-    return entry
+    rest = list(args)
+    word = ""
+    named = True
+    while rest and rest[0].value is not None:
+        value = rest[0].value
+        if value in _LAUNCH_FLAGS:
+            rest.pop(0)
+        elif value in _LAUNCH_PACKAGE:
+            named = False
+            del rest[:2]
+        elif value.startswith("--package="):
+            named = False
+            rest.pop(0)
+        elif not word and value and value in words:
+            word = value
+            rest.pop(0)
+        else:
+            break
+    if not rest or rest[0].value is None or rest[0].is_option or (not word and "" not in words):
+        return None
+    program = re.sub(r"(?<=.)@[^/@]*$", "", rest[0].value)
+    script = word in ("run", "run-script") or (not word and name not in ("npx", "bunx"))
+    prefix = None if script or not named else " ".join(filter(None, (name, word)))
+    return _Launched(program, rest[1:], prefix)
 
 
 def _command_key(tables: Tables, name: str, args: list[Arg]) -> str | None:
@@ -3016,6 +3095,14 @@ def _remembered_key(
 ) -> str | None:
     """The key by which "always allow" may remember a command; None if there is none."""
     entry = _known_entry(tables, name)
+    launched = _launched(name, args)
+    listed = (entry or {}).get("subcommands") or {}
+    if launched is not None and launched.prefix is not None and launched.program not in listed:
+        # `npx cdk` would also be the name of `npx cdk destroy`.
+        words = _leading_words(launched.args)
+        if words is None or stdin_args:
+            return None
+        return " ".join([launched.prefix, launched.program, *words])
     if entry is not None and "tasks" in entry:
         # The name has all tasks. An option that is not listed can choose another build.
         tasks, unlisted = _task_words(entry, args)
