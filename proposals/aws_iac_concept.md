@@ -4,12 +4,12 @@ kind: concept
 status: active
 created: 2026-12-27
 updated: 2026-12-27
-related: [zones_concept.md, infrastructure_plugins_concept.md, content_filters_concept.md, shell_permissions_concept.md]
+related: [zones_concept.md, data_classes_concept.md, infrastructure_plugins_concept.md, content_filters_concept.md, shell_permissions_concept.md]
 ---
 # AWS, Terraform and CDK
 
 Status: written on 2026-12-27, the design is still a draft. Only phase 0, faults in today's code, is built and waits for review. The findings under "What was tried" were made that day with Terraform 1.17.3, CDK 2.1152.0 and the policy on `main`, against a simulated AWS (moto), not
-a real account. The user answered the four questions on the same day; what follows from two of the answers, the status `careful` and the setting `contents`, waits for review. All names and
+a real account. The user answered the four questions on the same day; the status `careful`, which follows from one of the answers, waits for review. What the agent may see of the data is now in `data_classes_concept.md`. All names and
 numbers in the examples are invented. Builds on the statuses and scopes of `zones_concept.md` and on "Large tools" and phase 4 of
 `infrastructure_plugins_concept.md`.
 
@@ -31,11 +31,11 @@ A third point holds for both: Terraform and CDK run the project's code with the 
 4. **An account is named by its number, not by a profile.** A profile is a name in a file, and the file can change.
 5. **How much a loss matters is said per zone.** An update can lose data too: a shorter retention of a log group deletes logs. In a `durable` zone that is accepted, like overwriting a file. In a
    `careful` zone the harness warns and asks first.
-6. **Contents are separate from the thing that holds them.** A zone can let the agent see that a table exists and how it is built, but not its rows.
+6. **Contents are separate from the thing that holds them.** The agent may see that a table exists and how it is built, but not its rows, unless a data class says so.
 
 ## Zones in AWS
 
-Same file and same statuses as in `zones_concept.md`, with one more (`careful`) and one new setting (`contents`), both explained below. The keys for AWS:
+Same file and same statuses as in `zones_concept.md`, with one more (`careful`), explained below. The keys for AWS:
 
 ```yaml
 zones:
@@ -43,7 +43,6 @@ zones:
     scope: [account=111111111111]
     status: readonly
     read_as: {aws: {profile: example-prod-read}}
-    contents: closed
     notes: Changes go through the pipeline, never from here.
   - name: staging
     scope: [account=222222222222, region=eu-central-1]
@@ -53,7 +52,6 @@ zones:
     zones:
       - scope: [stack=preview-*]
         status: ephemeral
-        contents: open
       - scope: [bucket=example-uploads]
         status: careful
   - name: sandbox
@@ -98,41 +96,18 @@ not, and `readonly` would be too much. So there is a status between the two:
 - **In `durable` a loss that is known is still reported,** in the trace and in the result that the agent gets, after the fact.
 - **Not only for AWS.** For Kubernetes it would cover changes to volumes and stateful sets; for local files, overwriting a file that git does not have. It belongs into `zones_concept.md` once it is agreed.
 
-### `contents`: what the agent may see of the data
+### What the agent may see of the data
 
-A status says what may be changed. What may be seen of the data inside is another question: production logs may be readable and customer records not, in the same account and with the same status.
+A status says what may be changed. Which data the agent may see, and where it may be copied, depends on the data and not on the place, so it has a proposal of its own: `data_classes_concept.md`, with `read: open | summary | closed`.
+Data in AWS without a class is `summary`, logs are `open`, and so is everything in an `ephemeral` zone (Q5). What it means for AWS:
 
-```yaml
-  - scope: [account=222222222222, table=customers]
-    contents: summary
-  - scope: [account=222222222222, logs=/app/*]
-    contents: open
-```
-
-| `contents` | The agent sees | Example |
-|---|---|---|
-| `open` | everything a read returns | the rows |
-| `summary` | how many, how large, which fields of which type, how long the values are | `1,204 items; id: text of 36, email: text of 9 to 41, age: number, sometimes missing` |
-| `closed` | that the thing exists, and its configuration | name, key, size in bytes |
-
-Where a zone says nothing, it is `summary`, and `open` for logs (Q5). An `ephemeral` zone is `open`, a `closed` one `closed`.
-
-**`summary` works like credentials today.** The content may be used where it is, but not shown and not carried off:
-
-- **The harness makes the summary,** not the agent. It runs the read with its own login, outside the agent's sandbox, and passes on only counts, types and lengths. It takes a sample (the first 1,000 rows, say) and says so.
-- **Reads that return no content run as they are:** `s3 ls`, `head-object`, `describe-table`, `scan --select COUNT`. Others (`s3 cp` to here, `get-item`, `scan`, `athena get-query-results`) are refused, and the refusal names
-  the summary.
-- **Copies count as showing.** From a `summary` zone, data may go only to a zone whose `contents` are at least as strict. A copy to another server, an open bucket, a file in the workspace or a pipe into `curl` is
-  refused, with the same rule that keeps `cat .env` out of a pipe. A local directory can be declared `contents: summary` as well; then the project's code may work on a copy there.
-- **Computing where the data is:** a query that returns only a count or an average is still a query with a free text. At first it is asked for.
-- **The login enforces it.** The session policy denies the operations that return contents, for `summary` and `closed` alike, so a mistake in our tables ends in `AccessDenied`. Only the harness's own call for the
-  summary goes without that part of the policy.
+- **Reads that return no content run as they are:** `s3 ls`, `head-object`, `describe-table`, `scan --select COUNT`. Others (`s3 cp`, `get-item`, `scan`, `athena get-query-results`) are refused where the class is not `open`, and the
+  refusal names the summary. A copy to a place that the class allows runs, if the harness makes it without showing anything.
+- **The login enforces it.** The session policy denies the operations that return contents, for `summary` and `closed` alike, so a mistake in our tables ends in `AccessDenied`. Only the harness's own calls, for a summary or an allowed
+  copy, go without that part of the policy.
+- **A query is free text.** One that returns only a count or an average is asked for at first.
 - **Plans are filtered too.** A Terraform plan can hold contents (the value of a parameter, an uploaded text). In the summary of a plan such attributes appear by name only.
-
-**Limits.** Names can be contents: an object called `invoices/jane-doe.pdf` tells something, and `s3 ls` shows it; only `closed` hides names of objects. A field with few rows can give a person away by its length. And a
-program that runs at the service (a Lambda function) can print contents into a log that is `open`.
-
-This is separate from the filter in `content_filters_concept.md`, which replaces keys wherever they turn up, also in contents that are `open`.
+- **A program at the service** (a Lambda function) can print contents into a log that is `open`. The harness does not notice.
 
 ## Reads: a login that can only read
 
@@ -141,12 +116,12 @@ A table of 20,954 operations will have mistakes. AWS's own MCP server had one of
 
 - **Every command judged as a read runs with `read_as`,** every other with `apply_as` or the normal login. A wrong guess then ends in `AccessDenied` instead of a change.
 - **Short-lived.** The harness calls `sts assume-role` itself and passes on the temporary keys, valid for at most one hour if the user's own login is already a role. The user's login never enters the sandbox.
-- **Narrowed further by a session policy** on the call, which follows `contents`. It can only take rights away. Its text is limited to 2,048 characters, enough to deny a short list.
+- **Narrowed further by a session policy** on the call, which follows the data classes. It can only take rights away. Its text is limited to 2,048 characters, enough to deny a short list.
 - **The session name** says `agent-harness` and the session. It appears in CloudTrail, so the account's owner can see what the agent did.
 - **The user makes the role once.** The plugin's guide prints it; the harness does not create it. Without one, reads run with the normal login after the usual question per target, and `terraform plan` and
   `cdk diff` are asked for each time.
 
-**Which rights.** `ReadOnlyAccess`, minus what `contents` closes. AWS offers two ready-made policies:
+**Which rights.** `ReadOnlyAccess`, minus the contents that are not `open`. AWS offers two ready-made policies:
 
 | | Shows configuration | Shows data | Enough for `terraform plan` |
 |---|---|---|---|
@@ -336,10 +311,10 @@ what may lose data (the user's working name: `durable_careful`).
 
 Written down above as `careful`. Deleting or replacing a whole resource stays asked for in `durable`, as decided on 2026-12-25, like `rm` on a local file.
 
-### Q2: May the reading login see data? [review]
+### Q2: May the reading login see data? [done]
 
 Answered 2026-12-27: that should be a setting of its own for the contents. They may be off limits, or treated like credentials: a summary (length, count, shape) may be seen, but the content goes neither into the output nor to another
-server. Written down above as `contents`.
+server. First written down here as a setting `contents` of a zone. The user then pointed out that this is a classification of data, with places where copies may go; it moved to `data_classes_concept.md`.
 
 ### Q3: Terraform or CDK first? [done]
 
@@ -350,7 +325,7 @@ Decided 2026-12-27: either order is fine. So Terraform first, since nearly all o
 Decided 2026-12-27: an IAM user for trials is made when it is needed, which is phase 2. The guide will say which rights it needs. Its account, names and keys stay out of this repository, which is public: tests read them from the
 environment, and notes on trials say what was found, not where.
 
-### Q5: What are `contents` if nobody has said? [done]
+### Q5: What may be seen of data that nobody has classified? [done]
 
 Decided 2026-12-27: `summary` for objects, rows, messages and the values of parameters, and `open` for logs, because diagnosing without them is hardly possible. `closed` where the status is `closed`, and `open` in an `ephemeral` zone.
 
@@ -381,7 +356,7 @@ Together with phase 4 of `infrastructure_plugins_concept.md`, after zones for re
 - [ ] keys `account`, `region`, `stack`, `bucket`, `table`, `logs`, `arn`; the account behind a profile
 - [ ] `read_as` and `apply_as` with temporary keys and a session policy; the role as a text to copy
 - [ ] status `careful`, in `zones_concept.md` too
-- [ ] `contents`: refusals, session policy, the summary for S3 and DynamoDB; for others `summary` acts like `closed` at first
+- [ ] data classes for AWS: refusals, session policy, the summary for S3 and DynamoDB; for others `summary` acts like `closed` at first
 - [ ] plans in the sandbox, with the gateway open to AWS only
 - [ ] tried with the test user: a delete judged as a read ends in `AccessDenied`; `terraform plan` works with the reading login; a read of contents that our tables miss is denied
 
