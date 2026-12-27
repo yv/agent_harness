@@ -195,11 +195,12 @@ Without a sandbox accepted scripts run too, but one that reads such a file is as
 Tests and scripts that a mode runs without asking (`npm test` in `accept_edits`) also run in the sandbox: no network
 except servers on this machine, no credential files, and writing only to the workspace and `/tmp`. If a test run fails for lack of one of these, you
 are asked whether it may run again with it, once or for the session. Which commands get what is in the section `access` of `commands.yaml`.
+Python code finds the models that `hf download` has put in your Hugging Face cache, and cannot change them.
 
-Commands that install or look up packages (`npm ci`, `pnpm install`, `uv sync`, `npm view`, `npm audit`) run without a question and reach
+Commands that install or look up packages (`npm ci`, `pnpm install`, `bun install`, `uv sync`, `npm view`, `npm audit`) run without a question and reach
 the package registries through a gateway of the harness, which adds your login for a private registry. The command never sees the login. The gateway only
 lets it read, so nothing is published, and it refuses hosts that are not a public registry, a registry in your own settings (`~/.npmrc`,
-`uv.toml`), or on a list of download hosts such as `github.com`. You are asked for any other host by name. If a file of the project
+`~/.bunfig.toml`, `uv.toml`), or on a list of download hosts such as `github.com`. You are asked for any other host by name. If a file of the project
 names a login of yours (`_authToken=${CORP_TOKEN}`), you are asked once whether to send it to that host; the answer
 is kept in `~/.config/agent-harness/registry-logins.json`. A settings file with a login written out in it is hidden from commands, and
 they get a copy without the login; your file is not changed.

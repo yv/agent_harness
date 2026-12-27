@@ -132,6 +132,35 @@ def test_network_is_off_unless_asked_for(workspace, network):
 
 
 @needs_sandbox
+def test_python_finds_downloaded_models_without_the_network(workspace, monkeypatch, elsewhere):
+    for name in (
+        "HF_HOME",
+        "HF_HUB_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "HF_ENDPOINT",
+        "HF_HUB_OFFLINE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    hub = elsewhere / "cache" / "huggingface" / "hub"
+    hub.mkdir(parents=True)
+    (hub / "model").write_text("weights")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(elsewhere / "cache"))
+    look = 'echo "$HF_HUB_OFFLINE"; cat "$HF_HUB_CACHE/model"'
+    assert shell(workspace).execute(look).output == "1\nweights"
+    # With the network a download has to have a place that can be written.
+    show = 'echo "[$HF_HUB_OFFLINE$HF_HUB_CACHE]"'
+    assert shell(workspace, network=True).execute(show).output == "[]\n"
+    # What the user has set stays, and a hub on this machine can be reached.
+    monkeypatch.setenv("HF_HOME", "/x")
+    monkeypatch.setenv("HF_ENDPOINT", "http://localhost:1")
+    assert shell(workspace).execute(show).output == "[]\n"
+    # A model that is not there: the user can be asked for the network, and the agent learns more.
+    done = shell(workspace).execute("echo 'x.OfflineModeIsEnabled: no'; exit 1")
+    assert "hf download REPO" in done.output
+    assert lacking(done.output, network=False, unreadable=()) == {"network"}
+
+
+@needs_sandbox
 def test_other_processes_cannot_be_stopped(workspace):
     other = subprocess.Popen(["sleep", "30"])
     try:

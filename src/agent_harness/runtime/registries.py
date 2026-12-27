@@ -24,6 +24,7 @@ import certifi
 from agent_harness.permissions.access import AccessRules
 from agent_harness.permissions.registries import (
     ADDRESS_VARIABLES,
+    BUN,
     HOME_FILES,
     NPMRC,
     PIP,
@@ -32,6 +33,8 @@ from agent_harness.permissions.registries import (
     Reach,
     Settings,
     SettingsError,
+    bun_file,
+    bun_settings,
     cleaned,
     expand,
     has_secret,
@@ -57,7 +60,8 @@ _COPIES = {
     PIP: ("PIP_CONFIG_FILE", "pip.conf"),
     UV: ("UV_CONFIG_FILE", "uv.toml"),
 }
-_PROJECT_FILES = {".npmrc", "uv.toml", "pyproject.toml"}
+_PROJECT_FILES = {".npmrc", "bunfig.toml", "uv.toml", "pyproject.toml"}
+_BUN_CAFILE = re.compile(r"\bca(?:file)?(?:\[\])?[\"']?\s*=")
 _CAFILE = re.compile(r"^\s*cafile\s*=\s*[\"']?(.+?)[\"']?\s*$", re.MULTILINE)
 # In place of a login that the gateway holds, so that `${NPM_TOKEN}` still has a value.
 HELD = "held-by-the-harness"
@@ -82,6 +86,9 @@ class _Found:
     # The copies, by the kind of file.
     copies: dict[str, str] = field(default_factory=dict)
     authorities: list[str] = field(default_factory=list)
+    # The settings of bun for a command with a route, if it cannot use the files themselves, or
+    # what is wrong with them.
+    bun: dict | str | None = None
 
 
 class LoginStore:
@@ -120,7 +127,7 @@ class LoginStore:
 
 
 def _unusable(problem: str) -> str:
-    """A copy that uv refuses to read, and shows. Other package managers are not affected."""
+    """A copy that uv or bun refuses to read, and shows. Other package managers are not affected."""
     return f"Not usable in the sandbox: {' '.join(problem.split())}\n"
 
 
@@ -165,6 +172,8 @@ class Registries:
         out = _Found()
         texts: dict[str, list[tuple[str, str]]] = {NPMRC: [], PIP: [], UV: []}
         hidden: set[str] = set()
+        # What bun reads: name, text and whether it is in the home directory.
+        for_bun: dict[str, list[tuple[str, str, bool]]] = {NPMRC: [], BUN: []}
 
         def read(path: str, kind: str, home: bool) -> tuple[str, str] | None:
             shown = path.replace(str(self.home), "~", 1) if home else path
@@ -173,19 +182,33 @@ class Registries:
                 secret = has_secret(kind, text)
                 if secret:
                     hidden.add(kind)
+                # Those of pnpm are not for bun.
+                if kind in for_bun and kind_of(path) == kind and "/pnpm/" not in path:
+                    for_bun[kind].append((shown, text, home))
                 read_settings(out.settings, kind, text, self.env, home=home)
                 copy = cleaned(kind, text)
             except FileNotFoundError:
                 return None
             except (OSError, UnicodeDecodeError, SettingsError) as error:
                 raise SettingsError(f"{shown} cannot be used: {error}") from None
+            if home and kind == BUN:
+                file = (parse_toml(text).get("install") or {}).get("cafile")
+                if isinstance(file, str):
+                    out.authorities.append(os.path.join(os.path.dirname(path), file))
             if home and kind == NPMRC:
                 out.authorities += [expand(p, self.env) for p in _CAFILE.findall(text)]
             return (shown, copy) if home or secret else None
 
         for kind, paths in HOME_FILES.items():
             for name in paths:
-                if found := read(str(self.home / name[2:]), kind, True):
+                try:
+                    found = read(str(self.home / name[2:]), kind, True)
+                except SettingsError as error:
+                    if kind != BUN:
+                        raise
+                    out.bun = str(error)
+                    continue
+                if found and kind in texts:
                     texts[kind].append(found)
         projects: list[tuple[str, str]] = []
         for path in self._projects:
@@ -198,7 +221,13 @@ class Registries:
             kind = kind_of(path)
             if kind in (None, YARN):
                 continue
-            found = read(path, kind, False)
+            try:
+                found = read(path, kind, False)
+            except SettingsError as error:
+                if kind != BUN:
+                    raise
+                out.bun = str(error)
+                continue
             # Those of uv are put together in `_uv_copy`.
             if found and kind == NPMRC:
                 projects.append(found)
@@ -216,6 +245,13 @@ class Registries:
                 out.copies[kind] = self._uv_copy()
             elif texts.get(kind):
                 out.copies[kind] = merged_pip(t for _, t in texts[kind])
+        # A `cafile` in the settings would replace the certificate of the gateway.
+        own = any(_BUN_CAFILE.search(text) for files in for_bun.values() for _, text, _ in files)
+        if out.bun is None and (own or hidden & for_bun.keys()):
+            try:
+                out.bun = bun_settings(for_bun[NPMRC], for_bun[BUN], self.env)
+            except SettingsError as error:
+                out.bun = f"{error}, and a login or a certificate is involved"
         return out
 
     def _uv_copy(self) -> str:
@@ -225,7 +261,7 @@ class Registries:
         for path in self._projects:
             directory, name = os.path.split(path)
             # `uv.toml` comes first, and replaces what `pyproject.toml` next to it says.
-            if name == ".npmrc" or directory in found:
+            if name in (".npmrc", "bunfig.toml") or directory in found:
                 continue
             try:
                 text = Path(path).read_text(encoding="utf-8")
@@ -308,6 +344,17 @@ class Registries:
                 out[name] = without_logins(expand(self.env[name], self.env))
         return out
 
+    def _bun_options(self, directory: str, settings: dict | str) -> str:
+        """Only for a command with a route: `--config` replaces a project's `bunfig.toml` for
+        `bun test` too. It is the one way to name a file that every version of bun takes."""
+        if isinstance(settings, str):
+            text = _unusable(settings)
+        else:
+            text = bun_file(settings, f"{directory}/authorities.pem")
+        file = Path(directory, "bunfig.toml")
+        file.write_text(text, encoding="utf-8")
+        return f"{self.env.get('BUN_OPTIONS', '')} --config={file}".strip()
+
     @contextmanager
     def prepare(
         self,
@@ -353,6 +400,8 @@ class Registries:
             route = self._route(found.settings, reach)
             with self.gateway.open(route, directory if own_loopback else "") as address:
                 variables |= self._proxy_variables(address, directory, found.settings, own_loopback)
+                if found.bun is not None:
+                    variables["BUN_OPTIONS"] = self._bun_options(directory, found.bun)
                 self._write(directory, variables)
                 yield Prepared(directory, route)
         finally:

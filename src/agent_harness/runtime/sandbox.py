@@ -223,6 +223,24 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
     ]
 
 
+def _model_cache(limits: Limits) -> list[str]:
+    """Without the network, Python finds the models that `hf download` got outside: it would look
+    in the empty cache of the sandbox. And it does not try to reach the hub, for up to minutes, for
+    what is there. With the network the empty cache stays, since the other cannot be written."""
+    if limits.network:
+        return []
+    out = []
+    cache_home = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    hub = f"{cache_home}/huggingface/hub"
+    named = ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE")
+    if not any(name in os.environ for name in named) and os.path.isdir(hub):
+        out.append(f"HF_HUB_CACHE={hub}")
+    # A hub at another address may be a server on this machine.
+    if "HF_ENDPOINT" not in os.environ and "HF_HUB_OFFLINE" not in os.environ:
+        out.append("HF_HUB_OFFLINE=1")
+    return out
+
+
 def _lifted(limits: Limits, network: bool, interactive: bool, localhost: bool) -> Limits:
     return replace(
         limits,
@@ -382,6 +400,7 @@ class Seatbelt:
         return shlex.join(
             [
                 *_environment(limits, limits.tmp),
+                *_model_cache(limits),
                 SEATBELT,
                 "-p",
                 Seatbelt(limits).profile(readable),
@@ -541,6 +560,7 @@ class Bubblewrap:
         return shlex.join(
             [
                 *_environment(limits, limits.tmp if limits.shared_tmp else "/tmp"),
+                *_model_cache(limits),
                 *Bubblewrap(limits, self.denied_file).arguments(readable),
                 *([*forward, f"{own_prepared}/{SOCKET}", str(FORWARDED_PORT)] if routed else []),
                 "/bin/sh",
@@ -767,8 +787,11 @@ def _hardened(command: str) -> str:
 
 _DENIED = r"Operation not permitted|Permission denied|\bEPERM\b|\bEACCES\b|PermissionError"
 _BLOCKED = re.compile(rf"{_DENIED}|Read-only file system", re.IGNORECASE)
+# `huggingface_hub`, which is told not to try (`_model_cache`).
+_HUB_OFFLINE = r"\bOfflineModeIsEnabled\b|outgoing traffic has been disabled"
 # How programs report that they have no network. A guess: programs word it as they like.
 _NO_NETWORK = re.compile(
+    rf"{_HUB_OFFLINE}|"
     r"Could not resolve|Couldn't connect to server|Failed to connect to|name resolution|"
     r"nodename nor servname|Network is unreachable|failed to lookup address|\bdns error|"
     r"\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|\b(connect|listen|bind) (EPERM|EACCES)\b|"
@@ -1014,6 +1037,11 @@ class SandboxedShellBackend(LocalShellBackend):
             note += (
                 " If the script has to read a credential file, write its path in the script; "
                 "the user will be asked."
+            )
+        if not network and re.search(_HUB_OFFLINE, response.output):
+            note += (
+                " Python finds a model here after `hf download REPO` in a command of its own, and "
+                "a dataset with `load_dataset(snapshot_download(REPO, repo_type='dataset'))`."
             )
         if access.interactive:
             note += (
