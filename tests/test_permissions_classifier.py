@@ -382,6 +382,18 @@ def test_key_of_a_command(command, key):
         ("uv run kubectl -n shop delete pod x", None),
         ("curl -s https://x.y", "curl"),
         ("fly " + "x" * 90, None),
+        ("terraform plan -out=tf.plan", "terraform plan"),
+        ("terraform state list", "terraform state list"),
+        ("terraform -chdir=prod plan", None),
+        ("npx cdk diff", "npx cdk diff"),
+        ("npx -y aws-cdk@2 diff --all", "npx aws-cdk diff"),
+        ("npx -p aws-cdk cdk diff", None),
+        ("npx --unlisted cdk diff", None),
+        ("pnpm exec cdk diff", "pnpm exec cdk diff"),
+        ("npx fly machine list", "npx fly machine list"),
+        ("npx fly -a shop machine destroy", None),
+        ("npx eslint src", "npx eslint"),
+        ("npm run build", "npm run build"),
     ],
 )
 def test_name_for_always_allow(command, name):
@@ -556,3 +568,56 @@ def test_curl_into_a_temporary_file_writes():
 def test_curl_with_a_credential_shows_it():
     command = 'curl -H "Authorization: $API_KEY" http://localhost:3000/'
     assert "secret" in classify(command, "/ws", CONFIG).flags
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "terraform apply tf.plan",
+        "terraform destroy -auto-approve",
+        "terraform -chdir=prod apply",
+        "terraform state rm aws_db_instance.main",
+        "terraform init -migrate-state",
+        "/opt/homebrew/bin/terraform apply",
+        "tofu apply",
+        "cdk deploy --require-approval never",
+        "cdk --app cdk.out deploy",
+        "npx cdk destroy --force",
+        "npx -y aws-cdk@2 deploy",
+        "npx -p aws-cdk cdk deploy",
+        "bunx cdk deploy",
+        "pnpm exec cdk deploy",
+        "pnpm cdk deploy",
+        "yarn cdk deploy",
+        "npm run cdk -- deploy",
+        "./node_modules/.bin/cdk deploy",
+        "uv run cdk deploy",
+        "sam deploy",
+        "pulumi up",
+        "cd infra && terraform apply",
+    ],
+)
+def test_applying_infrastructure_is_destructive(command):
+    """It is asked for in `auto` too, with a sandbox and without one, and never remembered."""
+    assert classify(command, "/ws", CONFIG).effect == Effect.DESTRUCTIVE
+    for sandboxed in (True, False):
+        gate = default_policy().orchestrator_gate(
+            "auto", "/ws", contained=sandboxed, sandboxed=sandboxed
+        )
+        verdict = gate.check(command)
+        assert verdict.decision == "ask" and verdict.keys == ()
+
+
+@pytest.mark.parametrize(
+    ("command", "effect"),
+    [
+        ("terraform plan", Effect.UNKNOWN),
+        ("terraform fmt -check", Effect.UNKNOWN),
+        ("npx cdk synth", Effect.UNKNOWN),
+        ("npm run build", Effect.WRITE),
+        ("npm run deploy", Effect.WRITE),
+        ("npx eslint deploy", Effect.WRITE),
+    ],
+)
+def test_other_commands_keep_their_class(command, effect):
+    assert classify(command, "/ws", CONFIG).effect == effect

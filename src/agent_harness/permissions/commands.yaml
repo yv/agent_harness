@@ -94,6 +94,11 @@ credentials:
     - "~/.cargo/credentials"
     - "~/.gem/credentials"
     - "~/.terraform.d/credentials.tfrc.json"
+    # Terraform writes sensitive values into its state in plain text.
+    - "*.tfstate"
+    - "*.tfstate.*"
+    - "*.tfvars"
+    - "*.tfvars.json"
     - "~/.config/containers/auth.json"
     - "~/.config/glab-cli/config.yml"
     # Stores of keys and passwords, and what cloud tools call their login file.
@@ -329,6 +334,17 @@ commands:
   diskutil: {effect: unknown, patterns: {'(?i)^(erase|secureErase|partition|reformat|zeroDisk|randomDisk|resizeVolume|splitPartition|mergePartitions|delete)': destructive}}
   rsync: {effect: unknown, options: {--del: destructive, --delete: destructive, --delete-before: destructive, --delete-during: destructive, --delete-delay: destructive, --delete-after: destructive, --delete-excluded: destructive, --remove-source-files: destructive}}
 
+  # --- infrastructure as code -----------------------------------------------------------
+  # What the line changes is in files and at the service, so an apply counts as what it can do.
+  # The words may stand after options (`terraform -chdir=prod apply`). These also count behind
+  # `npx`, `pnpm exec` and `npm run` (`_launched`). Better: proposals/aws_iac_concept.md.
+  terraform: &terraform {effect: unknown, patterns: {'^(apply|destroy|force-unlock|rm|push|delete)$': destructive, '^--?(migrate-state|force-copy)(=|$)': destructive}}
+  tofu: *terraform
+  cdk: &cdk {effect: unknown, patterns: {'^(deploy|watch|destroy|bootstrap|gc|import|rollback|orphan|refactor)$': destructive}}
+  aws-cdk: *cdk
+  sam: {effect: unknown, patterns: {'^(deploy|sync|delete)$': destructive}}
+  pulumi: {effect: unknown, patterns: {'^(up|update|destroy|down|dn|refresh|cancel|import|rm|delete)$': destructive}}
+
   # --- git ------------------------------------------------------------------------------
   # Not listed and therefore unknown: everything that contacts a remote (push, fetch, pull,
   # clone), config, submodule, and `worktree` and `gc` where they lose nothing.
@@ -515,7 +531,9 @@ access:
      git ls-remote, npm audit, npm view, npm info, npm show, npm outdated, npm search, npm publish, npm install, npm i, npm add, npm update, pnpm audit,
      pnpm outdated, pnpm view, pnpm info, pnpm show, pnpm add, pnpm publish,
      yarn add, bun add, bun update, bun publish, bun info, bun pm view, bun outdated, bun audit, uv add, uv publish, uv pip, pip install, pip3 install, python -m pip,
-     python3 -m pip, brew, cargo publish, cargo install, docker, podman, kubectl, aws, gcloud, az]
+     python3 -m pip, brew, cargo publish, cargo install, docker, podman, kubectl, aws, gcloud, az,
+     terraform init, terraform plan, terraform refresh, terraform import, terraform test, tofu init, tofu plan, tofu refresh,
+     tofu import, tofu test, cdk diff, cdk drift, npx cdk diff, npx cdk drift, pulumi preview]
   # Fetch what a lock file or manifest of the project names: get the registries (`gateway`) without
   # a question, and no login. Only with these arguments: another one may name an index or a package.
   installers:
