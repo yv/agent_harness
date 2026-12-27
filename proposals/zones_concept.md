@@ -10,7 +10,7 @@ related: [shell_permissions_concept.md, infrastructure_plugins_concept.md, worke
 
 Status: written on 2026-12-27. The user decided Q1, Q2, Q4 and Q5 the same day; Q3 (one file for zones and environments) waits for review. Phase 1, the local
 zones without configuration, and phase 2, tests and linters in `ask`, are built, pass their tests on Linux and macOS, are merged (#27), and wait for use in a session on macOS. The other phases are not started: Kubernetes is put off until there is a
-cluster to try it on, and AWS gets a proposal of its own that also covers Terraform and CDK. "What was tried" describes the policy before phase 1.
+cluster to try it on, and AWS gets a proposal of its own that also covers Terraform and CDK. That a change through a symbolic link counts by where the link leads is built and waits for review. "What was tried" describes the policy before phase 1.
 
 ## Problem
 
@@ -64,7 +64,8 @@ restart, but overwriting `/etc/nginx/nginx.conf` in it hits a running service.
 
 These are the lists of the worker's sandbox. For all but `/tmp`:
 
-- The path is literal, inside the workspace, and leads through no symbolic link.
+- The path is literal, and what counts is where it leads through symbolic links: `rm /tmp/link/config` deletes in the directory that `link` names. That is so for every change, also below `/tmp`,
+  and for links that the same line makes. Removing or moving a link itself (`rm link`, not `rm -rf link/`) loses nothing, so it is an ordinary write, or free in an ephemeral directory.
 - `git ls-files --cached --others --exclude-standard -- DIR` prints nothing. That covers tracked files as well as new ones that git does not ignore.
 - The file with the ignoring rule (`git check-ignore -v` names it) is committed as it is. Otherwise the agent could add a line and then delete. `.git/info/exclude` does not count.
 - The directory holds no credential file, and no `.git` in itself or one level below.
@@ -261,7 +262,7 @@ As built: the flag `installed`, which `policy.yaml` answers with `ask` in `ask`,
 was asked for; `sed -i`, `cp`, a redirect and the file tools wrote there unasked in `accept_edits` and `auto`. The question names `npm ci` and `uv sync`, a refusal too, and the orchestrator's prompt says to use them.
 
 - **Which directories:** those in `not_below` of `commands.yaml` except `.git`: `node_modules`, `.venv`, `venv`, `site-packages`. Caches in them (`node_modules/.cache`) are left out.
-- **Limit:** only a file that the text of the command names is seen. `patch -d`, `tar -C`, `git apply --directory`, `shutil.copy` and a script of the project are `unknown` or a runner, and run in `auto` as before. A command is not asked for either if its path leads there through a symbolic link; the file tools follow links.
+- **Limit:** only a file that the text of the command names is seen. `patch -d`, `tar -C`, `git apply --directory`, `shutil.copy` and a script of the project are `unknown` or a runner, and run in `auto` as before.
 
 The reasons, from when the question was open. The user had pointed out that a stuck agent has to be able to start over.
 
