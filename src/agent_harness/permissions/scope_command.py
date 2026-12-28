@@ -18,6 +18,7 @@ from agent_harness.permissions.policy import (
     user_policy_file,
 )
 from agent_harness.permissions.scope import ScopeError, load_scope, user_scope_file
+from agent_harness.runtime.toolchain import discover_toolchains
 
 
 def scope_command(args: Any) -> int:
@@ -37,7 +38,15 @@ def scope_command(args: Any) -> int:
         raise PolicyError(str(exc)) from exc
 
     if args.scope_command == "show":
+        policy = load_policy(user_policy_file())
+        inventory = discover_toolchains(
+            workspace=cwd,
+            path=os.environ.get("PATH", ""),
+            scope_read_roots=scope.filesystem.read_roots,
+            logins=policy.tables.credentials.logins,
+        )
         data = scope.to_dict()
+        data["toolchains"] = inventory.to_dict()
         if args.json:
             print(json.dumps(data, indent=2))
         else:

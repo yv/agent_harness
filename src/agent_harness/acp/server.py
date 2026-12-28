@@ -63,6 +63,7 @@ from agent_harness.runtime import (
     build_orchestrator,
     session_registries,
     session_sandbox,
+    session_toolchains,
     workspace_credentials,
 )
 from agent_harness.runtime.context import current_thread_id
@@ -214,9 +215,17 @@ class HarnessServer(AgentServerACP):
             credentials = workspace_credentials(self._policy, cwd)
             learn_credentials(self._secrets, self._policy, credentials)
             env = shell_env()
-            path = terminal_path(cwd, env) or env.get("PATH", "")
+            raw_path = terminal_path(cwd, env) or env.get("PATH", "")
+            toolchains = session_toolchains(self._policy, cwd, path=raw_path, scope=scope)
+            path = toolchains.filtered_path_str or raw_path
             sandbox = session_sandbox(
-                self._policy, cwd, credentials, interactive=True, path=path, scope=scope
+                self._policy,
+                cwd,
+                credentials,
+                interactive=True,
+                path=path,
+                scope=scope,
+                toolchains=toolchains,
             )
             registries = (
                 (
@@ -454,6 +463,8 @@ class HarnessServer(AgentServerACP):
         """The policy as the session's agent applies it to the calls that wait."""
         cwd = self._session_cwds.get(session_id) or self._cwd
         workspace = self._workspace(cwd)
+        handoff_dir = self._handoff_dir or (state_dir() / "handoffs")
+        history_dir = self._history_dir or (state_dir() / "history")
         return self._policy.orchestrator_gate(
             self._deciding_mode(session_id),
             cwd,
@@ -465,6 +476,8 @@ class HarnessServer(AgentServerACP):
             sandboxed=workspace.sandbox is not None,
             require_sandbox=True,
             scope=workspace.scope,
+            private_tmp=workspace.sandbox.limits.tmp if workspace.sandbox else "",
+            internal_read_roots=(str(handoff_dir), str(history_dir)),
             mcp=self._capabilities.get(cwd, NO_CAPABILITIES).mcp_effects(
                 self._bundle.orchestrator_uses
             ),
@@ -774,7 +787,14 @@ def _request_title(tool: str, args: dict[str, Any]) -> str:
         check = f", check with `{args['check']}`" if args.get("check") else ""
         return f"Let `{tool}` edit {files}{check}: {args.get('goal', '')}"
     path = args.get("file_path") or args.get("path") or "."
-    verb = {"write_file": "Write", "edit_file": "Edit", "delete": "Delete", "read_file": "Read"}
+    verb = {
+        "write_file": "Write",
+        "edit_file": "Edit",
+        "delete": "Delete",
+        "read_file": "Read",
+        "ls": "List",
+        "glob": "Glob",
+    }
     return f"{verb.get(tool, tool)} `{path}`"
 
 

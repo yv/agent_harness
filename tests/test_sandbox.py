@@ -295,7 +295,9 @@ def test_logins_are_hidden_from_code_with_and_without_the_network(
 def test_sockets_of_the_users_services_are_hidden(workspace, network):
     """The session bus and the socket of rootless podman would start programs outside."""
     done = shell(workspace, network=network).execute("ls -A /run/user")
-    assert (done.exit_code, done.output) == (0, "<no output>")
+    assert (done.exit_code, done.output) == (0, "<no output>") or (
+        done.exit_code != 0 and "No such file" in done.output
+    )
 
 
 @needs_sandbox
@@ -495,15 +497,23 @@ def test_background_processes_end_with_the_command(workspace):
 
 
 @needs_sandbox
-def test_tmp_is_writable_in_an_interactive_session(workspace):
+def test_tmp_is_private_in_an_interactive_session(workspace):
     backend = shell(workspace)
+    if sys.platform == "darwin":
+        assert backend.sandbox.limits.tmp.startswith("/private/tmp/harness-")
+    # Commands write freely to their private `$TMPDIR`.
+    with shell_access(ShellAccess(interactive=True)):
+        done = backend.execute('echo x > "$TMPDIR/out" && cat "$TMPDIR/out"')
+        assert (done.exit_code, done.output) == (0, "x\n")
+    # Host `/tmp` outside the session subdirectory is not writable or readable.
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-        command = f"echo x > {directory}/out"
-        if sys.platform == "darwin":  # with bwrap, /tmp is the directory of the run
-            assert backend.execute(command).exit_code != 0
+        sentinel = Path(directory) / "host.txt"
+        sentinel.write_text("host-secret\n")
         with shell_access(ShellAccess(interactive=True)):
-            assert backend.execute(command).exit_code == 0
-        assert os.path.exists(f"{directory}/out")
+            assert backend.execute(f"echo x > {shlex.quote(directory)}/out").exit_code != 0
+            read_done = backend.execute(f"cat {shlex.quote(str(sentinel))}")
+            assert read_done.exit_code != 0 and "host-secret" not in read_done.output
+        assert not os.path.exists(f"{directory}/out")
 
 
 @pytest.mark.parametrize(
@@ -550,12 +560,19 @@ LIMITS = Limits(
 
 def test_seatbelt_profile():
     profile = Seatbelt(LIMITS).profile()
+    assert "(deny default)" in profile and "(allow default)" not in profile
     assert '(allow file-write* (subpath "/ws") (subpath "/run-dir/tmp"))' in profile
+    assert '(allow file-read* (subpath "/ws") (subpath "/run-dir/tmp"))' in profile
+    assert '(deny file-read* (subpath "/System/Applications"))' in profile
+    assert '(subpath "/Applications")' not in profile
+    assert '(subpath "/private/tmp")' not in profile
     assert '(deny file-read-data (literal "/etc/hosts"))' in profile
     assert profile.endswith("(deny network*)")
-    assert "file-read-data" not in Seatbelt(LIMITS).profile(frozenset({"/etc/hosts"}))
+    assert "deny file-read-data" not in Seatbelt(LIMITS).profile(frozenset({"/etc/hosts"}))
     online = Seatbelt(dataclasses.replace(LIMITS, network=True)).profile()
     assert "(deny network*)" not in online
+    assert "(allow network*)" in online
+    assert '(subpath "/private/etc/resolv.conf")' in online
     assert '(deny network-outbound (literal "/etc/shells"))' in online
     odd = Seatbelt(dataclasses.replace(LIMITS, workspace='/w"s')).profile()
     assert '(subpath "/w\\"s")' in odd
@@ -631,28 +648,110 @@ def test_native_backend_needs_recursive_scope_for_directory_deletion(workspace):
     assert (child / "keep.txt").read_text() == "keep"
 
 
-def test_bubblewrap_with_the_shared_tmp():
-    shared = dataclasses.replace(LIMITS, shared_tmp=True)
-    arguments = " ".join(Bubblewrap(shared, "/denied").arguments())
-    assert "--bind /tmp /tmp --bind /ws /ws --bind /run-dir/tmp /run-dir/tmp" in arguments
-    assert '(subpath "/private/tmp")' in Seatbelt(shared).profile()
-    assert '(subpath "/private/tmp")' not in Seatbelt(LIMITS).profile()
+def test_bubblewrap_keeps_tmp_and_home_private(tmp_path):
+    extra_read = tmp_path / "toolchain"
+    extra_write = tmp_path / "out"
+    cache_dir = tmp_path / "cache"
+    for d in (extra_read, extra_write, cache_dir):
+        d.mkdir()
+    limits = dataclasses.replace(
+        LIMITS,
+        home="/home/alice",
+        read_roots=(str(extra_read),),
+        extra_writable=(str(extra_write),),
+        cache_dir=str(cache_dir),
+    )
+    arguments = " ".join(Bubblewrap(limits, "/denied").arguments())
+    assert "--ro-bind / /" not in arguments
+    assert "--tmpfs /home/alice" in arguments
+    assert "--bind /run-dir/tmp /tmp" in arguments
+    assert "--bind /tmp /tmp" not in arguments
+    assert f"--ro-bind {extra_read} {extra_read}" in arguments
+    assert f"--bind {extra_write} {extra_write}" in arguments
+    assert f"--bind {cache_dir} {cache_dir}" in arguments
+    # Interactive wrapping never shares host `/tmp`.
+    wrapped = Bubblewrap(limits, "/denied").wrap("echo hi", interactive=True)
+    assert "--bind /tmp /tmp" not in wrapped and "--bind /run-dir/tmp /tmp" in wrapped
+    assert "TMPDIR=/tmp" in wrapped
 
 
 def test_bubblewrap_arguments():
     arguments = " ".join(Bubblewrap(LIMITS, "/denied").arguments())
-    assert "--unshare-net" in arguments and "--ro-bind / /" in arguments
-    assert "--bind /run-dir/tmp /tmp --bind /ws /ws" in arguments
+    assert "--unshare-net" in arguments and "--ro-bind / /" not in arguments
+    assert "--dev /dev --proc /proc" in arguments
+    assert "--bind /run-dir/tmp /tmp" in arguments and "--bind /ws /ws" in arguments
     assert "--ro-bind /etc/passwd /etc/passwd" in arguments
     assert "--ro-bind /denied /etc/hosts" in arguments
     assert "--ro-bind /denied /etc/shells" in arguments
+    assert "--ro-bind /etc/resolv.conf /etc/resolv.conf" not in arguments
     git = dataclasses.replace(LIMITS, pinned=("/ws/.git",), read_only=("/ws/.git/hooks",))
     arguments = " ".join(Bubblewrap(git, "/denied").arguments())
     assert "--bind /ws/.git /ws/.git --tmpfs /ws/.git/hooks --remount-ro" in arguments
     lifted = " ".join(Bubblewrap(LIMITS, "/denied").arguments(frozenset({"/etc/hosts"})))
     assert "/denied /etc/hosts" not in lifted
-    online = Bubblewrap(dataclasses.replace(LIMITS, network=True), "/denied").arguments()
+    online = " ".join(Bubblewrap(dataclasses.replace(LIMITS, network=True), "/denied").arguments())
     assert "--unshare-net" not in online
+    if os.path.exists("/etc/resolv.conf"):
+        assert "--ro-bind /etc/resolv.conf /etc/resolv.conf" in online
+
+
+@needs_sandbox
+def test_read_allowlist_blocks_applications_unrelated_home_and_allows_declared_roots(
+    workspace, tmp_path
+):
+    unrelated = tmp_path.resolve() / "unrelated-repo"
+    unrelated.mkdir()
+    (unrelated / "secret.txt").write_text("do-not-read\n")
+    declared = tmp_path.resolve() / "declared-toolchain"
+    (declared / "bin").mkdir(parents=True)
+    tool = declared / "bin" / "my-declared-tool"
+    tool.write_text("#!/bin/sh\necho declared-ok\n")
+    tool.chmod(0o755)
+    # Symlink target inside a separate prefix should be resolved when declared in read_roots.
+    real_prefix = tmp_path.resolve() / "real-prefix"
+    (real_prefix / "bin").mkdir(parents=True)
+    real_bin = real_prefix / "bin" / "real-tool"
+    real_bin.write_text("#!/bin/sh\necho symlink-ok\n")
+    real_bin.chmod(0o755)
+    (declared / "bin" / "linked-tool").symlink_to(real_bin)
+
+    backend = shell(workspace, scope_read_roots=(str(declared),))
+    # Unrelated directory outside workspace and read_roots is unreadable.
+    denied = backend.execute(f"cat {shlex.quote(str(unrelated / 'secret.txt'))}")
+    assert denied.exit_code != 0 and "do-not-read" not in denied.output
+
+    # Declared toolchain root and its symlink target execute cleanly.
+    ok1 = backend.execute(shlex.quote(str(tool)))
+    assert (ok1.exit_code, ok1.output) == (0, "declared-ok\n")
+    ok2 = backend.execute(shlex.quote(str(declared / "bin" / "linked-tool")))
+    assert (ok2.exit_code, ok2.output) == (0, "symlink-ok\n")
+
+    # On macOS, `/Applications` is unreadable even when it exists on disk.
+    if sys.platform == "darwin" and os.path.isdir("/Applications"):
+        app_ls = backend.execute("ls /Applications")
+        assert app_ls.exit_code != 0
+        assert "Do not probe other host directories" in app_ls.output
+
+
+@needs_sandbox
+def test_missing_tool_and_excluded_app_jvm_escalate_cleanly(workspace):
+    backend = shell(workspace, dropped_path=("/Applications/FakeIDE.app/Contents/jbr/bin",))
+    missing = backend.execute("definitely_nonexistent_harness_tool_xyz --version")
+    assert missing.exit_code == 127
+    assert "Missing executable in allowed sandbox roots" in missing.output
+    assert "Do not probe other host directories" in missing.output
+    assert "filesystem.read_roots" in missing.output
+    assert "environment: container" in missing.output
+
+    app_jvm = backend.execute("/Applications/FakeIDE.app/Contents/jbr/bin/java -version")
+    assert app_jvm.exit_code != 0
+    assert "Blocked host path outside sandbox allowlist" in app_jvm.output
+    assert "Do not probe other host directories" in app_jvm.output
+
+    other_ssh = backend.execute("cat /Users/other_nonexistent_user/.ssh/id_rsa")
+    assert other_ssh.exit_code != 0
+    assert "Blocked host path outside sandbox allowlist" in other_ssh.output
+    assert "Do not probe other host directories" in other_ssh.output
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="services of macOS")
@@ -682,7 +781,7 @@ def test_services_of_macos(tmp_path, network):
         pytest.skip("no process sandbox works on this machine")
     command = shlex.join([sys.executable, "-c", code, *names])
     done = subprocess.run(
-        sandbox.wrap(command), shell=True, capture_output=True, text=True, check=True
+        sandbox.wrap(command), shell=True, cwd=tmp_path, capture_output=True, text=True, check=True
     )
     expected = names[-3:] if network else names[-3:-2]
     assert done.stdout.split() == expected

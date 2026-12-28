@@ -94,6 +94,8 @@ def build_orchestrator(
             mcp=mcp,
             sandboxed=ctx.sandboxed,
             scope=ctx.scope,
+            private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
+            internal_read_roots=(str(ctx.handoff_dir), str(ctx.history_dir)),
         )
         interrupt_on: dict[str, Any] = {}
         permissions = PermissionMiddleware(
@@ -115,6 +117,8 @@ def build_orchestrator(
             sandboxed=ctx.sandboxed,
             require_sandbox=ctx.approver is not None,
             scope=ctx.scope,
+            private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
+            internal_read_roots=(str(ctx.handoff_dir), str(ctx.history_dir)),
         )
         # The modes differ only in the column of the policy.
         gates = {name: replace(gate, setting=name) for name in MODES}

@@ -59,11 +59,24 @@ def _run(directory: Path, *, sandboxed: bool) -> str:
         command = shlex.join([*words, str(copy / DECLARATIONS)])
         if sandboxed:
             rules = default_policy().tables.credentials
+            python_roots = tuple(
+                dict.fromkeys(
+                    p
+                    for p in (
+                        str(_SOURCE_ROOT),
+                        os.path.realpath(sys.prefix),
+                        os.path.realpath(sys.base_prefix),
+                        str(Path(os.path.abspath(sys.executable)).parent.parent),
+                    )
+                    if p and os.path.exists(p)
+                )
+            )
             sandbox = make_sandbox(
                 copy,
                 unreadable=find_credentials(copy, rules, Path.home()).paths,
                 logins=rules.logins,
                 git_writable=False,
+                scope_read_roots=python_roots,
             )
             if sandbox is None:
                 raise BuildError(

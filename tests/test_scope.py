@@ -680,6 +680,10 @@ def test_cli_scope_show_and_check(tmp_path, capsys):
     shown = json.loads(capsys.readouterr().out)
     assert shown["configured"] is True
     assert shown["network"]["hosts"] == ["api.example.com"]
+    assert "toolchains" in shown
+    assert isinstance(shown["toolchains"]["allowed_read_roots"], list)
+    assert isinstance(shown["toolchains"]["allowed_path"], list)
+    assert isinstance(shown["toolchains"]["dropped_path"], list)
 
     old_path = os.environ.get("PATH", "")
     os.environ["PATH"] = f"{tools}:{old_path}"

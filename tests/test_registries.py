@@ -463,7 +463,7 @@ def backend(tmp_path, workspace, gateway, env=None):
         root_dir=str(workspace),
         virtual_mode=False,
         env=env,
-        sandbox=make_sandbox(workspace, unreadable=hidden),
+        sandbox=make_sandbox(workspace, unreadable=hidden, path=path),
         registries=registries,
     )
 

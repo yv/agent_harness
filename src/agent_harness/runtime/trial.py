@@ -48,6 +48,14 @@ class Trial:
         return self.denied[0] if self.denied else self.problem or "it did not finish"
 
 
+# Internal macOS system services / sysctl probes that should never be blamed on user commands.
+_INTERNAL_DENIAL_TARGETS = (
+    "com.apple.CoreServices.coreservicesd",
+    "com.apple.coreservices.launchservicesd",
+    "com.apple.DiskArbitration.diskarbitrationd",
+)
+
+
 def describe_denial(message: str) -> str:
     match = _DENIAL.search(message)
     if match is None:
@@ -60,7 +68,14 @@ def describe_denial(message: str) -> str:
     elif operation.startswith("network"):
         action = "use the network"
     elif operation == "mach-lookup":
+        if target in _INTERNAL_DENIAL_TARGETS:
+            return (
+                f"`{match['program']}` could not locate a required runtime or tool inside the "
+                "allowed sandbox roots"
+            )
         action = f"use the system service {target}"
+    elif operation == "sysctl-write":
+        return f"`{match['program']}` failed while probing host system settings inside the sandbox"
     elif operation == _SPECIAL or operation.startswith("process-exec"):
         action = "start a program that has special rights"
     else:

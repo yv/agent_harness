@@ -48,6 +48,9 @@ this conversation. Make a change of a few edits yourself.
   mechanical change to many places, such as a rename, with one command, and check the diff.
 - If the sandbox stops a command that you need, call it again with `access` if `execute` offers that,
   and otherwise report it. Do not look for a form of the command that gets past the sandbox.
+- If a required program, runtime, or library is missing from the allowed roots, stop and ask the
+  user instead of probing `/Applications`, `/Library`, or other host directories. Write temporary
+  files to `$TMPDIR` rather than `/tmp`.
 - The same holds for every other refusal: a question the user declined, a push or a request that a
   service rejects, a login without the right. Do not reach the same end by another address, another
   login or another tool. Say what was refused and by whom, and ask how to go on. An ordinary failure,

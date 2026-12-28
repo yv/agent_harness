@@ -100,6 +100,8 @@ def subagent_gate(ctx: HarnessContext, name: str, writable: tuple[str, ...] | No
         credentials=ctx.credentials,
         sandboxed=ctx.sandboxed,
         writable=writable,
+        private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
+        scope=ctx.scope,
     )
 
 

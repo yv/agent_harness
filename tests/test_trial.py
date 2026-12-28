@@ -85,6 +85,13 @@ def test_a_denial_in_words():
     said = "Sandbox: curl(12) deny(1) network-outbound remote:*:80"
     assert describe_denial(said) == "`curl` tried to use the network"
     assert "special rights" in describe_denial("Sandbox: bash(1) deny(1) forbidden-exec-sugid")
+    # Internal macOS daemons like coreservicesd and sysctl-write are never blamed verbatim.
+    cs = describe_denial(
+        "Sandbox: java(12) deny(1) mach-lookup com.apple.CoreServices.coreservicesd"
+    )
+    assert "coreservicesd" not in cs and "allowed sandbox roots" in cs
+    sw = describe_denial("Sandbox: java(12) deny(1) sysctl-write kern.grade_cputype")
+    assert "sysctl-write" not in sw
 
 
 @pytest.fixture

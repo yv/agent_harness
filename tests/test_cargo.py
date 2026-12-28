@@ -258,7 +258,10 @@ def test_a_package_that_the_line_adds_is_loaded_for_a_second_run(machine):
 def test_if_the_step_does_not_help_the_session_gets_a_home(machine):
     (machine.workspace / "hopeless").touch()
     output = machine.run("cargo build")
-    assert f"loaded in {machine.sandbox.limits.tmp}/cargo" in output
+    expected = (
+        "/tmp/cargo" if machine.sandbox.own_loopback else f"{machine.sandbox.limits.tmp}/cargo"
+    )
+    assert f"loaded in {expected}" in output
     assert machine.runs == 3 and machine.has_own_home
 
 
