@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +48,7 @@ from agent_harness.permissions import (
     user_policy_file,
 )
 from agent_harness.permissions.access import describe_access
+from agent_harness.permissions.credentials import named_credentials
 from agent_harness.permissions.registries import Reach
 from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime import (
@@ -445,13 +446,28 @@ class HarnessServer(AgentServerACP):
         files and destructive commands included, and does not say why it asks.
         """
         gate = self._gate(session_id)
+        workspace = None
         decisions: list[dict[str, Any]] = []
         requested: list[Any] = []
         for interrupt in pending_interrupts or current_state.interrupts or []:
             requested.append(interrupt.value)
             actions = interrupt.value.get("action_requests") or []
             for action in actions:
-                decisions.append(await self._ask(session_id, gate, interrupt.id, action))
+                scope = gate.credential_scope(action["name"], action.get("args") or {})
+                if scope is None:
+                    if workspace is None:
+                        workspace = await asyncio.to_thread(
+                            workspace_credentials, self._policy, gate.workspace
+                        )
+                    current_gate = replace(gate, credentials=workspace)
+                elif scope:
+                    credentials = await asyncio.to_thread(
+                        named_credentials, scope, self._policy.tables.credentials
+                    )
+                    current_gate = replace(gate, credentials=credentials)
+                else:
+                    current_gate = gate
+                decisions.append(await self._ask(session_id, current_gate, interrupt.id, action))
         if decisions:
             self._emit(session_id, "permission_request", requested=requested, decisions=decisions)
         # The other fields are for the trace.

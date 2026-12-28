@@ -7,6 +7,7 @@ specific native mutation or explicit host command.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from collections.abc import Callable, Iterable
@@ -16,7 +17,7 @@ from functools import cache
 from typing import Any, Literal, Protocol
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, create_model
 
@@ -38,9 +39,10 @@ from agent_harness.permissions import (
     only_scripts,
     shorten,
 )
+from agent_harness.permissions.credentials import WorkspaceDiscovery
 from agent_harness.permissions.registries import Reach
 from agent_harness.runtime.cargo import cargo_projects, changes_packages
-from agent_harness.runtime.native_files import mutation_identity
+from agent_harness.runtime.native_files import mutation_identity, native_delete_scope
 from agent_harness.runtime.sandbox import CargoUse, ShellAccess, lacking, shell_access
 from agent_harness.runtime.trial import Trial
 
@@ -53,6 +55,8 @@ _APPROVE = ["approve", "reject"]
 # The tools of the orchestrator that a question can be about. `read_file` and `grep` only
 # when they would show a credential.
 _ASKED_TOOLS = (EXECUTE, *sorted(FILE_WRITE_TOOLS), "grep", "read_file")
+_INCOMPLETE = "Workspace credential discovery was incomplete"
+_CHANGED = "Credential paths changed during approval. Submit the operation again for approval"
 
 
 def _check(gate: Gate, call: dict[str, Any]) -> Verdict | None:
@@ -81,7 +85,7 @@ class SessionMode(Protocol):
 
 
 def execute_interrupts(
-    gate: Callable[[], Gate],
+    verdict_for: Callable[[dict[str, Any]], Verdict | None],
     *,
     ask_for_edits: Callable[[], bool],
     mcp: Iterable[str] = (),
@@ -97,7 +101,7 @@ def execute_interrupts(
     edits = FILE_WRITE_TOOLS | frozenset(writers)
 
     def ask(request) -> bool:
-        verdict = _check(gate(), request.tool_call)
+        verdict = verdict_for(request.tool_call)
         if verdict is not None and verdict.decision == Decision.REFUSE:
             return False
         if verdict is not None and verdict.decision == Decision.ASK:
@@ -106,7 +110,7 @@ def execute_interrupts(
         return ask_for_edits() and request.tool_call["name"] in edits
 
     def describe(tool_call, state, runtime) -> str:
-        verdict = _check(gate(), tool_call)
+        verdict = verdict_for(tool_call)
         if verdict is not None and verdict.decision == Decision.ASK:
             return verdict.request_text()
         goal = (tool_call.get("args") or {}).get("goal")
@@ -218,6 +222,7 @@ class PermissionMiddleware(AgentMiddleware):
         asked: bool = False,
         approver: Approver | None = None,
         answered: Callable[[], None] | None = None,
+        discover: Callable[[tuple[str, ...] | None], WorkspaceDiscovery] | None = None,
     ) -> None:
         super().__init__()
         self._gate = gate
@@ -225,10 +230,24 @@ class PermissionMiddleware(AgentMiddleware):
         self._emit = emit or (lambda *args, **kwargs: None)
         self.asked = asked
         self.approver = approver
+        self._discover = discover
+        self._preflight: dict[str, Verdict | None] = {}
 
     @property
     def gate(self) -> Gate:
         return self._gate if isinstance(self._gate, Gate) else self._gate()
+
+    def _with_discovery(self, discovery: WorkspaceDiscovery | None) -> Gate:
+        gate = self.gate
+        return replace(gate, credentials=discovery.credentials) if discovery is not None else gate
+
+    def preflight_verdict(self, call: dict[str, Any]) -> Verdict | None:
+        if call["id"] in self._preflight:
+            return self._preflight[call["id"]]
+        return _check(self.gate, call)
+
+    def _scope(self, call: dict[str, Any]) -> tuple[str, ...] | None:
+        return self.gate.credential_scope(call["name"], call.get("args") or {})
 
     def _refuse(self, request, verdict: Verdict) -> ToolMessage:
         call = request.tool_call
@@ -325,22 +344,24 @@ class PermissionMiddleware(AgentMiddleware):
         path = args.get(name) if name else None
         if call["name"] in FILE_WRITE_TOOLS:
             return request  # Checked and pinned to the resolved target in _mutation.
-        if not isinstance(path, str) or not path or path.startswith(("/", "~")):
+        if not isinstance(path, str) or not path or path.startswith("/"):
             return request
-        path = os.path.normpath(os.path.join(self.gate.workspace, path))
+        if path.startswith("~") and call["name"] != "read_file":
+            return request
+        path = os.path.normpath(os.path.join(self.gate.workspace, os.path.expanduser(path)))
         return request.override(tool_call={**call, "args": {**args, name: path}})
 
-    def _mutation(self, request) -> tuple[Any, Verdict | None]:
+    def _mutation(self, request, gate: Gate) -> tuple[Any, Verdict | None]:
         call = request.tool_call
         tool = call["name"]
         path = (call.get("args") or {}).get("file_path")
         if not isinstance(path, str) or not path or "\x00" in path:
-            return request, self.gate.check_mutation(tool, "")
-        target = self.gate.mutation_path(tool, path)
+            return request, gate.check_mutation(tool, "")
+        target = gate.mutation_path(tool, path)
         # CompositeBackend routes this virtual namespace to the harness's handoff store.
         if target == "/handoffs" or target.startswith("/handoffs/"):
             return request, Verdict(Decision.REFUSE, reason="The handoff store is read-only")
-        verdict = self.gate.check_mutation(tool, path, target=target)
+        verdict = gate.check_mutation(tool, path, target=target)
         args = {**call["args"], "file_path": target}
         return request.override(tool_call={**call, "args": args}), verdict
 
@@ -395,7 +416,11 @@ class PermissionMiddleware(AgentMiddleware):
         lacked = set(access.blocked or ())
         if not access.credentials:
             # Also in a command that succeeds: `python x.py 2> err; tail err`.
-            files = tuple(self.gate.credentials.paths)
+            files = (
+                access.discovery.credentials.paths
+                if access.discovery
+                else self.gate.credentials.paths
+            )
             lacked |= lacking(result.text, network=True, unreadable=files)
         if access.network:
             lacked.discard(NETWORK)
@@ -422,12 +447,47 @@ class PermissionMiddleware(AgentMiddleware):
     def wrap_model_call(self, request, handler):
         response = handler(self._offer(request))
         self._answered()
+        self._preflight = self._prepare_preflight(response) if self.asked else {}
         return response
 
     async def awrap_model_call(self, request, handler):
         response = await handler(self._offer(request))
         self._answered()
+        has_tools = any(
+            isinstance(message, AIMessage) and message.tool_calls for message in response.result
+        )
+        self._preflight = (
+            await asyncio.to_thread(self._prepare_preflight, response)
+            if self.asked and self._discover is not None and has_tools
+            else {}
+        )
         return response
+
+    def _prepare_preflight(self, response) -> dict[str, Verdict | None]:
+        """Remember the decisions that the stock interrupt will replay after approval."""
+        if self._discover is None:
+            return {}
+        verdicts = {}
+        workspace = None
+        for message in response.result:
+            if not isinstance(message, AIMessage):
+                continue
+            for call in message.tool_calls:
+                scope = self._scope(call)
+                if scope == ():
+                    continue
+                if scope is None:
+                    if workspace is None:
+                        workspace = self._discover(None)
+                    discovery = workspace
+                else:
+                    discovery = self._discover(scope)
+                verdicts[call["id"]] = (
+                    _check(self._with_discovery(discovery), call)
+                    if discovery.complete
+                    else Verdict(Decision.REFUSE, reason=_INCOMPLETE)
+                )
+        return verdicts
 
     def _tried(self, request, verdict: Verdict, trial: Trial) -> None:
         call = request.tool_call
@@ -444,7 +504,9 @@ class PermissionMiddleware(AgentMiddleware):
             event |= {"decision": Decision.ALLOW.value, "decided_by": "policy", "trial": True}
             self._emit("permission", **event)
 
-    async def _try(self, request, verdict: Verdict, handler) -> Any:
+    async def _try(
+        self, request, verdict: Verdict, handler, discovery: WorkspaceDiscovery | None
+    ) -> Any:
         """Run the command read-only. If it needs more, ask the user, who has not been asked
         about it. Returns the result to pass on, or None if the command may now run."""
         call = request.tool_call
@@ -453,7 +515,7 @@ class PermissionMiddleware(AgentMiddleware):
         if self.approver.allowed_before(call, verdict):
             return None
         trial = Trial(check=verdict.check)
-        with shell_access(ShellAccess(trial=trial)):
+        with shell_access(ShellAccess(trial=trial, discovery=discovery)):
             result = await handler(self._without_access(request))
         self._tried(request, verdict, trial)
         if trial.clean:
@@ -470,23 +532,49 @@ class PermissionMiddleware(AgentMiddleware):
         )
 
     def wrap_tool_call(self, request, handler):
+        scope = self._scope(request.tool_call)
+        discovery = self._discover(scope) if self._discover and scope != () else None
+        if discovery is not None and scope != self._scope(request.tool_call):
+            return self._check(
+                request, Verdict(Decision.REFUSE, reason="The file target changed during discovery")
+            )[0]
+        if discovery is not None and not discovery.complete:
+            return self._check(request, Verdict(Decision.REFUSE, reason=_INCOMPLETE))[0]
+        gate = self._with_discovery(discovery)
         if request.tool_call["name"] in FILE_WRITE_TOOLS:
-            target, verdict = self._mutation(request)
+            target, verdict = self._mutation(request, gate)
             refused, _ = self._check(request, verdict)
-            return refused if refused is not None else handler(target)
+            if refused is not None:
+                return refused
+            with native_delete_scope(recursive=scope is None or self._discover is None):
+                return handler(target)
+        verdict = self._execution_verdict(gate, request.tool_call)
         request = self._in_workspace(request)
-        verdict = _check(self.gate, request.tool_call)
         if verdict is not None and verdict.trial:
             return self._refuse(request, verdict)  # nobody was asked, and nobody can be here
         refused, verdict = self._check(request, verdict)
         if refused is not None:
             return refused
-        with shell_access(self._access(verdict)) if verdict else nullcontext():
+        with (
+            shell_access(replace(self._access(verdict), discovery=discovery))
+            if verdict
+            else nullcontext()
+        ):
             return _with_hidden_exits(handler(self._without_access(request)), verdict)
 
     async def awrap_tool_call(self, request, handler):
+        scope = self._scope(request.tool_call)
+        discover = self._discover if scope != () else None
+        discovery = await asyncio.to_thread(discover, scope) if discover else None
+        if discovery is not None and scope != self._scope(request.tool_call):
+            return self._check(
+                request, Verdict(Decision.REFUSE, reason="The file target changed during discovery")
+            )[0]
+        if discovery is not None and not discovery.complete:
+            return self._check(request, Verdict(Decision.REFUSE, reason=_INCOMPLETE))[0]
+        gate = self._with_discovery(discovery)
         if request.tool_call["name"] in FILE_WRITE_TOOLS:
-            target, verdict = self._mutation(request)
+            target, verdict = self._mutation(request, gate)
             approved = False
             if verdict is not None and verdict.mutation_target is not None and self.approver:
                 identity = mutation_identity(verdict.mutation_target)
@@ -494,9 +582,13 @@ class PermissionMiddleware(AgentMiddleware):
                     return self._refuse(
                         request, replace(verdict, reason="The user declined this mutation")
                     )
-                current, current_verdict = self._mutation(request)
+                current_scope = self._scope(request.tool_call)
+                refreshed = await asyncio.to_thread(discover, current_scope) if discover else None
+                current, current_verdict = self._mutation(request, self._with_discovery(refreshed))
                 if (
-                    current.tool_call != target.tool_call
+                    current_scope != scope
+                    or (refreshed is not None and not refreshed.complete)
+                    or current.tool_call != target.tool_call
                     or current_verdict != verdict
                     or mutation_identity(verdict.mutation_target) != identity
                 ):
@@ -509,9 +601,12 @@ class PermissionMiddleware(AgentMiddleware):
                     return refused
                 approved = True
             refused, _ = self._check(request, verdict, once_approved=approved)
-            return refused if refused is not None else await handler(target)
+            if refused is not None:
+                return refused
+            with native_delete_scope(recursive=scope is None or self._discover is None):
+                return await handler(target)
+        verdict = self._execution_verdict(gate, request.tool_call)
         request = self._in_workspace(request)
-        verdict = _check(self.gate, request.tool_call)
         outside_approved = False
         if verdict is not None and verdict.outside and self.asked and self.approver:
             outside_approved = await self.approver.may_approve_once(request.tool_call, verdict)
@@ -520,16 +615,20 @@ class PermissionMiddleware(AgentMiddleware):
                     request, replace(verdict, reason="The user declined host access")
                 )
         if verdict is not None and verdict.trial:
-            result = await self._try(request, verdict, handler)
+            result = await self._try(request, verdict, handler, discovery)
             if result is not None:
                 return _with_hidden_exits(result, verdict)
+        if verdict is not None and (verdict.outside or verdict.trial):
+            discovery, reason = await self._refresh_after_approval(discovery)
+            if reason:
+                return self._check(request, Verdict(Decision.REFUSE, reason=reason))[0]
         refused, verdict = self._check(request, verdict, once_approved=outside_approved)
         if refused is not None:
             return refused
         request = self._without_access(request)
         if verdict is None:
             return await handler(request)
-        access = self._access(verdict)
+        access = replace(self._access(verdict), discovery=discovery)
         while True:
             with shell_access(access):
                 result = await handler(request)
@@ -537,7 +636,16 @@ class PermissionMiddleware(AgentMiddleware):
             # Each round asks for something the command did not have, so this ends.
             reached = await self._reach(request, verdict, access)
             if reached:
-                access = replace(access, reach=access.reach | reached, refused=set(), blocked=set())
+                discovery, reason = await self._refresh_after_approval(discovery)
+                if reason:
+                    return _with_note(result, f"{reason}.")
+                access = replace(
+                    access,
+                    discovery=discovery,
+                    reach=access.reach | reached,
+                    refused=set(),
+                    blocked=set(),
+                )
                 continue
             question = self._question(verdict, access)
             if question is None:
@@ -559,7 +667,11 @@ class PermissionMiddleware(AgentMiddleware):
                 self._note_stopped(result, access)
                 result = _with_hidden_exits(result, verdict)
                 return _with_note(result, "The user was asked to allow more and declined.")
+            discovery, reason = await self._refresh_after_approval(discovery)
+            if reason:
+                return _with_note(result, f"{reason}.")
             access = ShellAccess(
+                discovery=discovery,
                 network=NETWORK in question.access,
                 registries=REGISTRIES in question.access and NETWORK not in question.access,
                 reach=access.reach,
@@ -568,6 +680,29 @@ class PermissionMiddleware(AgentMiddleware):
                 blocked=set(),
                 cargo=self._cargo(verdict),
             )
+
+    async def _refresh_after_approval(
+        self, previous: WorkspaceDiscovery | None
+    ) -> tuple[WorkspaceDiscovery | None, str]:
+        if previous is None or self._discover is None:
+            return previous, ""
+        current = await asyncio.to_thread(self._discover, None)
+        if not current.complete:
+            return current, _INCOMPLETE
+        return current, _CHANGED if current.credentials != previous.credentials else ""
+
+    def _execution_verdict(self, gate: Gate, call: dict[str, Any]) -> Verdict | None:
+        verdict = _check(gate, call)
+        if (
+            self.asked
+            and verdict is not None
+            and verdict.decision == Decision.ASK
+            and call["id"] in self._preflight
+            and self._preflight[call["id"]] != verdict
+            and not (verdict.outside or verdict.trial)
+        ):
+            return replace(verdict, decision=Decision.REFUSE, reason=_CHANGED)
+        return verdict
 
 
 # What git says about a push that did not happen. The exit code may be that of `tail`.

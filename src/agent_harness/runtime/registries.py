@@ -22,6 +22,11 @@ from pathlib import Path
 import certifi
 
 from agent_harness.permissions.access import AccessRules
+from agent_harness.permissions.credentials import (
+    CredentialRules,
+    discover_workspace,
+    read_credential_file,
+)
 from agent_harness.permissions.registries import (
     ADDRESS_VARIABLES,
     BUN,
@@ -61,7 +66,6 @@ _COPIES = {
     PIP: ("PIP_CONFIG_FILE", "pip.conf"),
     UV: ("UV_CONFIG_FILE", "uv.toml"),
 }
-_PROJECT_FILES = {".npmrc", "bunfig.toml", "uv.toml", "pyproject.toml"}
 _BUN_CAFILE = re.compile(r"\bca(?:file)?(?:\[\])?[\"']?\s*=")
 _CAFILE = re.compile(r"^\s*cafile\s*=\s*[\"']?(.+?)[\"']?\s*$", re.MULTILINE)
 # In place of a login that the gateway holds, so that `${NPM_TOKEN}` still has a value.
@@ -75,6 +79,7 @@ class Prepared:
     # Sourced by the shell before the command. Not on the command line, which others can see.
     directory: str = ""
     route: Route | None = None
+    unreadable: frozenset[str] = frozenset()
 
     @property
     def prefix(self) -> str:
@@ -86,6 +91,7 @@ class _Found:
     settings: Settings = field(default_factory=Settings)
     # The copies, by the kind of file.
     copies: dict[str, str] = field(default_factory=dict)
+    unreadable: set[str] = field(default_factory=set)
     authorities: list[str] = field(default_factory=list)
     # The settings of bun for a command with a route, if it cannot use the files themselves, or
     # what is wrong with them.
@@ -152,24 +158,15 @@ class Registries:
         self.store = store
         self.home = home or Path.home()
         self.gateway = gateway or Gateway(self.env)
-        self._projects = self._project_files(skip_dirs)
+        self.skip_dirs = skip_dirs
 
-    def _project_files(self, skip_dirs: frozenset[str]) -> list[str]:
-        # In each directory `uv.toml` before `pyproject.toml`, as it wins.
-        found = [f"{self.workspace}/{name}" for name in sorted(_PROJECT_FILES, reverse=True)]
-        scanned = 0
-        for directory, names, files in os.walk(self.workspace):
-            names[:] = sorted(n for n in names if n not in skip_dirs)
-            found += [
-                f"{directory}/{n}" for n in sorted(files, reverse=True) if n in _PROJECT_FILES
-            ]
-            scanned += len(names) + len(files)
-            if scanned > 200_000:
-                break
-        return list(dict.fromkeys(found))
-
-    def _find(self) -> _Found:
+    def _find(self, project_files: tuple[str, ...] | None = None) -> _Found:
         """Read the files as they are now. Raises SettingsError with the name of the file."""
+        if project_files is None:
+            found = discover_workspace(self.workspace, CredentialRules(skip_dirs=self.skip_dirs))
+            if not found.complete:
+                raise SettingsError("workspace registry discovery was incomplete")
+            project_files = found.registry_projects
         out = _Found()
         texts: dict[str, list[tuple[str, str]]] = {NPMRC: [], PIP: [], UV: []}
         hidden: set[str] = set()
@@ -179,10 +176,11 @@ class Registries:
         def read(path: str, kind: str, home: bool) -> tuple[str, str] | None:
             shown = path.replace(str(self.home), "~", 1) if home else path
             try:
-                text = Path(path).read_text(encoding="utf-8")
+                text = read_credential_file(path)
                 secret = has_secret(kind, text)
                 if secret:
                     hidden.add(kind)
+                    out.unreadable.add(os.path.realpath(path))
                 # Those of pnpm are not for bun.
                 if kind in for_bun and kind_of(path) == kind and "/pnpm/" not in path:
                     for_bun[kind].append((shown, text, home))
@@ -212,10 +210,10 @@ class Registries:
                 if found and kind in texts:
                     texts[kind].append(found)
         projects: list[tuple[str, str]] = []
-        for path in self._projects:
+        for path in project_files:
             if path.endswith("/pyproject.toml"):
                 try:
-                    read_pyproject(out.settings, Path(path).read_text("utf-8"), self.env)
+                    read_pyproject(out.settings, read_credential_file(path), self.env)
                 except (OSError, UnicodeDecodeError, SettingsError):
                     pass  # uv says what is wrong with it
                 continue
@@ -243,7 +241,7 @@ class Registries:
                     raise SettingsError(f"{names} cannot be used together: {error}") from None
                 out.copies[kind] = "\n".join([*(t for _, t in texts[kind]), merged])
             elif kind == UV:
-                out.copies[kind] = self._uv_copy()
+                out.copies[kind] = self._uv_copy(project_files)
             elif texts.get(kind):
                 out.copies[kind] = merged_pip(t for _, t in texts[kind])
         # A `cafile` in the settings would replace the certificate of the gateway.
@@ -255,17 +253,17 @@ class Registries:
                 out.bun = f"{error}, and a login or a certificate is involved"
         return out
 
-    def _uv_copy(self) -> str:
+    def _uv_copy(self, project_files: tuple[str, ...]) -> str:
         """uv's settings of the project and of the user in one file. Which directory's settings uv
         would take is not known here, so those of the project have to be the same."""
         found: dict[str, dict] = {}
-        for path in self._projects:
+        for path in project_files:
             directory, name = os.path.split(path)
             # `uv.toml` comes first, and replaces what `pyproject.toml` next to it says.
             if name in (".npmrc", "bunfig.toml") or directory in found:
                 continue
             try:
-                text = Path(path).read_text(encoding="utf-8")
+                text = read_credential_file(path)
                 settings = uv_settings(text, pyproject=name == "pyproject.toml")
             except FileNotFoundError:
                 continue
@@ -278,7 +276,7 @@ class Registries:
             names = ", ".join(sorted(found))
             return _unusable(f"the settings of uv in {names} differ, and a login is involved")
         try:
-            user = parse_toml((self.home / HOME_FILES[UV][0][2:]).read_text(encoding="utf-8"))
+            user = parse_toml(read_credential_file(self.home / HOME_FILES[UV][0][2:]))
         except FileNotFoundError:
             user = {}
         return merged_uv(kinds[0] if kinds else {}, user)
@@ -368,18 +366,19 @@ class Registries:
         routed: bool = False,
         reach: frozenset[Reach] = frozenset(),
         own_loopback: bool = False,
+        project_files: tuple[str, ...] | None = None,
     ) -> Iterator[Prepared]:
         """The files and the route for one command, in a new directory below `parent`. With
         `own_loopback` the command reaches the gateway through a socket in there. Raises
         SettingsError if a command with a route would work with other settings than the user's."""
         try:
-            found = self._find()
+            found = self._find(project_files)
         except SettingsError:
             if routed:
                 raise
             found = _Found()
         if not routed and not found.copies:
-            yield Prepared()
+            yield Prepared(unreadable=frozenset(found.unreadable))
             return
         directory = tempfile.mkdtemp(dir=parent)
         try:
@@ -390,7 +389,7 @@ class Registries:
                 variables[variable] = f"{directory}/{name}"
             if not routed:
                 self._write(directory, variables)
-                yield Prepared(directory)
+                yield Prepared(directory, unreadable=frozenset(found.unreadable))
                 return
             for file in found.authorities:
                 try:
@@ -409,7 +408,7 @@ class Registries:
                 if found.bun is not None:
                     variables["BUN_OPTIONS"] = self._bun_options(directory, found.bun)
                 self._write(directory, variables)
-                yield Prepared(directory, route)
+                yield Prepared(directory, route, frozenset(found.unreadable))
         finally:
             shutil.rmtree(directory, ignore_errors=True)
 

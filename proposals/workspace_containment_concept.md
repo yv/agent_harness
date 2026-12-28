@@ -8,19 +8,19 @@ related: [shell_permissions_concept.md, zones_concept.md]
 ---
 # Workspace containment and explicit host access
 
-Status: Phase 1 is implemented and ready for review. Credential discovery refresh, continuous Git metadata protection and the narrower host filesystem remain planned.
+Status: Phase 1 merged in PR #38. Credential discovery refresh and direct checks for named file operations are ready for review. Continuous Git metadata protection and the narrower host filesystem remain planned.
 
-## Phase 1 [review]
+## Phase 1 [done]
 
-### Native write boundaries [review]
+### Native write boundaries [done]
 
 Native writes, edits and deletes use the resolved workspace or task scope. Headless runs with a sandbox also use its explicit writable roots, including its private temporary directory. Interactive native file tools treat the workspace as their default writable root. Outside targets and credential mutations require one-time approval. The prompt names the operation and resolved target. Execution checks the target, its parent and the verdict again after approval. The backend opens each component relative to a directory descriptor and rejects replacement symlinks. Delete operates on the final symlink itself.
 
-### Explicit host execution [review]
+### Explicit host execution [done]
 
 Ordinary writes and approved unknown shell commands stay confined. `access: ["outside"]` requires one-time interactive approval, including for commands that need host tool logins or process visibility. Session grants cannot confer host execution. ACP returns a refusal when a shell sandbox is unavailable and the call has no explicit host request. Existing headless `--no-sandbox` runs still require the caller's CLI opt-in.
 
-### Login masking and Seatbelt credential ancestors [review]
+### Login masking and Seatbelt credential ancestors [done]
 
 Seatbelt and Bubblewrap hide configured tool login paths in offline and networked runs. Seatbelt derives ancestor pins through the workspace root from unreadable paths and login paths, including in its check and trial profiles. The phase uses the current credential path view.
 
@@ -39,9 +39,23 @@ Before Phase 1, the interactive gate left `Gate.writable` unset and the path che
 
 Hide tool login directories for offline commands as well as networked commands on both host backends. Keep separately authorized access to workspace credentials scoped to its purpose. In Seatbelt, pin workspace ancestors of masked credential paths against rename and unlink, up to the workspace root. Derive pins from the same path view used by the profile.
 
-## Refresh credential discovery [todo]
+## Refresh credential discovery [review]
 
-Use a fresh view of credential paths and credential-bearing registry configs for each operation. Share one workspace discovery pass between policy and sandbox preparation where possible, and use the same view to drive masking and config sanitization. Prefer rules that also protect newly created files matching secret-path patterns where the backend can enforce them. Before using an index or cache, define behavior for external changes, branch switches, ignored files and an incomplete scan. A preflight scan alone leaves a race with external writers.
+Shell calls, searches, and recursive mutations discover credential paths and project registry configs in one workspace walk. The permission gate and command sandbox use the refreshed paths. Registry preparation rereads the discovered configs, sanitizes copies and adds any credential-bearing originals it finds to that command’s masks. Credential scrubbing learns newly discovered and rotated values.
+
+The walk includes Git-ignored files and honors the existing directory exclusions. If the walk cannot complete or hits the scan limit, the affected operation is refused. If discovery changes what needs approval while a call is waiting, the call needs a new decision. Refresh covers changes between operations, including branch switches. Files can still change after the scan or during a running command.
+
+Regression tests cover new credential files, credential rotation, new or newly sensitive registry configs, and a config that changes while another tool call is waiting for approval. On MacOS, the full suite with live Seatbelt checks had 2,822 passes and 8 skips. On Linux, all five new cases passed with live Bubblewrap available. The full Linux suite had 2,798 passes, 31 skips, and one older-curl test failure reproduced on the baseline. That test predates the requirement for explicit approval to run outside the sandbox.
+
+### Direct checks for named file operations [review]
+
+Named reads, writes, edits, and single-file deletes check the supplied path and its resolved target. Check registry settings at those paths for literal credentials. Recheck at execution so a newly sensitive file requires approval. A delete checked as a single-file operation cannot recurse if its target becomes a directory. Search tools retain full discovery because their scope can cover a directory.
+
+On MacOS, a warm `read_file` benchmark measured one interactive preflight and its execution check, with a stub model and file handler. The median fell from 26.4 ms to 0.59 ms in this checkout, from 513 ms to 0.67 ms with 10,000 synthetic files, and from 2.45 s to 0.66 ms with 50,000 synthetic files. These measurements exclude model latency and file-tool execution.
+
+The full suite on MacOS passed 2,827 tests with 8 skipped. The new tests cover direct reads and mutations, a credential-bearing config reached through a symlink, full discovery for shell commands, searches and directory deletes, and refusal to recurse after a single-file delete check.
+
+On Linux with live Bubblewrap, all five new direct-check regressions passed. The full suite had 2,803 passes, 31 skips, and the same older-curl failure recorded for the credential refresh baseline.
 
 ## Enforce Git metadata protection throughout execution [todo]
 

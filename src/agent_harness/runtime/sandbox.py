@@ -21,7 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -34,6 +34,7 @@ from deepagents.backends.protocol import ExecuteResponse
 
 from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_tables
 from agent_harness.permissions.access import describe_access
+from agent_harness.permissions.credentials import WorkspaceDiscovery
 from agent_harness.permissions.registries import Reach, SettingsError
 from agent_harness.permissions.zones import only_ignored
 from agent_harness.runtime import forwarder
@@ -132,6 +133,8 @@ class Limits:
     tmp: str
     # Files that cannot be read, moved away or linked to.
     unreadable: tuple[str, ...] = ()
+    # Paths supplied independently of the session's discovered credentials.
+    fixed_unreadable: tuple[str, ...] | None = None
     # Files and directories inside the workspace that cannot be written.
     read_only: tuple[str, ...] = ()
     # Paths that cannot be moved or removed, though what is in them can be written.
@@ -757,6 +760,7 @@ def make_sandbox(
     workspace: str | Path,
     *,
     unreadable: tuple[str, ...] = (),
+    credentials: tuple[str, ...] = (),
     logins: tuple[str, ...] | None = None,
     read_only: tuple[str, ...] = (),
     network: bool = False,
@@ -790,10 +794,12 @@ def make_sandbox(
     else:
         read_only, pinned = (*read_only, f"{workspace}/.git"), ()
     sockets = [*_SOCKETS, *(str(Path.home() / s) for s in _USER_SOCKETS)]
+    fixed = tuple(dict.fromkeys(os.path.realpath(p) for p in unreadable))
     limits = Limits(
         workspace=workspace,
         tmp=tmp,
-        unreadable=tuple(dict.fromkeys(os.path.realpath(p) for p in unreadable)),
+        unreadable=tuple(dict.fromkeys((*fixed, *(os.path.realpath(p) for p in credentials)))),
+        fixed_unreadable=fixed,
         read_only=tuple(dict.fromkeys(os.path.realpath(p) for p in read_only)),
         pinned=pinned,
         logins=tuple(os.path.realpath(os.path.expanduser(p)) for p in logins),
@@ -832,6 +838,7 @@ class ShellAccess:
 
     # Run outside: the user approved it, or an interactive mode allows it.
     outside: bool = False
+    discovery: WorkspaceDiscovery | None = None
     # Credential files the command reads without showing their values.
     readable: frozenset[str] = frozenset()
     # Inside, with the network, or with the credential files of the workspace.
@@ -971,11 +978,13 @@ class SandboxedShellBackend(NativeFiles):
         *args: Any,
         sandbox: Sandbox,
         registries: Registries | None = None,
+        discover: Callable[[], WorkspaceDiscovery] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.sandbox = sandbox
         self.registries = registries
+        self.discover = discover
 
     @property
     def sandboxed(self) -> bool:
@@ -1107,12 +1116,48 @@ class SandboxedShellBackend(NativeFiles):
         access = _ACCESS.get()
         if not isinstance(command, str) or not command or access.outside:
             return super()._execute(_hardened(command), **kwargs)
+        discovery = access.discovery or (self.discover() if self.discover is not None else None)
+        if discovery is not None and not discovery.complete:
+            return ExecuteResponse(
+                output="Not run: workspace credential discovery was incomplete.",
+                exit_code=1,
+                truncated=False,
+            )
+        # Keep the refreshed limits local to this command, including checks and Cargo fetches.
+        backend = copy.copy(self)
+        backend.sandbox = copy.copy(self.sandbox)
+        if discovery is not None:
+            limits = self.sandbox.limits
+            fixed = limits.fixed_unreadable
+            if fixed is None:
+                fixed = limits.unreadable
+            backend.sandbox.limits = replace(
+                limits,
+                unreadable=tuple(
+                    dict.fromkeys(
+                        (*fixed, *(os.path.realpath(p) for p in discovery.credentials.paths))
+                    )
+                ),
+            )
+        return backend._execute_confined(command, replace(access, discovery=discovery), **kwargs)
+
+    def _execute_confined(
+        self, command: str, access: ShellAccess, **kwargs: Any
+    ) -> ExecuteResponse:
         if access.trial is not None:
             return self._try(command, access.trial, **kwargs)
         if access.registries and (self.registries is None or not self.sandbox.routes):
             access = replace(access, registries=False, network=True)
         try:
             with self._prepare(access) as prepared:
+                if prepared.unreadable:
+                    limits = self.sandbox.limits
+                    self.sandbox.limits = replace(
+                        limits,
+                        unreadable=tuple(
+                            dict.fromkeys((*limits.unreadable, *sorted(prepared.unreadable)))
+                        ),
+                    )
                 loads = prepared.route is not None and access.cargo is not None
                 if loads and not has_home(self.sandbox.limits.tmp):
                     return self._run_cargo(command, access, prepared, **kwargs)
@@ -1132,6 +1177,7 @@ class SandboxedShellBackend(NativeFiles):
             routed=access.registries,
             reach=access.reach,
             own_loopback=self.sandbox.own_loopback,
+            project_files=access.discovery.registry_projects if access.discovery else None,
         )
 
     def _run_cargo(

@@ -50,6 +50,7 @@ _KINDS = {
     "bunfig.toml": BUN,
     ".bunfig.toml": BUN,
 }
+PROJECT_FILES = (".npmrc", "uv.toml", "pyproject.toml", "bunfig.toml")
 
 # Variables with addresses of indexes, maybe with a login in them.
 ADDRESS_VARIABLES = (

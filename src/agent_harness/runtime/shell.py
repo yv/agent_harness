@@ -21,4 +21,6 @@ def shell_backend(ctx: HarnessContext) -> LocalShellBackend:
     options: dict[str, Any] = {"root_dir": str(ctx.cwd), "virtual_mode": False, "env": env}
     if ctx.sandbox is None:
         return PlainShellBackend(**options)
-    return SandboxedShellBackend(**options, sandbox=ctx.sandbox, registries=ctx.registries)
+    return SandboxedShellBackend(
+        **options, sandbox=ctx.sandbox, registries=ctx.registries, discover=ctx.discover_credentials
+    )

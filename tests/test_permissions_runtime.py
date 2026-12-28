@@ -77,6 +77,124 @@ def tool_results(model):
     return [m for m in model.seen[-1] if m.type == "tool"]
 
 
+async def test_named_file_operations_avoid_workspace_discovery(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "uv.toml").write_text(
+        '[[index]]\nurl = "https://user:FixtureSecret2026@registry.example.test/simple"\n'
+    )
+    (workspace / "config.txt").symlink_to("uv.toml")
+    (workspace / "link").symlink_to(".", target_is_directory=True)
+
+    discover = HarnessContext.discover_credentials
+    checked = []
+
+    def named_only(self, paths=None):
+        assert paths is not None
+        checked.extend(paths)
+        return discover(self, paths)
+
+    monkeypatch.setattr(HarnessContext, "discover_credentials", named_only)
+    model, client, _, _ = await session(
+        tmp_path,
+        [
+            call("write_file", file_path="notes.txt", content="draft"),
+            call(
+                "edit_file",
+                call_id="c2",
+                file_path="notes.txt",
+                old_string="draft",
+                new_string="finished",
+            ),
+            call("read_file", call_id="c3", file_path="notes.txt"),
+            call("delete", call_id="c4", file_path="notes.txt"),
+            call("delete", call_id="c5", file_path="link"),
+            call("read_file", call_id="c6", file_path="config.txt"),
+            AIMessage("done"),
+        ],
+        answers=["approve", "reject"],
+        mode="auto",
+    )
+    results = tool_results(model)
+    assert [result.status for result in results] == ["success"] * 5 + ["error"]
+    assert "finished" in results[2].text
+    assert not (workspace / "notes.txt").exists()
+    assert not (workspace / "link").is_symlink()
+    assert (workspace / "uv.toml").exists()
+    assert "exposes credentials" in client.requests[-1].title
+    assert str((workspace / "uv.toml").resolve()) in checked
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "answers"),
+    [
+        ("execute", {"command": "ls"}, []),
+        ("grep", {"pattern": "TOKEN", "path": ".", "output_mode": "content"}, ["reject"]),
+        ("delete", {"file_path": "private"}, ["reject"]),
+    ],
+)
+async def test_workspace_operations_keep_full_discovery(tmp_path, monkeypatch, name, args, answers):
+    private = tmp_path / "ws" / "private"
+    private.mkdir(parents=True)
+    (private / ".env").write_text("TOKEN=FixtureSecret2026\n")
+    discover = HarnessContext.discover_credentials
+    scanned = []
+
+    def full_only(self, paths=None):
+        assert paths is None
+        discovery = discover(self, paths)
+        scanned.append(discovery.credentials.paths)
+        return discovery
+
+    monkeypatch.setattr(HarnessContext, "discover_credentials", full_only)
+    model, client, _, _ = await session(
+        tmp_path, [call(name, **args), AIMessage("done")], answers=answers, mode="auto"
+    )
+    assert scanned and all(str((private / ".env").resolve()) in paths for paths in scanned)
+    if answers:
+        assert len(client.requests) == 1
+        expected = "private/.env" if name == "grep" else "credentials"
+        assert expected in client.requests[0].title
+        assert tool_results(model)[0].status == "error"
+    else:
+        assert tool_results(model)[0].status == "success"
+    assert (private / ".env").exists()
+
+
+async def test_config_becoming_sensitive_during_approval_requires_a_new_decision(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    config = workspace / "uv.toml"
+    config.write_text("offline = true\n")
+
+    class ConfiguringClient(FakeClient):
+        async def request_permission(self, *args, **kwargs):
+            response = await super().request_permission(*args, **kwargs)
+            config.write_text(
+                '[[index]]\nurl = "https://user:FixtureSecret2026@registry.example.test/simple"\n'
+            )
+            return response
+
+    turn = AIMessage(
+        "",
+        tool_calls=[
+            *call("write_file", file_path="notes.txt", content="notes").tool_calls,
+            *call("read_file", call_id="c2", file_path="uv.toml").tool_calls,
+        ],
+    )
+    model, client, _, _ = await session(
+        tmp_path,
+        [turn, AIMessage("done")],
+        client=ConfiguringClient(answers=["approve"]),
+        mode="ask",
+    )
+    assert len(client.requests) == 1
+    assert (workspace / "notes.txt").read_text() == "notes"
+    read = next(message for message in tool_results(model) if message.tool_call_id == "c2")
+    assert read.status == "error" and "Credential paths changed during approval" in read.text
+    assert "FixtureSecret2026" not in read.text
+
+
 async def test_read_commands_run_without_a_question_in_ask_mode(tmp_path):
     model, client, _workspace, trace = await session(
         tmp_path,

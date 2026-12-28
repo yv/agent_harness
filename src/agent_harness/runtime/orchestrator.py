@@ -95,7 +95,9 @@ def build_orchestrator(
             sandboxed=ctx.sandboxed,
         )
         interrupt_on: dict[str, Any] = {}
-        permissions = PermissionMiddleware(gate, emit=emit, asked=False, approver=ctx.approver)
+        permissions = PermissionMiddleware(
+            gate, emit=emit, asked=False, approver=ctx.approver, discover=ctx.discover_credentials
+        )
     else:
         mode = mode if mode in MODES else DEFAULT_MODE
         gate = ctx.policy.orchestrator_gate(
@@ -119,18 +121,19 @@ def build_orchestrator(
         def deciding() -> str:
             return session_mode.deciding() if session_mode is not None else mode
 
-        interrupt_on = execute_interrupts(
-            lambda: gates[deciding()],
-            ask_for_edits=lambda: MODES[deciding()]["ask_for_edits"],
-            mcp=gate.mcp,
-            writers=writers,
-        )
         permissions = PermissionMiddleware(
             lambda: gates[deciding()],
             emit=emit,
             asked=True,
             approver=ctx.approver,
             answered=session_mode.follow if session_mode is not None else None,
+            discover=ctx.discover_credentials,
+        )
+        interrupt_on = execute_interrupts(
+            permissions.preflight_verdict,
+            ask_for_edits=lambda: MODES[deciding()]["ask_for_edits"],
+            mcp=gate.mcp,
+            writers=writers,
         )
     ctx.handoff_dir.mkdir(parents=True, exist_ok=True)
     backend = CompositeBackend(

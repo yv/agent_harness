@@ -71,7 +71,7 @@ def project(tmp_path, program):
     return workspace
 
 
-async def session(tmp_path, program, replies, answers=(), mode="accept_edits"):
+async def session(tmp_path, program, replies, answers=(), mode="accept_edits", *, next_turn=None):
     workspace = project(tmp_path, program)
     model = ScriptedModel(replies=[*replies, AIMessage("done")])
     recorder = TraceRecorder(tmp_path / "sessions")
@@ -87,6 +87,11 @@ async def session(tmp_path, program, replies, answers=(), mode="accept_edits"):
     opened = await server.new_session(cwd=str(workspace))
     await server.set_session_mode(mode_id=mode, session_id=opened.session_id)
     await server.prompt([TextContentBlock(type="text", text="go")], opened.session_id)
+    if next_turn is not None:
+        update, later = next_turn
+        update(workspace)
+        model.replies.extend([*later, AIMessage("done")])
+        await server.prompt([TextContentBlock(type="text", text="continue")], opened.session_id)
     recorder.close()
     path = tmp_path / "sessions" / opened.session_id / "events.jsonl"
     events = [json.loads(line) for line in path.read_text().splitlines()]
@@ -104,6 +109,76 @@ async def test_a_command_that_needs_nothing_runs_once_without_a_question(tmp_pat
     assert client.requests == [] and runs == 1 and "fine" in results[0].text
     (event,) = [e for e in events if e["type"] == "permission"]
     assert event["contained"] is True and event["access"] == []
+
+
+async def test_new_workspace_credential_is_masked_in_an_open_session(tmp_path):
+    def add_credential(workspace):
+        project = workspace / "service"
+        project.mkdir()
+        (project / ".env").write_text("API_KEY=FixtureSecret2026\n")
+        (workspace / "check.py").write_text(
+            "from pathlib import Path\n"
+            "try:\n"
+            "    available = bool(Path('service/.env').read_bytes())\n"
+            "except OSError:\n"
+            "    available = False\n"
+            "print('credential available' if available else 'credential masked')\n"
+        )
+
+    client, results, _, _ = await session(
+        tmp_path, "plain", [run("ls")], next_turn=(add_credential, [run("make test", "c2")])
+    )
+    assert not client.requests
+    assert "credential masked" in results[-1].text
+
+
+async def test_rotated_credential_is_scrubbed_in_an_open_session(tmp_path):
+    def rotate_credential(workspace):
+        (workspace / ".env").write_text("API_KEY=FixtureSecret2026\n")
+
+    client, results, _, _ = await session(
+        tmp_path,
+        "plain",
+        [run("ls")],
+        ["approve"],
+        next_turn=(rotate_credential, [call("read_file", call_id="c2", file_path=".env")]),
+    )
+    assert len(client.requests) == 1
+    assert "[credential: known value #" in results[-1].text
+    assert "FixtureSecret2026" not in results[-1].text
+
+
+@pytest.mark.parametrize("existing", [False, True])
+async def test_registry_config_is_masked_and_sanitized_in_an_open_session(tmp_path, existing):
+    workspace = tmp_path / "ws"
+    package = workspace / "service"
+    package.mkdir(parents=True)
+    config = package / ".npmrc"
+    if existing:
+        config.write_text("save-exact=false\n")
+
+    def configure(workspace):
+        config.write_text(
+            "save-exact=true\n//registry.example.test/:_authToken=FixtureSecret2026\n"
+        )
+        (workspace / "check.py").write_text(
+            "import os\n"
+            "from pathlib import Path\n"
+            "try:\n"
+            "    available = bool(Path('service/.npmrc').read_bytes())\n"
+            "except OSError:\n"
+            "    available = False\n"
+            "assert not available\n"
+            "config = Path(os.environ['npm_config_userconfig']).read_text()\n"
+            "assert '_authToken' not in config and 'save-exact=true' in config\n"
+            "print('registry config sanitized')\n"
+        )
+
+    client, results, _, _ = await session(
+        tmp_path, "plain", [run("ls")], next_turn=(configure, [run("make test", "c2")])
+    )
+    assert not client.requests
+    assert "registry config sanitized" in results[-1].text
 
 
 HIDDEN = "[Exit code 0 does not say whether `make test"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from deepagents.middleware.filesystem import FilesystemMiddleware
@@ -184,11 +185,16 @@ class WorkerImpl:
         self, ctx: HarnessContext, spec: SubagentSpec, paths: tuple[str, ...], command: str
     ) -> CheckRun:
         """Run the check as the worker could have: under its permissions, in its sandbox."""
-        gate = subagent_gate(ctx, spec.name, paths)
+        discovery = await asyncio.to_thread(ctx.discover_credentials)
+        if not discovery.complete:
+            return CheckRun(
+                command=command, output="Workspace credential discovery was incomplete."
+            )
+        gate = replace(subagent_gate(ctx, spec.name, paths), credentials=discovery.credentials)
         verdict = gate.check(command)
         if verdict.decision != Decision.ALLOW:
             return CheckRun(command=command, output=verdict.reason)
-        with shell_access(confined(gate)):
+        with shell_access(replace(confined(gate), discovery=discovery)):
             done = await shell_backend(ctx).aexecute(command, timeout=CHECK_SECONDS)
         return CheckRun(
             command=command, passed=done.exit_code == 0, output=done.output[-OUTPUT_CHARS:]
