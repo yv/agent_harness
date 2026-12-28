@@ -33,6 +33,50 @@ counts for the budgets and is in the trace. They are not asked for in any mode, 
 Exa that opens the pages, not this machine. `harness eval` never offers them, because the fix for a benchmark's issue
 can be found on the web.
 
+## Quickstart: run in Verre
+
+[Verre](https://github.com/EveningStudy/verre) is a desktop client for coding agents on macOS, Windows and Linux. With the
+setup above done:
+
+1. Install Verre from its [releases](https://github.com/EveningStudy/verre/releases). If macOS blocks it as unverified, run
+   `xattr -cr /Applications/Verre.app`.
+2. In **Settings → Agents**, under **Custom ACP agents**, choose **Add agent** and fill in:
+   - **Name**: `Agent Harness`
+   - **Command**: the absolute path of the launcher, which `echo "$PWD/bin/harness-acp"` prints in this repository
+   - **Extra arguments**: delete the `acp` that is filled in; the launcher adds it itself, and a second one stops the agent
+     from starting
+3. **Save**, then use **Add project** in the sidebar to add the folder of the repository you want to work on.
+4. Start a **New thread** in that project, select `Agent Harness` as the agent, and ask something, for example "Where are the
+   command line arguments parsed?".
+
+If the agent does not start, the thread's **Raw log** shows its error output. A missing `.venv` means that `uv sync` has not
+been run in this repository.
+
+## Use from the command line
+
+```sh
+uv run harness run "Why does the total go up with SAVE10?" --cwd path/to/repo
+uv run harness run --subagent explorer --kind edit_localization "..." --cwd path/to/repo
+uv run harness trace list
+uv run harness trace show <session-id-prefix> --events
+uv run harness trace replay <handoff-id>        # rerun a subagent on a recorded task
+uv run harness trace permissions                # what the shell policy does with recorded commands, and what followed a declined one
+uv run harness trace scrub                      # credentials in what earlier sessions stored; --apply replaces them
+```
+
+`harness run` without `--subagent` runs the orchestrator. Nobody can be asked, so a
+permissions setting takes the place of the mode: `strict` refuses `unknown` and `destructive`
+commands and tells the model why; `liberal` runs and records them, and is offered only
+inside a sandbox, where it is the default. Credentials are refused in both.
+
+The sandbox is the operating system's own: `sandbox-exec` on macOS, `bwrap` (bubblewrap) on Linux, from Ubuntu 22.04 on.
+Ubuntu 24.04 does not let `bwrap` make its namespaces until its AppArmor profile is active: install `apparmor-profiles`, copy
+`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/` and reload AppArmor. Later releases have it active.
+Commands can write to the workspace and to `$TMPDIR` only, cannot read
+credential files, and have no network unless you pass `--network`; install a project's dependencies
+before the run. Where no sandbox works, the run stops unless you pass `--no-sandbox`, which runs on
+your files under `strict`. File edits are not asked for.
+
 ## Choose the models
 
 Which models are used is in [harness/models.yaml](harness/models.yaml), by tag:
@@ -61,77 +105,6 @@ Each `models_NAME` you add becomes a choice in the client's model selector and f
 it leaves out is not taken from `models`. A new tag has to be listed under `models` too, if only with an empty value. The sets
 that come with the harness use OpenRouter only; for `anthropic:claude-...` models, called directly, add `ANTHROPIC_API_KEY` to the
 file with the keys. Restart the agent after a change (in a client, start it again).
-
-## Long conversations
-
-A conversation is compacted when it reaches 400K tokens, or 80% of the model's context window if that is less. `context` in
-`harness/models.yaml` sets this per model; the models that cost more above a certain size have a lower limit there, and a model
-whose window is not known gets a warning and is taken to have 200K.
-
-What happens then is set under `compaction` in `harness/harness.yaml`, for every agent, and under the same key for the
-orchestrator or in a `subagent.yaml`, for one:
-
-- `summarize` (orchestrator): the agent is reminded once, 20K tokens before. Then the older messages are replaced by all user
-  messages word for word (one above 10K tokens keeps its start and end), the todo list, the names of the changed files, and a
-  summary that the model writes. The latest messages stay as they are: a tenth of the limit, but at least 20K
-  tokens where there is room (40K of 400K, 25K of 250K, 19K of 90K).
-- `report` (explorer, worker): it is told four steps (worker: six) before its limit, or 20K tokens before the context limit, to hand in its report.
-- `off`: nothing, until a request no longer fits the window.
-
-What was removed is stored as text in `~/.local/state/agent-harness/history/`. The agent learns the path of its file after the
-compaction and can search it. The client shows a line when a conversation was compacted. The texts are in `harness/compaction/`; a
-subagent can have its own version of a file in `harness/subagents/<name>/compaction/`.
-
-The token limit of a turn (`max_tokens` under `budget`) does not count input that the provider read from its cache.
-
-## Long tasks
-
-After every 80 model calls in a turn the orchestrator is told to update its todo list, to give portions to the worker and reading to
-the explorer, to combine calls, and then goes on. A turn ends early only at 400 calls, 4M tokens, $2, or when the agent repeats the same call.
-It then says which limit it was; send `continue` to go on with the limits counted anew. The cost limit holds only in a session
-with a user: `harness run`, and so a benchmark, ends at calls or tokens. The numbers are under `budget` in
-`harness/harness.yaml`, the text is `harness/orchestrator/check_in.md`.
-
-## The worker
-
-For a larger change the orchestrator can hand a self-contained portion to the `worker` subagent: a goal in free text, the files it
-may write, and a command that checks the result. It gets the project's `AGENTS.md`, up to 40 model calls, and works on your files
-directly. Workers run one after the other. The result names the files that changed and the outcome of the check; the harness finds out
-both itself.
-
-- In `ask` mode you are asked once per worker, with its files, check and goal. Its edits in these files are then not asked for. In the
-  other modes there is no question.
-- The file tools and the sandbox refuse to write anything else in the project, `.git` included. Its shell has no network, and a
-  command you would be asked about, such as `rm`, is refused. That holds for the check too.
-- Its shell and the check can also write caches (`__pycache__`, `.pytest_cache` and the like) and the usual build directories
-  (`build`, `dist`, `target`, ...) in the directories above its files, the latter only where git ignores them with everything in them, so
-  name them in `.gitignore`. On Linux a build directory
-  has to exist already. A tool that writes elsewhere needs that directory among the files.
-- It cannot read `.env`. So that tests do not stop there, `load_dotenv()` does nothing in its shell (`python-dotenv` 1.2 or later). A
-  test that needs a value from `.env` fails for the worker; the orchestrator can run it.
-- Without a sandbox its shell only reads, and the orchestrator runs the check.
-
-The settings are in `harness/subagents/worker/`. To do without it, take it out of `subagents` in `harness/harness.yaml` and out of
-`harness/orchestrator/prompt.md`.
-
-## Quickstart: run in Verre
-
-[Verre](https://github.com/EveningStudy/verre) is a desktop client for coding agents on macOS, Windows and Linux. With the
-setup above done:
-
-1. Install Verre from its [releases](https://github.com/EveningStudy/verre/releases). If macOS blocks it as unverified, run
-   `xattr -cr /Applications/Verre.app`.
-2. In **Settings → Agents**, under **Custom ACP agents**, choose **Add agent** and fill in:
-   - **Name**: `Agent Harness`
-   - **Command**: the absolute path of the launcher, which `echo "$PWD/bin/harness-acp"` prints in this repository
-   - **Extra arguments**: delete the `acp` that is filled in; the launcher adds it itself, and a second one stops the agent
-     from starting
-3. **Save**, then use **Add project** in the sidebar to add the folder of the repository you want to work on.
-4. Start a **New thread** in that project, select `Agent Harness` as the agent, and ask something, for example "Where are the
-   command line arguments parsed?".
-
-If the agent does not start, the thread's **Raw log** shows its error output. A missing `.venv` means that `uv sync` has not
-been run in this repository.
 
 ## Use from an ACP client
 
@@ -330,6 +303,58 @@ uv run harness scope check "kubectl --context staging -n payments logs deploy/ap
 Sessions are stored, so a chat can be reopened after a restart from
 the folder it was started in.
 
+## Long conversations
+
+A conversation is compacted when it reaches 400K tokens, or 80% of the model's context window if that is less. `context` in
+`harness/models.yaml` sets this per model; the models that cost more above a certain size have a lower limit there, and a model
+whose window is not known gets a warning and is taken to have 200K.
+
+What happens then is set under `compaction` in `harness/harness.yaml`, for every agent, and under the same key for the
+orchestrator or in a `subagent.yaml`, for one:
+
+- `summarize` (orchestrator): the agent is reminded once, 20K tokens before. Then the older messages are replaced by all user
+  messages word for word (one above 10K tokens keeps its start and end), the todo list, the names of the changed files, and a
+  summary that the model writes. The latest messages stay as they are: a tenth of the limit, but at least 20K
+  tokens where there is room (40K of 400K, 25K of 250K, 19K of 90K).
+- `report` (explorer, worker): it is told four steps (worker: six) before its limit, or 20K tokens before the context limit, to hand in its report.
+- `off`: nothing, until a request no longer fits the window.
+
+What was removed is stored as text in `~/.local/state/agent-harness/history/`. The agent learns the path of its file after the
+compaction and can search it. The client shows a line when a conversation was compacted. The texts are in `harness/compaction/`; a
+subagent can have its own version of a file in `harness/subagents/<name>/compaction/`.
+
+The token limit of a turn (`max_tokens` under `budget`) does not count input that the provider read from its cache.
+
+## Long tasks
+
+After every 80 model calls in a turn the orchestrator is told to update its todo list, to give portions to the worker and reading to
+the explorer, to combine calls, and then goes on. A turn ends early only at 400 calls, 4M tokens, $2, or when the agent repeats the same call.
+It then says which limit it was; send `continue` to go on with the limits counted anew. The cost limit holds only in a session
+with a user: `harness run`, and so a benchmark, ends at calls or tokens. The numbers are under `budget` in
+`harness/harness.yaml`, the text is `harness/orchestrator/check_in.md`.
+
+## The worker
+
+For a larger change the orchestrator can hand a self-contained portion to the `worker` subagent: a goal in free text, the files it
+may write, and a command that checks the result. It gets the project's `AGENTS.md`, up to 40 model calls, and works on your files
+directly. Workers run one after the other. The result names the files that changed and the outcome of the check; the harness finds out
+both itself.
+
+- In `ask` mode you are asked once per worker, with its files, check and goal. Its edits in these files are then not asked for. In the
+  other modes there is no question.
+- The file tools and the sandbox refuse to write anything else in the project, `.git` included. Its shell has no network, and a
+  command you would be asked about, such as `rm`, is refused. That holds for the check too.
+- Its shell and the check can also write caches (`__pycache__`, `.pytest_cache` and the like) and the usual build directories
+  (`build`, `dist`, `target`, ...) in the directories above its files, the latter only where git ignores them with everything in them, so
+  name them in `.gitignore`. On Linux a build directory
+  has to exist already. A tool that writes elsewhere needs that directory among the files.
+- It cannot read `.env`. So that tests do not stop there, `load_dotenv()` does nothing in its shell (`python-dotenv` 1.2 or later). A
+  test that needs a value from `.env` fails for the worker; the orchestrator can run it.
+- Without a sandbox its shell only reads, and the orchestrator runs the check.
+
+The settings are in `harness/subagents/worker/`. To do without it, take it out of `subagents` in `harness/harness.yaml` and out of
+`harness/orchestrator/prompt.md`.
+
 ## Plugins for command line tools
 
 A plugin says what the commands of a program do at its service, what kind each argument is, and where the logins are. It cannot allow
@@ -411,31 +436,6 @@ To opt out, set `skills: false` or `mcp: false`:
 | one subagent | its `subagent.yaml`; takes precedence, so `true` there opts it in again |
 
 The explorer comes with `mcp: false`. Benchmarks (`harness eval`) never use either, so that results do not depend on the machine.
-
-## Use from the command line
-
-```sh
-uv run harness run "Why does the total go up with SAVE10?" --cwd path/to/repo
-uv run harness run --subagent explorer --kind edit_localization "..." --cwd path/to/repo
-uv run harness trace list
-uv run harness trace show <session-id-prefix> --events
-uv run harness trace replay <handoff-id>        # rerun a subagent on a recorded task
-uv run harness trace permissions                # what the shell policy does with recorded commands, and what followed a declined one
-uv run harness trace scrub                      # credentials in what earlier sessions stored; --apply replaces them
-```
-
-`harness run` without `--subagent` runs the orchestrator. Nobody can be asked, so a
-permissions setting takes the place of the mode: `strict` refuses `unknown` and `destructive`
-commands and tells the model why; `liberal` runs and records them, and is offered only
-inside a sandbox, where it is the default. Credentials are refused in both.
-
-The sandbox is the operating system's own: `sandbox-exec` on macOS, `bwrap` (bubblewrap) on Linux, from Ubuntu 22.04 on.
-Ubuntu 24.04 does not let `bwrap` make its namespaces until its AppArmor profile is active: install `apparmor-profiles`, copy
-`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/` and reload AppArmor. Later releases have it active.
-Commands can write to the workspace and to `$TMPDIR` only, cannot read
-credential files, and have no network unless you pass `--network`; install a project's dependencies
-before the run. Where no sandbox works, the run stops unless you pass `--no-sandbox`, which runs on
-your files under `strict`. File edits are not asked for.
 
 ## Benchmark the explorer
 
