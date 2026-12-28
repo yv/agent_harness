@@ -1,9 +1,8 @@
 """Apply the permission policy to an agent's tool calls.
 
-`PermissionMiddleware` sits on every agent that can run a shell command. It lets a call
-through, or returns a refusal to the model as the tool result. Questions to the user are not
-raised here: `execute_interrupts` configures the stock approval step, which asks once per
-model turn for all calls that need it, in the form the ACP layer shows.
+`execute_interrupts` configures the stock approval step for questions across a model turn.
+`PermissionMiddleware` enforces verdicts and requests one-time approval at execution for a
+specific native mutation or explicit host command.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ from agent_harness.permissions import (
 )
 from agent_harness.permissions.registries import Reach
 from agent_harness.runtime.cargo import cargo_projects, changes_packages
+from agent_harness.runtime.native_files import mutation_identity
 from agent_harness.runtime.sandbox import CargoUse, ShellAccess, lacking, shell_access
 from agent_harness.runtime.trial import Trial
 
@@ -98,9 +98,11 @@ def execute_interrupts(
 
     def ask(request) -> bool:
         verdict = _check(gate(), request.tool_call)
+        if verdict is not None and verdict.decision == Decision.REFUSE:
+            return False
         if verdict is not None and verdict.decision == Decision.ASK:
-            # One that can be tried first is asked about by the middleware, if it has to be.
-            return not verdict.trial
+            # The execution middleware handles trials and one-time approvals.
+            return not (verdict.trial or verdict.outside or verdict.mutation_target is not None)
         return ask_for_edits() and request.tool_call["name"] in edits
 
     def describe(tool_call, state, runtime) -> str:
@@ -119,6 +121,9 @@ class Approver(Protocol):
 
     def granted(self, keys: Iterable[str]) -> frozenset[str]:
         """The access the user has allowed for the session to every one of these commands."""
+
+    async def may_approve_once(self, call: dict[str, Any], question: Verdict) -> bool:
+        """Ask about a native mutation at its resolved target or an explicit host command."""
 
     async def may_rerun(self, call: dict[str, Any], question: Verdict) -> bool:
         """Ask whether a command that failed in the sandbox may run again with more access."""
@@ -175,7 +180,7 @@ def _offer_access(tool: Any) -> Any:
 
 def confined(gate: Gate, *, hardened: bool = False) -> ShellAccess:
     """The sandbox for a subagent that writes: only the files of its task."""
-    return ShellAccess(only=gate.writable, localhost=True, hide_logins=True, hardened=hardened)
+    return ShellAccess(only=gate.writable, localhost=True, hardened=hardened)
 
 
 def _plain_read(result: Classification) -> bool:
@@ -186,10 +191,7 @@ def _plain_read(result: Classification) -> bool:
 
 def leaves_sandbox(verdict: Verdict) -> bool:
     """Whether the command runs outside the sandbox once the user has approved it."""
-    result = verdict.classification
-    if result is None or verdict.code:
-        return False
-    return verdict.outside or not _plain_read(result)
+    return verdict.outside
 
 
 class PermissionMiddleware(AgentMiddleware):
@@ -238,20 +240,23 @@ class PermissionMiddleware(AgentMiddleware):
         )
 
     def _check(
-        self, request, verdict: Verdict | None = None
+        self, request, verdict: Verdict | None, *, once_approved: bool = False
     ) -> tuple[ToolMessage | None, Verdict | None]:
         """The refusal, or None and the verdict that the call runs under."""
         call = request.tool_call
-        verdict = verdict or _check(self.gate, call)
         if verdict is None:
             return None, None
         event: dict[str, Any] = {"tool": call["name"], **verdict.event()}
         if call["name"] != EXECUTE:
             event["path"] = _path(call)
         approved = verdict.decision == Decision.ASK and self.asked
+        if verdict.outside or verdict.mutation_target is not None:
+            approved = once_approved
         if verdict.decision == Decision.ALLOW or approved:
             event["decision"] = Decision.ALLOW.value
             event["decided_by"] = "user" if approved else "policy"
+            if call["name"] == EXECUTE:
+                event["contained"] = self.gate.sandboxed and not leaves_sandbox(verdict)
             if verdict.code:
                 event["access"] = sorted(self._granted(verdict))
             self._emit("permission", **event)
@@ -265,29 +270,23 @@ class PermissionMiddleware(AgentMiddleware):
         """What a line that runs code gets: by the policy, by this answer, and for the session."""
         if self.approver is None or not verdict.access_keys:
             return verdict.access
-        return verdict.access | self.approver.granted(verdict.access_keys)
+        return verdict.access | (self.approver.granted(verdict.access_keys) - {OUTSIDE})
 
     def _access(self, verdict: Verdict) -> ShellAccess:
-        """Whether a command that may run does so in the sandbox, if there is one, and with what.
-
-        Without a user every command stays inside. In an interactive session `read` commands
-        do, so that a wrong table entry cannot write, and code that nobody was asked about
-        does, with the access that was allowed. What the user approved by its command line, and
-        plain writes that the mode allows (`git commit`, `mkdir`), run outside.
-        """
+        """The sandbox capabilities of an allowed command."""
         result = verdict.classification
         if result is None:
             return ShellAccess()
         scripts = only_scripts(result)
         if self.gate.setting is None and self.gate.writable is not None:
             return confined(self.gate, hardened=scripts)
+        if self.asked and leaves_sandbox(verdict):
+            return ShellAccess(outside=True)
         unnamed = any(p.unnamed_file for p in result.parts)
         if verdict.code:
             access = self._granted(verdict)
             return ShellAccess(
                 hardened=scripts,
-                hide_logins=unnamed,
-                outside=OUTSIDE in access,
                 network=NETWORK in access,
                 registries=REGISTRIES in access and NETWORK not in access,
                 reach=self.approver.reachable() if self.approver else frozenset(),
@@ -299,13 +298,11 @@ class PermissionMiddleware(AgentMiddleware):
             )
         plain_read = _plain_read(result)
         return ShellAccess(
-            outside=self.asked and leaves_sandbox(verdict),
             localhost=self.asked and any(p.key == LOCAL_CURL for p in result.parts),
             ports=local_ports(result) if self.asked else frozenset(),
             # The whole line is known, and none of it shows the values.
             readable=frozenset(result.masked) if plain_read and not unnamed else frozenset(),
             hardened=scripts,
-            hide_logins=unnamed,
             # What the analysis of a script missed cannot change the project.
             read_only=scripts and plain_read and not any(p.needs_writing for p in result.parts),
         )
@@ -326,10 +323,26 @@ class PermissionMiddleware(AgentMiddleware):
         args = call.get("args") or {}
         name = _PATH_ARGUMENT.get(call["name"])
         path = args.get(name) if name else None
+        if call["name"] in FILE_WRITE_TOOLS:
+            return request  # Checked and pinned to the resolved target in _mutation.
         if not isinstance(path, str) or not path or path.startswith(("/", "~")):
             return request
         path = os.path.normpath(os.path.join(self.gate.workspace, path))
         return request.override(tool_call={**call, "args": {**args, name: path}})
+
+    def _mutation(self, request) -> tuple[Any, Verdict | None]:
+        call = request.tool_call
+        tool = call["name"]
+        path = (call.get("args") or {}).get("file_path")
+        if not isinstance(path, str) or not path or "\x00" in path:
+            return request, self.gate.check_mutation(tool, "")
+        target = self.gate.mutation_path(tool, path)
+        # CompositeBackend routes this virtual namespace to the harness's handoff store.
+        if target == "/handoffs" or target.startswith("/handoffs/"):
+            return request, Verdict(Decision.REFUSE, reason="The handoff store is read-only")
+        verdict = self.gate.check_mutation(tool, path, target=target)
+        args = {**call["args"], "file_path": target}
+        return request.override(tool_call={**call, "args": args}), verdict
 
     @staticmethod
     def _without_access(request):
@@ -402,7 +415,7 @@ class PermissionMiddleware(AgentMiddleware):
             self.approver.push_refused(shorten(found[0].replace("`", "'")))
 
     def _offer(self, request):
-        if not self.gate.contained:
+        if not (self.gate.contained or self.gate.require_sandbox):
             return request
         return request.override(tools=[_offer_access(tool) for tool in request.tools])
 
@@ -457,6 +470,10 @@ class PermissionMiddleware(AgentMiddleware):
         )
 
     def wrap_tool_call(self, request, handler):
+        if request.tool_call["name"] in FILE_WRITE_TOOLS:
+            target, verdict = self._mutation(request)
+            refused, _ = self._check(request, verdict)
+            return refused if refused is not None else handler(target)
         request = self._in_workspace(request)
         verdict = _check(self.gate, request.tool_call)
         if verdict is not None and verdict.trial:
@@ -468,13 +485,45 @@ class PermissionMiddleware(AgentMiddleware):
             return _with_hidden_exits(handler(self._without_access(request)), verdict)
 
     async def awrap_tool_call(self, request, handler):
+        if request.tool_call["name"] in FILE_WRITE_TOOLS:
+            target, verdict = self._mutation(request)
+            approved = False
+            if verdict is not None and verdict.mutation_target is not None and self.approver:
+                identity = mutation_identity(verdict.mutation_target)
+                if not await self.approver.may_approve_once(request.tool_call, verdict):
+                    return self._refuse(
+                        request, replace(verdict, reason="The user declined this mutation")
+                    )
+                current, current_verdict = self._mutation(request)
+                if (
+                    current.tool_call != target.tool_call
+                    or current_verdict != verdict
+                    or mutation_identity(verdict.mutation_target) != identity
+                ):
+                    changed = replace(
+                        verdict,
+                        decision=Decision.REFUSE,
+                        reason="The target or its permissions changed during approval",
+                    )
+                    refused, _ = self._check(request, changed)
+                    return refused
+                approved = True
+            refused, _ = self._check(request, verdict, once_approved=approved)
+            return refused if refused is not None else await handler(target)
         request = self._in_workspace(request)
         verdict = _check(self.gate, request.tool_call)
+        outside_approved = False
+        if verdict is not None and verdict.outside and self.asked and self.approver:
+            outside_approved = await self.approver.may_approve_once(request.tool_call, verdict)
+            if not outside_approved:
+                return self._refuse(
+                    request, replace(verdict, reason="The user declined host access")
+                )
         if verdict is not None and verdict.trial:
             result = await self._try(request, verdict, handler)
             if result is not None:
                 return _with_hidden_exits(result, verdict)
-        refused, verdict = self._check(request, verdict)
+        refused, verdict = self._check(request, verdict, once_approved=outside_approved)
         if refused is not None:
             return refused
         request = self._without_access(request)

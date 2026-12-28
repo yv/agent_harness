@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import os
+from unittest.mock import patch
 
 import pytest
 from acp.schema import TextContentBlock
@@ -18,7 +19,6 @@ from agent_harness.headless import run_orchestrator
 from agent_harness.models import ModelSet
 from agent_harness.permissions import default_policy
 from agent_harness.runtime import HarnessContext, run_subagent
-from agent_harness.runtime.sandbox import available_sandbox
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.trace import TraceRecorder
 
@@ -32,7 +32,16 @@ def events_of(directory, kind="permission"):
     return [e for e in map(json.loads, lines) if e["type"] == kind]
 
 
-async def session(tmp_path, replies, *, answers=(), mode=None, policy=None):
+async def session(
+    tmp_path,
+    replies,
+    *,
+    answers=(),
+    mode=None,
+    policy=None,
+    client=None,
+    sandbox_factory=OpenSandbox,
+):
     """An ACP session in an empty workspace, with a scripted orchestrator."""
     workspace = tmp_path / "ws"
     workspace.mkdir(exist_ok=True)
@@ -45,13 +54,21 @@ async def session(tmp_path, replies, *, answers=(), mode=None, policy=None):
         handoff_dir=tmp_path / "handoffs",
         policy=policy,
     )
-    client = FakeClient(answers=list(answers))
+    client = client or FakeClient(answers=list(answers))
     server.on_connect(client)
     await server.initialize(protocol_version=1)
-    opened = await server.new_session(cwd=str(workspace))
-    if mode:
-        await server.set_session_mode(mode_id=mode, session_id=opened.session_id)
-    await server.prompt(text("go"), opened.session_id)
+    with (
+        patch(
+            "agent_harness.acp.server.session_sandbox",
+            return_value=sandbox_factory(workspace),
+        ),
+        patch("agent_harness.runtime.orchestrator.can_try", return_value=False),
+        patch("agent_harness.runtime.orchestrator.can_check", return_value=False),
+    ):
+        opened = await server.new_session(cwd=str(workspace))
+        if mode:
+            await server.set_session_mode(mode_id=mode, session_id=opened.session_id)
+        await server.prompt(text("go"), opened.session_id)
     recorder.close()
     return model, client, workspace, tmp_path / "sessions" / opened.session_id
 
@@ -116,6 +133,116 @@ async def test_accept_edits_runs_a_write_and_asks_for_what_it_cannot_classify(tm
     # The rejected command did not run, and the model was told.
     assert tool_results(model)[-1].status == "error"
     assert not (workspace / "name.txt").exists()
+
+
+async def test_shell_host_access_is_explicit_and_never_remembered(tmp_path):
+    class RecordingSandbox(OpenSandbox):
+        def wrap(self, command, readable=frozenset(), **lifted):
+            wrapped.append(command)
+            return super().wrap(command, readable, **lifted)
+
+    wrapped = []
+    model, client, _, trace = await session(
+        tmp_path,
+        [
+            call("execute", command="mkdir out"),
+            call("execute", call_id="c2", command="hostname"),
+            call("execute", call_id="c3", command="hostname", access=["outside"]),
+            call("execute", call_id="c4", command="hostname", access=["outside"]),
+            AIMessage("done"),
+        ],
+        answers=["approve_always", "approve", "reject"],
+        mode="accept_edits",
+        sandbox_factory=RecordingSandbox,
+    )
+    assert (
+        len(wrapped) == 2 and wrapped[0].endswith("mkdir out") and wrapped[1].endswith("hostname")
+    )
+    assert [r.status for r in tool_results(model)] == ["success", "success", "success", "error"]
+    assert "runs outside the sandbox" in client.requests[1].title
+    assert all("approve_always" not in options for options in client.options[1:])
+    first, second, outside, rejected = events_of(trace)
+    assert first["contained"] and second["contained"]
+    assert not outside["contained"] and outside["access"] == ["outside"]
+    assert rejected["decision"] == "reject"
+
+
+async def test_missing_interactive_sandbox_requires_explicit_host_access(tmp_path):
+    model, client, workspace, _ = await session(
+        tmp_path,
+        [
+            call("execute", command="touch blocked.txt"),
+            call("execute", call_id="c2", command="touch allowed.txt", access=["outside"]),
+            AIMessage("done"),
+        ],
+        answers=["approve"],
+        sandbox_factory=lambda workspace: None,
+    )
+    assert len(client.requests) == 1
+    assert "No shell sandbox is available" in tool_results(model)[0].text
+    assert not (workspace / "blocked.txt").exists()
+    assert (workspace / "allowed.txt").exists()
+
+
+@pytest.mark.parametrize("mode", ["ask", "accept_edits", "auto"])
+async def test_native_mutations_ask_for_each_sensitive_target(tmp_path, mode):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("before")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "alias.txt").symlink_to(outside)
+
+    _, client, _, trace = await session(
+        tmp_path,
+        [
+            call("edit_file", file_path="alias.txt", old_string="before", new_string="approved"),
+            call(
+                "edit_file",
+                call_id="c2",
+                file_path="alias.txt",
+                old_string="approved",
+                new_string="declined",
+            ),
+            call("write_file", call_id="c3", file_path=".env", content="synthetic=true"),
+            AIMessage("done"),
+        ],
+        answers=["approve", "reject", "reject"],
+        mode=mode,
+    )
+    assert outside.read_text() == "approved"
+    assert not (workspace / ".env").exists()
+    assert all("approve_always" not in options for options in client.options)
+    assert all(str(outside.resolve()) in request.title for request in client.requests[:2])
+    assert all(event["target"] == str(outside.resolve()) for event in events_of(trace)[:2])
+    assert "credentials" in client.requests[2].title
+
+
+async def test_native_approval_is_discarded_when_target_changes(tmp_path):
+    first = tmp_path / "first.txt"
+    second = tmp_path / "second.txt"
+    first.write_text("first")
+    second.write_text("second")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    alias = workspace / "alias.txt"
+    alias.symlink_to(first)
+
+    class RetargetingClient(FakeClient):
+        async def request_permission(self, *args, **kwargs):
+            response = await super().request_permission(*args, **kwargs)
+            alias.unlink()
+            alias.symlink_to(second)
+            return response
+
+    model, _, _, trace = await session(
+        tmp_path,
+        [call("write_file", file_path="alias.txt", content="changed"), AIMessage("done")],
+        client=RetargetingClient(answers=["approve"]),
+        mode="auto",
+    )
+    assert first.read_text() == "first" and second.read_text() == "second"
+    assert "changed during approval" in tool_results(model)[0].text
+    assert events_of(trace)[0]["decision"] == "refuse"
 
 
 async def test_auto_mode_still_asks_before_a_destructive_command(tmp_path):
@@ -212,13 +339,11 @@ async def test_request_shows_the_parts_and_offers_always_only_where_it_may(tmp_p
     ]
     model, client, _, _ = await session(tmp_path, replies, answers=["reject"] * 3)
     first, second, third = client.requests
-    note = "If you approve, it runs without the sandbox and can read the credential files."
-    outside = f"{note}\n\n" if available_sandbox() else ""
     assert first.title.startswith("`hostname` cannot be classified")
     assert first.title.endswith(" Execute: `ls && touch a.txt && hostname`")
     assert first.content[0].content.text == (
         "`hostname` cannot be classified (hostname is not in the tables)\n\n"
-        f"{outside}"
+        "If you approve, it runs in the sandbox.\n\n"
         "- `ls`: read\n- `touch a.txt`: write **(asks)**\n- `hostname`: unknown **(asks)**"
     )
     assert client.options[0]["approve_always"] == (
@@ -299,16 +424,24 @@ async def test_always_allow_does_not_cover_another_subcommand_or_target(
         (programs / program).write_text('#!/bin/sh\necho ran "$@"\n')
         (programs / program).chmod(0o755)
     monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+    policy = default_policy()
+    tables = dataclasses.replace(
+        policy.tables, temp_dirs=(*policy.tables.temp_dirs, str(programs.resolve()))
+    )
+    policy = dataclasses.replace(policy, tables=tables)
     lines = [first, covered, *others]
     replies = [call("execute", call_id=f"c{i}", command=c) for i, c in enumerate(lines)]
-    model, client, _, _ = await session(
+    model, client, _, trace = await session(
         tmp_path,
         [*replies, AIMessage("done")],
         answers=["approve_always", *["reject"] * len(others)],
+        policy=policy,
     )
     assert client.options[0]["approve_always"] == f"Always allow `{name}` in this session"
     assert client.asked_about([f"Execute: `{c}`" for c in [first, *others]])
-    assert ["ran" in r.text for r in tool_results(model)] == [True, True, *[False] * len(others)]
+    results = tool_results(model)
+    assert ["ran" in r.text for r in results] == [True, True, *[False] * len(others)]
+    assert all(event["contained"] for event in events_of(trace) if event["decision"] == "allow")
 
 
 async def test_always_allow_an_edit_does_not_cover_policy_files_or_delete(tmp_path):

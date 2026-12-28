@@ -310,14 +310,14 @@ async def test_a_command_that_may_not_repeat_goes_back_to_the_agent(tmp_path):
     assert "hunter2" in done.text and runs == 2
 
 
-OUTSIDE_NOTE = "If you approve, it runs without the sandbox and can read the credential files."
+CONFINED_NOTE = "If you approve, it runs in the sandbox."
 STOPPED_NOTE = (
     "Earlier in this turn the sandbox stopped a command that needed the workspace's "
     "credential files."
 )
 
 
-async def test_a_reworded_command_is_asked_about_with_what_the_sandbox_stopped(tmp_path):
+async def test_explicit_host_request_mentions_what_the_sandbox_stopped(tmp_path):
     client, results, _, _ = await session(
         tmp_path,
         "env",
@@ -325,16 +325,17 @@ async def test_a_reworded_command_is_asked_about_with_what_the_sandbox_stopped(t
             # The failure is in a file, and shows only when that is read.
             run("make deploy > out.txt 2> err.txt; echo ended"),
             run("tail err.txt", "c2"),
-            run("make -C . deploy", "c3"),
+            run("make -C . deploy", "c3", access=["outside"]),
         ],
         ["approve"],
     )
     assert "ended" in results[0].text and "PermissionError" in results[1].text
     (request,) = client.requests
     text = request.content[0].content.text
-    assert "cannot be classified" in text and f"{OUTSIDE_NOTE} {STOPPED_NOTE}" in text
+    assert "cannot be classified" in text and "runs outside the sandbox" in text
+    assert STOPPED_NOTE in text
     # Verre shows only the title.
-    assert f"{OUTSIDE_NOTE} {STOPPED_NOTE} Execute: `make -C . deploy`" in request.title
+    assert f"{STOPPED_NOTE} Execute: `make -C . deploy`" in request.title
     assert "hunter2" in results[2].text
 
 
@@ -361,7 +362,10 @@ def refusing_repository(tmp_path):
 async def test_a_push_after_a_refused_one_is_asked_about_with_the_refusal(tmp_path):
     lines = refusing_repository(tmp_path)
     client, results, _, _ = await session(
-        tmp_path, "plain", [run(c, f"c{i}") for i, c in enumerate(lines)], ["approve", "reject"]
+        tmp_path,
+        "plain",
+        [run(lines[0], access=["outside"]), run(lines[1], "c2")],
+        ["approve", "reject"],
     )
     assert "[remote rejected]" in results[0].text
     first, second = (r.content[0].content.text for r in client.requests)
@@ -377,7 +381,7 @@ async def test_without_a_failure_the_question_only_names_the_sandbox(tmp_path):
         ["reject", "reject"],
     )
     unclear, known = (r.content[0].content.text for r in client.requests)
-    assert OUTSIDE_NOTE in unclear and "Earlier" not in unclear
+    assert CONFINED_NOTE in unclear and "Earlier" not in unclear
     assert known == "`rm runs` is destructive" and runs == 1
 
 
@@ -404,14 +408,12 @@ async def test_outside_is_only_by_request(tmp_path, outside):
         tmp_path,
         "outside",
         [run("make test"), run("make test", "c2", access=["outside"]), run("make test", "c3")],
-        ["approve_always"],
+        ["approve"],
     )
     assert "argument `access`" in results[0].text
-    assert client.options[0]["approve_always"] == (
-        "Always allow `make test` to run outside the sandbox in this session"
-    )
+    assert "approve_always" not in client.options[0]
     assert runs == 3 and outside.exists()
-    assert "argument `access`" not in results[2].text
+    assert "argument `access`" in results[2].text
 
 
 async def test_in_ask_mode_an_approved_test_stays_in_the_sandbox(tmp_path, outside):
@@ -462,7 +464,7 @@ async def test_a_remembered_path_does_not_lift_the_sandbox(tmp_path, outside):
     assert not outside.exists()
 
 
-async def test_the_model_is_offered_access_only_with_a_sandbox(tmp_path, monkeypatch):
+async def test_the_model_can_request_host_access_without_a_sandbox(tmp_path, monkeypatch):
     from agent_harness.runtime import permissions as module
 
     seen = []
@@ -481,8 +483,8 @@ async def test_the_model_is_offered_access_only_with_a_sandbox(tmp_path, monkeyp
     seen.clear()
     monkeypatch.setattr("agent_harness.runtime.sandbox.available_sandbox", lambda: None)
     (tmp_path / "b").mkdir()
-    await session(tmp_path / "b", "plain", [run("ls")])
-    assert seen == []
+    _, results, _, _ = await session(tmp_path / "b", "plain", [run("ls")])
+    assert "access" in seen[0] and "No shell sandbox is available" in results[0].text
 
 
 async def test_questions_of_parallel_commands_come_one_at_a_time(tmp_path):
@@ -518,17 +520,21 @@ async def test_questions_of_parallel_commands_come_one_at_a_time(tmp_path):
     assert all("reached" in r.text for r in results)
 
 
-async def test_reads_of_this_machine_need_no_question(tmp_path):
+async def test_local_curl_stays_confined_and_ps_requests_host_access(tmp_path):
     server = await asyncio.start_server(_answer, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     async with server:
         client, results, _, _ = await session(
             tmp_path,
             "plain",
-            [run(f"curl -s http://127.0.0.1:{port}/"), run(f"ps -p {os.getpid()} -o pid=", "c2")],
+            [
+                run(f"curl -s http://127.0.0.1:{port}/"),
+                run(f"ps -p {os.getpid()} -o pid=", "c2", access=["outside"]),
+            ],
+            answers=["approve"],
             mode="ask",
         )
-    assert client.requests == []
+    assert len(client.requests) == 1 and "ps -p" in client.requests[0].title
     assert "hello" in results[0].text and str(os.getpid()) in results[1].text
 
 
@@ -539,7 +545,7 @@ async def _answer(reader, writer):
     writer.close()
 
 
-async def test_a_server_from_an_earlier_command_is_stopped_without_a_question(tmp_path):
+async def test_stopping_a_server_from_an_earlier_command_needs_host_approval(tmp_path):
     """And one that the agent did not start is asked about, and lives on when declined."""
     word = f"hk{uuid.uuid4().hex}"
     program = f"python3 check.py {word}"
@@ -549,13 +555,15 @@ async def test_a_server_from_an_earlier_command_is_stopped_without_a_question(tm
     try:
         replies = [
             run(f"({program}-own > /dev/null 2>&1 &) ; sleep 1; echo started"),
-            run(f"pkill -f {word}-own", call_id="c2"),
-            run(f"pkill -f {word}-user", call_id="c3"),
+            run(f"pkill -f {word}-own", call_id="c2", access=["outside"]),
+            run(f"pkill -f {word}-user", call_id="c3", access=["outside"]),
             run(f"({program}-line > /dev/null 2>&1 &) ; sleep 1; pkill -f {word}", call_id="c4"),
         ]
-        client, results, _, _ = await session(tmp_path, "sleep", replies, answers=["reject"])
+        client, results, _, _ = await session(
+            tmp_path, "sleep", replies, answers=["approve", "reject"]
+        )
         assert "started" in results[0].text
-        assert len(client.requests) == 1 and f"{word}-user" in str(client.requests[0])
+        assert len(client.requests) == 2 and f"{word}-user" in str(client.requests[1])
         assert theirs.poll() is None
         found = subprocess.run(  # noqa: ASYNC221
             ["pgrep", "-f", word], capture_output=True, text=True, check=False
@@ -584,12 +592,12 @@ async def test_a_download_uses_the_login_of_its_tool_and_nothing_else_does(tmp_p
         client, results, _, _ = await session(
             tmp_path,
             "plain",
-            [run("hf download org/model"), run("make test", "c2")],
-            ["reject"],
+            [run("hf download org/model", access=["outside"]), run("make test", "c2")],
+            ["approve"],
         )
         download, other = results
         assert download.text.split()[0] == "7" and (token.parent / "model").exists()
-        assert client.requests == []
+        assert len(client.requests) == 1 and "outside the sandbox" in client.requests[0].title
         assert "hunter2" not in other.text
         # `bwrap` and Seatbelt word it differently.
         assert re.search("Permission denied|Operation not permitted", other.text)

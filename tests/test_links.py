@@ -155,8 +155,9 @@ def test_the_delete_tool(places, place):
         gates = [default_policy().orchestrator_gate(m, ws) for m in MODES]
         return [g.check_call("delete", call).decision.value for g in gates]
 
+    expected = ASKED if place == Path(temporary) else WRITE if place == ws else FREE
     for name in ("gitdir", "code", "packages", "out", "gone"):
-        assert decide(name) == (WRITE if place == ws else FREE), name
+        assert decide(name) == expected, name
     for name in ("gitdir/config", "code/a.py", "packages/x.js", "out/f"):
         assert decide(name) == ASKED, name
 

@@ -27,6 +27,7 @@ from agent_harness.runtime import HarnessContext, session_sandbox, workspace_cre
 from agent_harness.runtime.sandbox import (
     Bubblewrap,
     Limits,
+    PlainShellBackend,
     SandboxedShellBackend,
     Seatbelt,
     ShellAccess,
@@ -100,6 +101,19 @@ def test_credentials_cannot_be_read_by_any_program(workspace):
         assert done.exit_code != 0 and "hunter2" not in done.output, command
     assert (workspace / ".env").read_text() == "API_KEY=hunter2\n"
     assert backend.execute("test -f .env && ls -l .env").exit_code == 0
+
+
+@pytest.mark.skipif(available_sandbox() is not Seatbelt, reason="needs Seatbelt")
+def test_seatbelt_keeps_credential_parent_directories_in_place(workspace):
+    protected = workspace / "services" / "api" / ".env"
+    protected.parent.mkdir(parents=True)
+    protected.write_text("PLACEHOLDER=value")
+    backend = shell(workspace, unreadable=(str(protected),))
+
+    assert backend.execute("touch services/api/ordinary.txt").exit_code == 0
+    assert backend.execute("mv services/api services/renamed").exit_code != 0
+    assert backend.execute("mv services renamed").exit_code != 0
+    assert protected.is_file()
 
 
 @needs_sandbox
@@ -271,8 +285,7 @@ def test_logins_are_hidden_from_code_with_and_without_the_network(
     for name in logins:
         done = backend.execute(f"python3 -c 'print(open(\"{home / name}\").read())'")
         assert done.exit_code != 0 and "hunter2" not in done.output
-    if not network:
-        assert backend.execute(f"cat {home}/.ssh/config").output == "Host x"
+    assert backend.execute(f"cat {home}/.ssh/config").exit_code != 0
 
 
 @needs_sandbox
@@ -555,14 +568,56 @@ def test_java_options_of_the_user_are_kept(monkeypatch):
     assert f"JAVA_TOOL_OPTIONS={ours}" in shlex.split(Seatbelt(LIMITS).wrap_trial("java", "t"))
 
 
-def test_logins_are_closed_while_the_network_is_on():
-    limits = dataclasses.replace(LIMITS, logins=("/usr/lib", "/etc/group"))
-    online = dataclasses.replace(limits, network=True)
+@pytest.mark.parametrize("network", [False, True])
+def test_logins_are_closed_in_both_profiles(network):
+    limits = dataclasses.replace(LIMITS, logins=("/usr/lib", "/etc/group"), network=network)
     rule = '(deny file-read-data (subpath "/usr/lib") (subpath "/etc/group"))'
-    assert rule in Seatbelt(online).profile() and rule not in Seatbelt(limits).profile()
-    arguments = " ".join(Bubblewrap(online, "/denied").arguments())
+    assert rule in Seatbelt(limits).profile()
+    arguments = " ".join(Bubblewrap(limits, "/denied").arguments())
     assert "--tmpfs /usr/lib --ro-bind /denied /etc/group" in arguments
-    assert "/etc/group" not in " ".join(Bubblewrap(limits, "/denied").arguments())
+
+
+def test_seatbelt_pins_workspace_ancestors_of_masked_credentials():
+    limits = dataclasses.replace(
+        LIMITS,
+        unreadable=("/ws/services/api/.env", "/ws/services/db/secret.key", "/other/.env"),
+        pinned=("/ws/.git",),
+    )
+    seatbelt = Seatbelt(limits)
+    for profile in (seatbelt.profile(), seatbelt.trial_profile("test", check=True)):
+        pinned = next(
+            line for line in profile.splitlines() if line.startswith("(deny file-write-unlink (")
+        )
+        for path in ("/ws/services/api", "/ws/services/db", "/ws/services", "/ws"):
+            assert f'(literal "{path}")' in pinned
+        assert '(literal "/other")' not in pinned
+
+
+def test_native_backend_rejects_symlink_components_and_deletes_only_the_link(tmp_path):
+    workspace = tmp_path.resolve() / "workspace"
+    workspace.mkdir()
+    sibling = tmp_path.resolve() / "sibling"
+    sibling.mkdir()
+    document = sibling / "document.txt"
+    document.write_text("unchanged")
+    link = workspace / "link"
+    link.symlink_to(sibling, target_is_directory=True)
+    backend = PlainShellBackend(root_dir=str(workspace), virtual_mode=False)
+
+    assert backend.write(str(link / "new.txt"), "new").error
+    assert backend.edit(str(link / document.name), "unchanged", "changed").error
+    assert backend.delete(str(link / document.name)).error
+    assert backend.delete(str(link)).error is None
+    assert document.read_text() == "unchanged"
+    assert not (sibling / "new.txt").exists()
+
+
+def test_native_backend_keeps_virtual_paths_within_its_root(workspace):
+    backend = PlainShellBackend(root_dir=str(workspace), virtual_mode=True)
+    assert backend.write("/a.txt", "updated").error is None
+    assert (workspace / "a.txt").read_text() == "updated"
+    assert backend.write("/../outside.txt", "outside").error
+    assert not (workspace.parent / "outside.txt").exists()
 
 
 def test_bubblewrap_with_the_shared_tmp():

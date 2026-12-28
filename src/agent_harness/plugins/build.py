@@ -70,7 +70,7 @@ def _run(directory: Path, *, sandboxed: bool) -> str:
                     "no sandbox works on this machine, and the declarations of a plugin are code. "
                     "For a plugin that you wrote or have read, use --no-sandbox"
                 )
-            command = sandbox.wrap(command, hide_logins=True)
+            command = sandbox.wrap(command)
         # None of the variables of the harness, with its keys.
         environment = {
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",

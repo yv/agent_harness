@@ -29,9 +29,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Protocol
 
-from deepagents.backends import LocalShellBackend
 from deepagents.backends.local_shell import _CommandCancelled
-from deepagents.backends.protocol import DeleteResult, ExecuteResponse
+from deepagents.backends.protocol import ExecuteResponse
 
 from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_tables
 from agent_harness.permissions.access import describe_access
@@ -54,6 +53,7 @@ from agent_harness.runtime.checks import changed, fillable, keep, writable_place
 from agent_harness.runtime.gateway import FORWARDED_PORT, SOCKET, Route
 from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_gradle
 from agent_harness.runtime.local import LocalRoute, curl_takes_socket, fits, local_route
+from agent_harness.runtime.native_files import NativeFiles
 from agent_harness.runtime.registries import Prepared, Registries
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
@@ -137,10 +137,9 @@ class Limits:
     # Paths that cannot be moved or removed, though what is in them can be written.
     pinned: tuple[str, ...] = ()
     sockets: tuple[str, ...] = ()
-    # Files and directories in the home directory that hold logins of other tools. They cannot
-    # be read while the network is on, or with `hide_logins`.
+    # Files and directories in the home directory that hold logins of other tools.
+    # These are hidden in every sandbox profile.
     logins: tuple[str, ...] = ()
-    hide_logins: bool = False
     network: bool = False
     # Whether /tmp itself can be written too: in an interactive session the policy treats it
     # as temporary state, and its commands use it (`npm test > /tmp/out.txt`).
@@ -189,17 +188,15 @@ class Sandbox(Protocol):
         interactive: bool = False,
         localhost: bool = False,
         read_only: bool = False,
-        hide_logins: bool = False,
         only: tuple[str, ...] | None = None,
         own_prepared: str = "",
         routed: bool = False,
     ) -> str:
         """The command line that runs `command` inside. The options lift limits for this one
         command: `readable` for these files, the network, servers on this machine, and with
-        `interactive` those and writing to /tmp. `read_only` closes the workspace for writing,
-        `hide_logins` the logins of other tools for reading, and `only` leaves these paths of the
-        workspace writable and no others. `own_prepared` is the directory with files for this
-        command, and `routed` says that it uses the gateway."""
+        `interactive` those and writing to /tmp. Tool logins stay hidden. `read_only` closes
+        the workspace for writing, and `only` names its writable paths. `own_prepared` is the
+        directory with files for this command, and `routed` says that it uses the gateway."""
 
 
 def _environment(limits: Limits, tmp: str) -> list[str]:
@@ -333,6 +330,7 @@ class Seatbelt:
 
         devices = ("/dev/null", "/dev/zero", "/dev/tty", "/dev/dtracehelper")
         hidden = tuple(p for p in limits.unreadable if p not in readable)
+        pinned = dict.fromkeys((*limits.pinned, *_credential_ancestors(limits)))
         # The last rule that matches decides.
         lines = [
             "(version 1)",
@@ -348,7 +346,7 @@ class Seatbelt:
             *rule("deny file-read-data", "literal", hidden),
             # Otherwise `mv .env x && cat x` reads it.
             *rule("deny file-write-unlink file-link", "literal", limits.unreadable),
-            *rule("deny file-write-unlink", "literal", limits.pinned),
+            *rule("deny file-write-unlink", "literal", tuple(pinned)),
             # Other programs of the user are neither stopped nor asked to act.
             "(deny signal)",
             "(allow signal (target same-sandbox))",
@@ -364,8 +362,8 @@ class Seatbelt:
         if limits.network:
             lines.append(f"(allow mach-lookup {_names(_NETWORKING)})")
             lines += rule("deny network-outbound", "literal", limits.sockets)
-        if limits.network or limits.hide_logins or limits.routed:
-            lines += rule("deny file-read-data", "subpath", limits.logins)
+        lines += rule("deny file-read-data", "subpath", limits.logins)
+        lines += rule("deny file-write* file-link", "subpath", limits.logins)
         if not limits.network:
             # This includes the system's resolver: a name to look up can carry data out.
             lines.append("(deny network*)")
@@ -387,13 +385,12 @@ class Seatbelt:
         interactive: bool = False,
         localhost: bool = False,
         read_only: bool = False,
-        hide_logins: bool = False,
         only: tuple[str, ...] | None = None,
         own_prepared: str = "",
         routed: bool = False,
     ) -> str:
         limits = _lifted(self.limits, network, interactive, localhost)
-        limits = replace(limits, read_only_workspace=read_only, hide_logins=hide_logins)
+        limits = replace(limits, read_only_workspace=read_only)
         limits = _narrowed(limits, only)
         limits = replace(limits, own_prepared=own_prepared, routed=routed)
         return shlex.join(
@@ -456,6 +453,10 @@ class Seatbelt:
                 *(f"(subpath {self._quoted(p)})" for p in limits.logins),
             ]
         )
+        pinned = " ".join(
+            f"(literal {self._quoted(p)})"
+            for p in dict.fromkeys((*limits.unreadable, *_credential_ancestors(limits)))
+        )
         special = " ".join(f"(literal {self._quoted(p)})" for p in self._special_programs())
         return "\n".join(
             [
@@ -478,8 +479,13 @@ class Seatbelt:
                 '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
                 *_HERE_DOCUMENTS,
                 *(self._check_rules() if check else []),
-                *([f"(deny file-read-data file-link {hidden} {logged})"] if hidden else []),
                 *self._prepared(limits),
+                *(
+                    [f"(deny file-read-data file-write* file-link {hidden} {logged})"]
+                    if hidden
+                    else []
+                ),
+                *([f"(deny file-write-unlink {pinned} {logged})"] if pinned else []),
             ]
         )
 
@@ -568,7 +574,7 @@ class Bubblewrap:
             out += ["--tmpfs", limits.prepared]
         if limits.own_prepared:
             out += ["--ro-bind", limits.own_prepared, limits.own_prepared]
-        for path in limits.logins if limits.network or limits.hide_logins or limits.routed else ():
+        for path in limits.logins:
             if os.path.isdir(path):
                 out += ["--tmpfs", path]
             elif os.path.exists(path):
@@ -584,13 +590,12 @@ class Bubblewrap:
         interactive: bool = False,
         localhost: bool = False,
         read_only: bool = False,
-        hide_logins: bool = False,
         only: tuple[str, ...] | None = None,
         own_prepared: str = "",
         routed: bool = False,
     ) -> str:
         limits = _lifted(self.limits, network, interactive, localhost)
-        limits = replace(limits, read_only_workspace=read_only, hide_logins=hide_logins)
+        limits = replace(limits, read_only_workspace=read_only)
         limits = _narrowed(limits, only)
         limits = replace(limits, own_prepared=own_prepared, routed=routed)
         forward = [sys.executable, "-I", "-S", forwarder.__file__]
@@ -697,6 +702,17 @@ def can_check() -> bool:
             made = (workspace / name).exists()
             outcomes.append((trial.clean, made, trial.clean and output.strip() != "works"))
         return outcomes == [(True, True, False), (False, False, False)]
+
+
+def _credential_ancestors(limits: Limits) -> Iterator[str]:
+    workspace = Path(limits.workspace)
+    for path in (*limits.unreadable, *limits.logins):
+        parents = Path(path).parents
+        if workspace in parents:
+            for parent in parents:
+                yield str(parent)
+                if parent == workspace:
+                    break
 
 
 def _git_limits(workspace: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -839,8 +855,6 @@ class ShellAccess:
     # and if they only read, without writing to the workspace.
     hardened: bool = False
     read_only: bool = False
-    # Inside, for a script that reads files its text does not name: without `Limits.logins`.
-    hide_logins: bool = False
     # Inside, for a subagent: the only paths of the workspace that can be written.
     only: tuple[str, ...] | None = None
     # Read-only, and stopped at the first thing that is denied. The outcome is put here.
@@ -942,21 +956,14 @@ def _discard(overlay: str) -> None:
     shutil.rmtree(overlay, ignore_errors=True)
 
 
-class _LocalFiles(LocalShellBackend):
-    def delete(self, file_path: str) -> DeleteResult:
-        """Remove a symbolic link and not what it names, as the policy takes it. The library does
-        so for an absolute path only, and resolves a relative one first."""
-        return super().delete(os.path.join(self.cwd, file_path))
-
-
-class PlainShellBackend(_LocalFiles):
+class PlainShellBackend(NativeFiles):
     """The local shell without a sandbox. What scripts are run without still applies."""
 
     def _execute(self, command: str, **kwargs: Any) -> ExecuteResponse:
         return super()._execute(_hardened(command), **kwargs)
 
 
-class SandboxedShellBackend(_LocalFiles):
+class SandboxedShellBackend(NativeFiles):
     """The local shell backend with every command in a sandbox."""
 
     def __init__(
@@ -1276,7 +1283,6 @@ class SandboxedShellBackend(_LocalFiles):
             interactive=access.interactive,
             localhost=access.localhost,
             read_only=access.read_only,
-            hide_logins=access.hide_logins,
             only=access.only,
             own_prepared=os.path.dirname(local.socket) if local else prepared.directory,
             routed=prepared.route is not None,
@@ -1321,7 +1327,7 @@ class SandboxedShellBackend(_LocalFiles):
         own_loopback = own_loopback and local is None
         refused = own_loopback and _REFUSED.search(response.output)
         # `bwrap` puts an empty directory there, so the file seems to be missing.
-        closed = access.hide_logins and any(p in response.output for p in limits.logins)
+        closed = any(p in response.output for p in limits.logins)
         if not needs and not blocked and not waited and not refused and not closed:
             return response
         on_mac = self.sandbox.name == Seatbelt.name
@@ -1346,11 +1352,8 @@ class SandboxedShellBackend(_LocalFiles):
                 )
             )
         )
-        if access.hide_logins and not access.credentials and access.only is None:
-            note += (
-                " If the script has to read a credential file, write its path in the script; "
-                "the user will be asked."
-            )
+        if closed:
+            note += " Host login directories are hidden."
         if not network and re.search(_HUB_OFFLINE, response.output):
             note += (
                 " Python finds a model here after `hf download REPO` in a command of its own, and "
