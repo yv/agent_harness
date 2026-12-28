@@ -3,6 +3,7 @@
 import dataclasses
 import json
 
+import yaml
 from acp.schema import TextContentBlock
 from fakes import FIXTURE_REPO, FakeClient, ScriptedModel, call
 from langchain_core.messages import AIMessage
@@ -268,17 +269,24 @@ async def test_session_can_be_reopened_after_restart(tmp_path):
 
 async def test_model_selector_offers_every_set_in_models_yaml(tmp_path):
     model = ScriptedModel(replies=[])
-    server = HarnessServer(load_bundle(), models={"orchestrator": model, "explorer": model})
+    bundle = load_bundle()
+    server = HarnessServer(bundle, models={"orchestrator": model, "explorer": model})
     client = FakeClient()
     server.on_connect(client)
     await server.initialize(protocol_version=1)
     session = await server.new_session(cwd=str(FIXTURE_REPO))
     options = {o["id"]: o for o in (c.model_dump() for c in session.config_options)}
     choices = {o["value"]: o for o in options["model"]["options"]}
+    configured = yaml.safe_load((bundle.path / "models.yaml").read_text(encoding="utf-8"))
+    sets = ["default"] + [
+        key.removeprefix("models_") for key in configured if key.startswith("models_")
+    ]
     assert options["model"]["current_value"] == "default"
-    assert list(choices) == ["default", "anthropic", "openai"]
+    assert list(choices) == sets
     assert choices["anthropic"]["name"] == "anthropic: claude-sonnet-5.6 + claude-haiku-5.5"
     assert "explorer: openrouter:anthropic/claude-haiku-5.5" in choices["anthropic"]["description"]
+    assert choices["gemini"]["name"] == "gemini: gemini-4-neon + gemini-4-hydrogen"
+    assert "explorer: openrouter:google/gemini-4-hydrogen" in choices["gemini"]["description"]
 
 
 async def test_missing_api_key_is_reported_in_the_conversation(monkeypatch, tmp_path):
