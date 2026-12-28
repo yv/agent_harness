@@ -205,6 +205,24 @@ def _holds_login(path: str) -> bool:
         return True
 
 
+def named_credentials(paths: tuple[str, ...], rules: CredentialRules) -> CredentialSources:
+    """Check only the supplied paths, including any settings that hold literal credentials."""
+    logins = tuple(
+        p
+        for name in rules.logins
+        for p in (os.path.expanduser(name), os.path.realpath(os.path.expanduser(name)))
+    )
+    return CredentialSources(
+        tuple(
+            path
+            for path in dict.fromkeys(paths)
+            if rules.is_file(path)
+            or (rules.is_settings(path) and _holds_login(path))
+            or any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in logins)
+        )
+    )
+
+
 def find_credentials(
     workspace: str | Path, rules: CredentialRules, home: str | Path | None = None
 ) -> CredentialSources:

@@ -22,7 +22,11 @@ from agent_harness.permissions import (
     find_credentials,
     registry_logins_file,
 )
-from agent_harness.permissions.credentials import WorkspaceDiscovery, discover_workspace
+from agent_harness.permissions.credentials import (
+    WorkspaceDiscovery,
+    discover_workspace,
+    named_credentials,
+)
 from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime.observer import Observer
 from agent_harness.runtime.permissions import Approver, SessionMode
@@ -135,8 +139,13 @@ class HarnessContext:
         """The condition for `liberal`."""
         return self.sandbox is not None
 
-    def discover_credentials(self) -> WorkspaceDiscovery:
-        discovery = discover_workspace(self.cwd, self.policy.tables.credentials, Path.home())
+    def discover_credentials(self, paths: tuple[str, ...] | None = None) -> WorkspaceDiscovery:
+        rules = self.policy.tables.credentials
+        discovery = (
+            discover_workspace(self.cwd, rules, Path.home())
+            if paths is None
+            else WorkspaceDiscovery(named_credentials(paths, rules), (), True)
+        )
         if self.secrets is not None:
             learn_credentials(self.secrets, self.policy, discovery.credentials)
         return discovery

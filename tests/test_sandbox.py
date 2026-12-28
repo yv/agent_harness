@@ -24,6 +24,7 @@ from agent_harness.models import ModelSet
 from agent_harness.permissions import CredentialSources, default_policy
 from agent_harness.permissions.policy import load_policy, user_policy_file
 from agent_harness.runtime import HarnessContext, session_sandbox, workspace_credentials
+from agent_harness.runtime.native_files import native_delete_scope
 from agent_harness.runtime.sandbox import (
     Bubblewrap,
     Limits,
@@ -618,6 +619,16 @@ def test_native_backend_keeps_virtual_paths_within_its_root(workspace):
     assert (workspace / "a.txt").read_text() == "updated"
     assert backend.write("/../outside.txt", "outside").error
     assert not (workspace.parent / "outside.txt").exists()
+
+
+def test_native_backend_needs_recursive_scope_for_directory_deletion(workspace):
+    child = workspace / "directory"
+    child.mkdir()
+    (child / "keep.txt").write_text("keep")
+    backend = PlainShellBackend(root_dir=str(workspace), virtual_mode=False)
+    with native_delete_scope(recursive=False):
+        assert "recursive check" in backend.delete(str(child)).error
+    assert (child / "keep.txt").read_text() == "keep"
 
 
 def test_bubblewrap_with_the_shared_tmp():

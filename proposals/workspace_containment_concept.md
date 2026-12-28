@@ -8,7 +8,7 @@ related: [shell_permissions_concept.md, zones_concept.md]
 ---
 # Workspace containment and explicit host access
 
-Status: Phase 1 merged in PR #38. Credential discovery refresh is implemented and ready for review. Continuous Git metadata protection and the narrower host filesystem remain planned.
+Status: Phase 1 merged in PR #38. Credential discovery refresh and direct checks for named file operations are ready for review. Continuous Git metadata protection and the narrower host filesystem remain planned.
 
 ## Phase 1 [done]
 
@@ -41,11 +41,21 @@ Hide tool login directories for offline commands as well as networked commands o
 
 ## Refresh credential discovery [review]
 
-Before each shell call or file tool call that reads or changes content, discover credential paths and project registry configs in one workspace walk. The permission gate and command sandbox use the refreshed paths. Registry preparation rereads the discovered configs, sanitizes copies and adds any credential-bearing originals it finds to that command’s masks. Credential scrubbing learns newly discovered and rotated values.
+Shell calls, searches, and recursive mutations discover credential paths and project registry configs in one workspace walk. The permission gate and command sandbox use the refreshed paths. Registry preparation rereads the discovered configs, sanitizes copies and adds any credential-bearing originals it finds to that command’s masks. Credential scrubbing learns newly discovered and rotated values.
 
 The walk includes Git-ignored files and honors the existing directory exclusions. If the walk cannot complete or hits the scan limit, the affected operation is refused. If discovery changes what needs approval while a call is waiting, the call needs a new decision. Refresh covers changes between operations, including branch switches. Files can still change after the scan or during a running command.
 
 Regression tests cover new credential files, credential rotation, new or newly sensitive registry configs, and a config that changes while another tool call is waiting for approval. On MacOS, the full suite with live Seatbelt checks had 2,822 passes and 8 skips. On Linux, all five new cases passed with live Bubblewrap available. The full Linux suite had 2,798 passes, 31 skips, and one older-curl test failure reproduced on the baseline. That test predates the requirement for explicit approval to run outside the sandbox.
+
+### Direct checks for named file operations [review]
+
+Named reads, writes, edits, and single-file deletes check the supplied path and its resolved target. Check registry settings at those paths for literal credentials. Recheck at execution so a newly sensitive file requires approval. A delete checked as a single-file operation cannot recurse if its target becomes a directory. Search tools retain full discovery because their scope can cover a directory.
+
+On MacOS, a warm `read_file` benchmark measured one interactive preflight and its execution check, with a stub model and file handler. The median fell from 26.4 ms to 0.59 ms in this checkout, from 513 ms to 0.67 ms with 10,000 synthetic files, and from 2.45 s to 0.66 ms with 50,000 synthetic files. These measurements exclude model latency and file-tool execution.
+
+The full suite on MacOS passed 2,827 tests with 8 skipped. The new tests cover direct reads and mutations, a credential-bearing config reached through a symlink, full discovery for shell commands, searches and directory deletes, and refusal to recurse after a single-file delete check.
+
+On Linux with live Bubblewrap, all five new direct-check regressions passed. The full suite had 2,803 passes, 31 skips, and the same older-curl failure recorded for the credential refresh baseline.
 
 ## Enforce Git metadata protection throughout execution [todo]
 

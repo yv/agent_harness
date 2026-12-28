@@ -7,10 +7,22 @@ import shutil
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from deepagents.backends import LocalShellBackend
 from deepagents.backends.protocol import DeleteResult, EditResult, WriteResult
 from deepagents.backends.utils import perform_string_replacement
+
+_RECURSIVE = ContextVar("native_recursive_delete", default=True)
+
+
+@contextmanager
+def native_delete_scope(*, recursive: bool) -> Iterator[None]:
+    token = _RECURSIVE.set(recursive)
+    try:
+        yield
+    finally:
+        _RECURSIVE.reset(token)
 
 
 def mutation_identity(path: str) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
@@ -116,6 +128,8 @@ class NativeFiles(LocalShellBackend):
         try:
             with _parent(self._mutation_path(file_path)) as (parent, name):
                 if stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+                    if not _RECURSIVE.get():
+                        raise OSError("the target is now a directory and needs a recursive check")
                     if not shutil.rmtree.avoids_symlink_attacks:
                         raise OSError("safe recursive deletion is unavailable on this platform")
                     shutil.rmtree(name, dir_fd=parent)

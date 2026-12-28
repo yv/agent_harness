@@ -130,7 +130,7 @@ def build_orchestrator(
             discover=ctx.discover_credentials,
         )
         interrupt_on = execute_interrupts(
-            permissions.preflight_gate,
+            permissions.preflight_verdict,
             ask_for_edits=lambda: MODES[deciding()]["ask_for_edits"],
             mcp=gate.mcp,
             writers=writers,

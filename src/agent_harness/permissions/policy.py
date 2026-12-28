@@ -11,6 +11,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -799,7 +800,9 @@ class Gate:
         if tool in FILE_READ_TOOLS:
             path = text(FILE_READ_TOOLS[tool])
             # The code search tools take every path as relative to the workspace.
-            return self._check_read(path if tool == "read_file" else path.lstrip("/"))
+            if tool != "read_file" and path:
+                path = os.path.join(self.workspace, path.lstrip("/"))
+            return self._check_read(path)
         return None
 
     def _check_mcp(self, tool: str, effect: Effect) -> Verdict:
@@ -1093,6 +1096,35 @@ class Gate:
 
     def mutation_path(self, tool: str, path: str) -> str:
         return self._behind(path, itself=tool == "delete")
+
+    def credential_scope(self, tool: str, args: dict[str, Any]) -> tuple[str, ...] | None:
+        """Named paths to inspect, or None for a call that can visit the workspace tree."""
+        if tool == EXECUTE or (
+            tool in FILE_READ_TOOLS and tool not in ("read_file", "read_span", "outline")
+        ):
+            return None
+        if tool in FILE_WRITE_TOOLS:
+            argument = "file_path"
+        elif tool in FILE_READ_TOOLS:
+            argument = FILE_READ_TOOLS[tool]
+        else:
+            return ()
+        path = args.get(argument)
+        if not isinstance(path, str) or not path or "\x00" in path:
+            return ()
+        if tool in ("read_span", "outline"):
+            path = os.path.join(self.workspace, path.lstrip("/"))
+        absolute = self._absolute(path)
+        target = self.mutation_path(tool, path)
+        if tool == "delete":
+            try:
+                if stat.S_ISDIR(os.lstat(target).st_mode):
+                    return None
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return None
+        return (absolute, target)
 
     def check_mutation(self, tool: str, path: str, *, target: str | None = None) -> Verdict | None:
         if not path or "\x00" in path:
