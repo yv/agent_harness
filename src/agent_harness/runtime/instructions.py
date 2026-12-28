@@ -5,6 +5,7 @@ A directory without one may have a `CLAUDE.md`, which is read in its place.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from agent_harness.bundle import render
@@ -34,12 +35,13 @@ def find_instructions(cwd: Path, gate: Gate) -> list[tuple[Path, str]]:
     root = _repository(cwd)
     directories = [d for d in (cwd, *cwd.parents) if d.is_relative_to(root)]
     found = []
+    repo_gate = replace(gate, internal_read_roots=(*gate.internal_read_roots, str(root)))
     for directory in reversed(directories):
         candidates = (directory / name for name in FILE_NAMES)
         file = next((f for f in candidates if f.is_file()), None)
         if file is None or not file.resolve().is_relative_to(root):
             continue
-        verdict = gate.check_call("read_file", {"file_path": str(file)})
+        verdict = repo_gate.check_call("read_file", {"file_path": str(file)})
         if verdict is not None and verdict.decision != Decision.ALLOW:
             continue
         try:

@@ -34,6 +34,7 @@ from agent_harness.runtime import (
     session_sandbox,
     workspace_credentials,
 )
+from agent_harness.runtime.context import session_toolchains
 from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.trace import TraceRecorder, git_commit, state_dir
@@ -224,7 +225,12 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
     credentials = workspace_credentials(default_policy(), cwd)
     sandbox = None
     registries = None
+    filtered_path = ""
     if not args.subagent:
+        toolchains = session_toolchains(
+            default_policy(), cwd, path=os.environ.get("PATH", ""), scope=scope
+        )
+        filtered_path = toolchains.filtered_path_str
         # Only the orchestrator has a shell; a subagent run needs no setting.
         if not args.no_sandbox:
             sandbox = session_sandbox(
@@ -233,7 +239,9 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
                 credentials,
                 interactive=False,
                 network=args.network,
+                path=filtered_path,
                 scope=scope,
+                toolchains=toolchains,
             )
             if sandbox is not None and scope.network.mode == "allowlist" and scope.network.hosts:
                 registries = session_registries(default_policy(), cwd, os.environ, scope=scope)
@@ -257,6 +265,7 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         sandbox=sandbox,
         registries=registries,
         exa_key=exa_key(),
+        path=filtered_path,
     )
     connections = McpConnections()
     try:

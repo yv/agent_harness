@@ -143,7 +143,10 @@ def state(root):
         ("rm -rf dist", {}),
         ("mkdir -p src/__pycache__ && echo n > src/__pycache__/x", {"src/__pycache__/x": "n"}),
         ("echo n > .coverage", {".coverage": "n"}),
-        ("echo n > /tmp/harness-test-check && rm /tmp/harness-test-check", {"dist/old": "old"}),
+        (
+            'echo n > "$TMPDIR/harness-test-check" && rm "$TMPDIR/harness-test-check"',
+            {"dist/old": "old"},
+        ),
     ],
 )
 def test_caches_and_build_output_stay(shell, project, command, made):
@@ -209,7 +212,8 @@ def test_what_it_lacked_is_no_result(shell):
 @needs_check
 def test_nothing_is_left_of_an_attempt(shell):
     attempt(shell, "touch new; true")
-    left = os.listdir(os.path.dirname(shell.sandbox.limits.tmp))
+    parent = os.path.dirname(shell.sandbox.limits.prepared or shell.sandbox.limits.tmp)
+    left = os.listdir(parent)
     assert not [name for name in left if name.startswith("check-")]
 
 

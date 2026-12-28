@@ -39,6 +39,7 @@ from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.registries import LoginStore, Registries
 from agent_harness.runtime.sandbox import Sandbox, make_sandbox
 from agent_harness.runtime.secrets import learn_credentials
+from agent_harness.runtime.toolchain import ToolchainInventory, discover_toolchains
 from agent_harness.trace import TraceRecorder, state_dir
 
 
@@ -54,6 +55,30 @@ def workspace_credentials(policy: Policy, cwd: Path | str) -> CredentialSources:
     return find_credentials(cwd, policy.tables.credentials, Path.home())
 
 
+def session_toolchains(
+    policy: Policy,
+    cwd: Path | str,
+    *,
+    path: str = "",
+    scope: Scope = EMPTY_SCOPE,
+) -> ToolchainInventory:
+    """Compute the allowed toolchain roots and filtered PATH for a session."""
+    import sys
+
+    workspace = os.path.realpath(cwd)
+    extra_bins = [sys.executable]
+    for venv_py in (f"{workspace}/.venv/bin/python3", f"{workspace}/.venv/bin/python"):
+        if os.path.lexists(venv_py):
+            extra_bins.append(venv_py)
+    return discover_toolchains(
+        workspace=workspace,
+        path=path or os.environ.get("PATH", ""),
+        scope_read_roots=scope.filesystem.read_roots,
+        logins=policy.tables.credentials.logins,
+        extra_binaries=tuple(extra_bins),
+    )
+
+
 def session_sandbox(
     policy: Policy,
     cwd: Path | str,
@@ -63,6 +88,7 @@ def session_sandbox(
     network: bool = False,
     path: str = "",
     scope: Scope = EMPTY_SCOPE,
+    toolchains: ToolchainInventory | None = None,
 ) -> Sandbox | None:
     """The orchestrator's sandbox, or None where none works.
 
@@ -81,6 +107,7 @@ def session_sandbox(
     if scope.filesystem.cache_mode == "workspace":
         ws_key = hashlib.sha256(os.path.realpath(cwd).encode("utf-8")).hexdigest()[:16]
         cache_dir = str(state_dir() / "caches" / ws_key)
+    inventory = toolchains or session_toolchains(policy, cwd, path=path, scope=scope)
     return make_sandbox(
         cwd,
         unreadable=() if interactive else tuple(policy_files),
@@ -88,9 +115,12 @@ def session_sandbox(
         logins=policy.tables.credentials.logins,
         read_only=(*policy.protected, *policy.configuration, *scope_ro),
         network=network,
-        path=path,
+        path=inventory.filtered_path_str or path,
         extra_writable=scope.filesystem.write_roots,
         cache_dir=cache_dir,
+        scope_read_roots=scope.filesystem.read_roots,
+        read_roots=inventory.read_roots,
+        dropped_path=inventory.dropped_path,
     )
 
 

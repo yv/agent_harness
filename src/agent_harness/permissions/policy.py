@@ -102,11 +102,13 @@ ROWS = (
 )
 EXECUTE = "execute"
 FILE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete"})
-# Tools that show the content of the file in this argument. The first two are deepagents',
-# the others the code search tools of the subagents.
+# Tools that inspect or show the content of the file/directory in this argument. The first
+# four are deepagents', the others the code search tools of the subagents.
 FILE_READ_TOOLS = {
     "read_file": "file_path",
     "grep": "path",
+    "ls": "path",
+    "glob": "path",
     "read_span": "path",
     "outline": "path",
     "find_symbol": "path",
@@ -207,6 +209,8 @@ class Policy:
         sandboxed: bool = False,
         require_sandbox: bool = False,
         scope: Scope = EMPTY_SCOPE,
+        private_tmp: str = "",
+        internal_read_roots: tuple[str, ...] = (),
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -226,6 +230,8 @@ class Policy:
             sandboxed=sandboxed,
             require_sandbox=require_sandbox,
             scope=scope,
+            private_tmp=private_tmp,
+            internal_read_roots=internal_read_roots,
         )
 
     def subagent_gate(
@@ -238,6 +244,9 @@ class Policy:
         credentials: CredentialSources = NO_CREDENTIALS,
         sandboxed: bool = False,
         writable: tuple[str, ...] | None = None,
+        private_tmp: str = "",
+        internal_read_roots: tuple[str, ...] = (),
+        scope: Scope = EMPTY_SCOPE,
     ) -> Gate:
         profile = self.profile(subagent, scratch_workspace=scratch_workspace)
         return Gate(
@@ -248,6 +257,9 @@ class Policy:
             credentials=credentials,
             writable=writable,
             sandboxed=sandboxed,
+            private_tmp=private_tmp,
+            internal_read_roots=internal_read_roots,
+            scope=scope,
         )
 
 
@@ -299,6 +311,8 @@ class Verdict:
     scoped: bool = False
     # The resolved target of a native mutation that needs approval.
     mutation_target: str | None = None
+    # The resolved target of an out-of-scope native read that needs one-time approval.
+    read_target: str | None = None
 
     @property
     def access_keys(self) -> tuple[str, ...]:
@@ -353,7 +367,7 @@ class Verdict:
         a credential or changes the policy, and when a part has no name that says what it
         does."""
         # A question about access is not one about the class; see `access_keys`.
-        if self.outside or self.mutation_target is not None:
+        if self.outside or self.mutation_target is not None or self.read_target is not None:
             return ()
         asked = [p for p in self.asked if p not in self.code or p in self.writes]
         if any(p.flags or p.effect == Effect.DESTRUCTIVE or p.once or not p.key for p in asked):
@@ -432,6 +446,8 @@ class Verdict:
             out["scoped"] = True
         if self.mutation_target is not None:
             out["target"] = self.mutation_target
+        elif self.read_target is not None:
+            out["target"] = self.read_target
         return out
 
 
@@ -605,6 +621,10 @@ class Gate:
     require_sandbox: bool = False
     # Explicit user/governance/workspace permission scope.
     scope: Scope = EMPTY_SCOPE
+    # Session's private temp directory (e.g. sandbox.limits.tmp), not broad host /tmp.
+    private_tmp: str = ""
+    # Harness-internal read-only directories such as handoff_dir and history_dir.
+    internal_read_roots: tuple[str, ...] = ()
     # Optional override for the workspace's GitHub `owner/repo` origin (resolved lazily if None).
     origin_repo: str | None = None
 
@@ -1034,6 +1054,10 @@ class Gate:
             return self.check_mutation(tool, text("file_path"))
         if tool == "grep":
             return self._check_search(text("path"), text("glob"), text("output_mode"))
+        if tool == "ls":
+            return self._check_read_boundary(text("path") or ".", verb="listing")
+        if tool == "glob":
+            return self._check_read_boundary(text("path") or ".", verb="searching")
         if tool in FILE_READ_TOOLS:
             path = text(FILE_READ_TOOLS[tool])
             # The code search tools take every path as relative to the workspace.
@@ -1271,32 +1295,49 @@ class Gate:
             reason += f", which is refused in a `{self.setting}` run."
         return Verdict(decision, part=part, reason=reason, asked=(part,))
 
+    def _check_read_boundary(self, path: str, *, verb: str = "reading") -> Verdict | None:
+        raw = path or "."
+        if "\x00" in raw:
+            return Verdict(Decision.REFUSE, reason="A native read needs a valid path")
+        if raw.startswith("/"):
+            norm = os.path.normpath(raw)
+            if norm == "/handoffs" or norm.startswith("/handoffs/"):
+                return None
+        absolute = self._absolute(raw)
+        real = os.path.realpath(absolute)
+        roots = [self.workspace, *self.scope.filesystem.read_roots]
+        if self.private_tmp:
+            roots.append(self.private_tmp)
+        roots.extend(r for r in self.internal_read_roots if r)
+        allowed_roots = tuple(os.path.realpath(r) for r in roots)
+        if self._matches_paths((real,), allowed_roots):
+            return None
+        if self.scope.filesystem.read_roots:
+            reason = f"{verb} `{real}` is outside the workspace and allowed `filesystem.read_roots`"
+        else:
+            reason = f"{verb} `{real}` is outside the workspace"
+        if self.can_ask:
+            return Verdict(Decision.ASK, reason=reason, read_target=real)
+        return Verdict(Decision.REFUSE, reason=reason)
+
     def _check_read(self, path: str) -> Verdict | None:
         if not path:
             return None
+        if "\x00" in path:
+            return Verdict(Decision.REFUSE, reason="A native read needs a valid path")
         absolute = self._absolute(path)
         rules = self.policy.tables.credentials
         # The name as given, and the file behind a symbolic link.
         names = (absolute, os.path.realpath(absolute))
         if any(rules.is_file(p) or p in self.credentials.paths for p in names):
             return self._exposed(f"reading `{path}`", self._exposure_rules.file(absolute, path))
-        if self.setting is not None and self.scope.filesystem.read_roots:
-            allowed_roots = tuple(
-                os.path.realpath(r)
-                for r in (
-                    self.workspace,
-                    *self.scope.filesystem.read_roots,
-                    *self.policy.tables.temp_dirs,
-                )
-            )
-            if not self._matches_paths((names[1],), allowed_roots):
-                reason = f"reading `{names[1]}` is outside the workspace and allowed `filesystem.read_roots`"
-                decision = Decision.ASK if self.can_ask else Decision.REFUSE
-                return Verdict(decision, reason=reason)
-        return None
+        return self._check_read_boundary(path, verb="reading")
 
     def _check_search(self, path: str, glob: str, output_mode: str) -> Verdict | None:
         """The `grep` tool: ripgrep with hidden files, without those that git ignores."""
+        boundary = self._check_read_boundary(path or ".", verb="searching")
+        if boundary is not None:
+            return boundary
         if output_mode != "content":
             return None  # file names and counts
         direct = self._check_read(path)
@@ -1349,6 +1390,8 @@ class Gate:
 
     def credential_scope(self, tool: str, args: dict[str, Any]) -> tuple[str, ...] | None:
         """Named paths to inspect, or None for a call that can visit the workspace tree."""
+        if tool in ("ls", "glob"):
+            return ()
         if tool == EXECUTE or (
             tool in FILE_READ_TOOLS and tool not in ("read_file", "read_span", "outline")
         ):

@@ -16,6 +16,9 @@ You are a coding agent that carries out one portion of a larger change in the re
 - If a build directory cannot be written, git does not ignore it, or not everything in it. Do not
   build somewhere else in the workspace: name the directory in `open_questions`, so that the caller
   can add it to `.gitignore`.
+- If a required tool, runtime, or library is unavailable in the allowed roots, do not probe
+  `/Applications` or other host directories: stop and report what is missing in `open_questions`.
+  Write temporary files to `$TMPDIR` rather than `/tmp`.
 - Make the smallest change that reaches the goal, in the style of the surrounding code.
 - Run the check when you are done and fix what fails because of your change. Do not weaken a test to
   make it pass. If it fails for another reason, report that.

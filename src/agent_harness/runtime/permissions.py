@@ -52,9 +52,9 @@ _PATH_ARGUMENT = {
     **dict.fromkeys(("ls", "glob", "grep"), "path"),
 }
 _APPROVE = ["approve", "reject"]
-# The tools of the orchestrator that a question can be about. `read_file` and `grep` only
-# when they would show a credential.
-_ASKED_TOOLS = (EXECUTE, *sorted(FILE_WRITE_TOOLS), "grep", "read_file")
+# The tools of the orchestrator that a question can be about. `read_file`, `grep`, `ls`,
+# and `glob` only when they would expose a credential or read outside the allowed roots.
+_ASKED_TOOLS = (EXECUTE, *sorted(FILE_WRITE_TOOLS), "glob", "grep", "ls", "read_file")
 _INCOMPLETE = "Workspace credential discovery was incomplete"
 _CHANGED = "Credential paths changed during approval. Submit the operation again for approval"
 
@@ -106,7 +106,12 @@ def execute_interrupts(
             return False
         if verdict is not None and verdict.decision == Decision.ASK:
             # The execution middleware handles trials and one-time approvals.
-            return not (verdict.trial or verdict.outside or verdict.mutation_target is not None)
+            return not (
+                verdict.trial
+                or verdict.outside
+                or verdict.mutation_target is not None
+                or verdict.read_target is not None
+            )
         return ask_for_edits() and request.tool_call["name"] in edits
 
     def describe(tool_call, state, runtime) -> str:
@@ -269,7 +274,11 @@ class PermissionMiddleware(AgentMiddleware):
         if call["name"] != EXECUTE:
             event["path"] = _path(call)
         approved = verdict.decision == Decision.ASK and self.asked
-        if verdict.outside or verdict.mutation_target is not None:
+        if (
+            verdict.outside
+            or verdict.mutation_target is not None
+            or verdict.read_target is not None
+        ):
             approved = once_approved
         if verdict.decision == Decision.ALLOW or approved:
             event["decision"] = Decision.ALLOW.value
@@ -607,7 +616,40 @@ class PermissionMiddleware(AgentMiddleware):
                 return await handler(target)
         verdict = self._execution_verdict(gate, request.tool_call)
         request = self._in_workspace(request)
-        outside_approved = False
+        once_approved = False
+        needs_read_approval = (
+            verdict is not None
+            and verdict.read_target is not None
+            and verdict.decision == Decision.ASK
+            and self.asked
+            and self.approver is not None
+        )
+        if needs_read_approval:
+            assert verdict is not None and self.approver is not None
+            once_approved = await self.approver.may_approve_once(request.tool_call, verdict)
+            if not once_approved:
+                return self._refuse(
+                    request, replace(verdict, reason="The user declined this out-of-scope read")
+                )
+            current_scope = self._scope(request.tool_call)
+            refreshed = (
+                await asyncio.to_thread(discover, current_scope)
+                if discover and current_scope != ()
+                else None
+            )
+            current_verdict = _check(self._with_discovery(refreshed), request.tool_call)
+            if (
+                (refreshed is not None and not refreshed.complete)
+                or current_verdict is None
+                or current_verdict != verdict
+            ):
+                changed = replace(
+                    verdict,
+                    decision=Decision.REFUSE,
+                    reason="The target or its permissions changed during approval",
+                )
+                refused, _ = self._check(request, changed)
+                return refused
         needs_outside_approval = (
             verdict is not None
             and verdict.outside
@@ -617,8 +659,8 @@ class PermissionMiddleware(AgentMiddleware):
         )
         if needs_outside_approval:
             assert verdict is not None and self.approver is not None
-            outside_approved = await self.approver.may_approve_once(request.tool_call, verdict)
-            if not outside_approved:
+            once_approved = await self.approver.may_approve_once(request.tool_call, verdict)
+            if not once_approved:
                 return self._refuse(
                     request, replace(verdict, reason="The user declined host access")
                 )
@@ -630,7 +672,7 @@ class PermissionMiddleware(AgentMiddleware):
             discovery, reason = await self._refresh_after_approval(discovery)
             if reason:
                 return self._check(request, Verdict(Decision.REFUSE, reason=reason))[0]
-        refused, verdict = self._check(request, verdict, once_approved=outside_approved)
+        refused, verdict = self._check(request, verdict, once_approved=once_approved)
         if refused is not None:
             return refused
         request = self._without_access(request)
@@ -707,7 +749,7 @@ class PermissionMiddleware(AgentMiddleware):
             and verdict.decision == Decision.ASK
             and call["id"] in self._preflight
             and self._preflight[call["id"]] != verdict
-            and not (verdict.outside or verdict.trial)
+            and not (verdict.outside or verdict.trial or verdict.read_target is not None)
         ):
             return replace(verdict, decision=Decision.REFUSE, reason=_CHANGED)
         return verdict

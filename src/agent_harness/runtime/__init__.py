@@ -2,6 +2,7 @@ from agent_harness.runtime.context import (
     HarnessContext,
     session_registries,
     session_sandbox,
+    session_toolchains,
     workspace_credentials,
 )
 from agent_harness.runtime.guard import GuardMiddleware, RunTracker
@@ -19,5 +20,6 @@ __all__ = [
     "run_subagent",
     "session_registries",
     "session_sandbox",
+    "session_toolchains",
     "workspace_credentials",
 ]

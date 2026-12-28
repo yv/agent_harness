@@ -56,9 +56,64 @@ from agent_harness.runtime.gradle import gradle_settings, routed_home, uses_grad
 from agent_harness.runtime.local import LocalRoute, curl_takes_socket, fits, local_route
 from agent_harness.runtime.native_files import NativeFiles
 from agent_harness.runtime.registries import Prepared, Registries
+from agent_harness.runtime.toolchain import detect_missing_tool, discover_toolchains
 from agent_harness.runtime.trial import DenialLog, StopSignal, Trial, describe_denial
 
 SEATBELT = "/usr/bin/sandbox-exec"
+
+# Standard macOS OS runtime and developer directories readable in Seatbelt `(deny default)`.
+_MACOS_OS_READ_SUBPATHS = (
+    "/System",
+    "/usr/lib",
+    "/usr/bin",
+    "/usr/sbin",
+    "/usr/libexec",
+    "/usr/share",
+    "/usr/include",
+    "/bin",
+    "/sbin",
+    "/Library/Developer/CommandLineTools",
+    "/Library/Java/JavaVirtualMachines",
+    "/Library/Frameworks",
+    "/Library/Apple",
+    "/Library/Preferences/Logging",
+    "/opt/homebrew",
+    "/usr/local",
+    "/private/etc/ssl",
+    "/private/etc/hosts",
+    "/private/etc/services",
+    "/private/etc/protocols",
+    "/private/etc/localtime",
+    "/private/etc/paths",
+    "/private/etc/paths.d",
+    "/private/etc/shells",
+    "/private/var/db/dyld",
+    "/private/var/db/timezone",
+    "/private/var/select",
+    "/dev",
+)
+
+# Minimal Linux OS runtime, standard `/opt` software root, and `/etc` subset mounted read-only in Bubblewrap.
+_LINUX_OS_PATHS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/opt")
+_LINUX_ETC_READ_ONLY = (
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/etc/ca-certificates.conf",
+    "/etc/pki",
+    "/etc/localtime",
+    "/etc/timezone",
+    "/etc/nsswitch.conf",
+    "/etc/hosts",
+    "/etc/protocols",
+    "/etc/services",
+    "/etc/gai.conf",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/alternatives",
+)
 
 # Sockets through which a command could have another process act for it, outside the sandbox.
 _SOCKETS = (
@@ -75,7 +130,7 @@ _USER_SOCKETS = (
 
 # Bash keeps a here-document in a file of its own in /tmp, whatever `TMPDIR` says.
 _HERE_DOCUMENTS = (
-    r'(allow file-write* (regex #"^/private/(var/)?tmp/sh-thd-[0-9]+$"))',
+    r'(allow file-read* file-write* (regex #"^/private/(var/)?tmp/sh-thd-[0-9]+$"))',
     '(allow file-write-data (literal "/private/tmp") (literal "/private/var/tmp"))',
 )
 
@@ -143,10 +198,13 @@ class Limits:
     # Files and directories in the home directory that hold logins of other tools.
     # These are hidden in every sandbox profile.
     logins: tuple[str, ...] = ()
+    # Explicit read-only toolchain and scope roots beyond the workspace and OS runtime.
+    read_roots: tuple[str, ...] = ()
+    # PATH entries dropped by the read allowlist (for missing-tool diagnostics).
+    dropped_path: tuple[str, ...] = ()
+    # Real path of the user's home directory (for private `$HOME` tmpfs on Linux and diagnostics).
+    home: str = ""
     network: bool = False
-    # Whether /tmp itself can be written too: in an interactive session the policy treats it
-    # as temporary state, and its commands use it (`npm test > /tmp/out.txt`).
-    shared_tmp: bool = False
     # Servers on this machine, with the network off: to listen, and to connect to them. With
     # `bwrap` a command has a loopback of its own and reaches only what it started itself.
     localhost: bool = False
@@ -226,10 +284,13 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
         f"TMPDIR={tmp}",
         f"TMP={tmp}",
         f"TEMP={tmp}",
-        # The caches in the home directory cannot be written.
+        # The caches and user config in the home directory stay private.
         f"XDG_CACHE_HOME={cache_dir}",
+        f"XDG_CONFIG_HOME={tmp}/config",
         f"npm_config_cache={cache_dir}/npm",
         f"GOCACHE={cache_dir}/go-build",
+        # Keep git from failing with EPERM on blocked `~/.gitconfig` under Seatbelt `(deny default)`.
+        "GIT_CONFIG_GLOBAL=/dev/null",
         *workspace_cache_vars,
         # A subagent cannot read `.env`, and tests that load it by habit would stop there.
         *(["PYTHON_DOTENV_DISABLED=1"] if limits.only is not None else []),
@@ -282,7 +343,6 @@ def _lifted(limits: Limits, network: bool, interactive: bool, localhost: bool) -
     return replace(
         limits,
         network=limits.network or network,
-        shared_tmp=limits.shared_tmp or interactive,
         localhost=limits.localhost or interactive or localhost,
     )
 
@@ -314,6 +374,29 @@ def _narrowed(limits: Limits, only: tuple[str, ...] | None) -> Limits:
     return replace(limits, only=only, read_only=(*others, git), pinned=())
 
 
+def _harness_pth_dirs() -> tuple[str, ...]:
+    """Editable-install `.pth` directories of the harness's own venv, if any.
+
+    When running via `uv run`, Python's `site.py` stats these paths at startup. In
+    `trial_profile` they stay denied, with `(with no-log)` so startup does not falsely trip
+    `DenialLog`.
+    """
+    out: list[str] = []
+    for base in Path(sys.prefix, "lib").glob("python*/site-packages"):
+        for pth in base.glob("*.pth"):
+            try:
+                lines = pth.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                continue
+            for raw in lines:
+                entry = raw.strip()
+                if not entry or entry.startswith(("#", "import ")):
+                    continue
+                if os.path.isabs(entry):
+                    out.append(os.path.realpath(entry))
+    return tuple(dict.fromkeys(out))
+
+
 def _names(services: tuple[str, ...]) -> str:
     return " ".join(f'(global-name "{s}")' for s in services)
 
@@ -340,6 +423,78 @@ class Seatbelt:
             lines.append(f"(allow file-read* (subpath {self._quoted(limits.own_prepared)}))")
         return lines
 
+    @staticmethod
+    def _ancestor_metadata(paths: tuple[str, ...]) -> tuple[str, ...]:
+        """Strict ancestor directories needed for `stat`/`realpath`/`getcwd` traversal without
+        granting directory listing (`file-read-data`) on `/Users`, `$HOME`, or `/private/tmp`."""
+        ancestors: dict[str, None] = dict.fromkeys(
+            (
+                "/",
+                "/tmp",
+                "/var",
+                "/etc",
+                "/private",
+                "/private/tmp",
+                "/private/var",
+                "/private/var/tmp",
+                "/private/etc",
+            )
+        )
+        for raw in paths:
+            if not raw or not raw.startswith("/"):
+                continue
+            current = os.path.dirname(raw.rstrip("/") or "/")
+            while current and current not in ancestors:
+                ancestors[current] = None
+                parent = os.path.dirname(current)
+                if parent == current:
+                    break
+                current = parent
+        return tuple(ancestors)
+
+    def _read_allow_rules(self, limits: Limits) -> list[str]:
+        """Explicit Seatbelt read allowlist rules under `(deny default)`."""
+
+        def rule(action: str, matcher: str, paths: tuple[str, ...]) -> list[str]:
+            targets = " ".join(f"({matcher} {self._quoted(p)})" for p in paths)
+            return [f"({action} {targets})"] if paths else []
+
+        os_roots = _MACOS_OS_READ_SUBPATHS
+        if limits.network:
+            os_roots = (*os_roots, "/private/etc/resolv.conf", "/private/var/run/resolv.conf")
+        dynamic_roots = tuple(
+            dict.fromkeys(
+                p
+                for p in (
+                    limits.workspace,
+                    *limits.writable,
+                    *limits.stores,
+                    *limits.read_roots,
+                )
+                if p
+            )
+        )
+        ancestors = self._ancestor_metadata(
+            (
+                *os_roots,
+                *dynamic_roots,
+                *(p for p in (limits.prepared, limits.own_prepared) if p),
+            )
+        )
+        lines = [
+            '(allow file-read-data (literal "/"))',
+            *rule("allow file-read-metadata", "literal", ancestors),
+            *rule("allow file-read*", "subpath", os_roots),
+            '(allow file-read* (literal "/Library/Preferences/.GlobalPreferences.plist") (literal "/Library/Preferences/.GlobalPreferences_m.plist"))',
+            # Read-only access to macOS `xcrun_db` lookup cache so `/usr/bin/git` and CLT shims
+            # do not log cache-creation errors on every invocation.
+            r'(allow file-read* (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db$"))',
+            # Never expose macOS GUI apps inside `/System/Applications` unless explicitly allowed.
+            '(deny file-read* (subpath "/System/Applications"))',
+            *rule("allow file-read*", "subpath", dynamic_roots),
+        ]
+        return lines
+
     def profile(self, readable: frozenset[str] = frozenset()) -> str:
         limits = self.limits
 
@@ -353,12 +508,19 @@ class Seatbelt:
         # The last rule that matches decides.
         lines = [
             "(version 1)",
-            "(allow default)",
-            "(deny file-write*)",
+            "(deny default)",
+            "(allow process-fork process-exec* process-info*)",
+            "(allow sysctl-read system-info system-fcntl system-socket)",
+            '(allow sysctl-write (sysctl-name "vfs.nspace.prevent_materialization"))',
+            '(allow sysctl-write (sysctl-name "kern.grade_cputype"))',
+            "(allow ipc-posix-sem ipc-posix-shm*)",
+            "(allow ipc-sysv-shm ipc-sysv-sem)",
+            "(allow pseudo-tty)",
+            *self._read_allow_rules(limits),
             *rule("allow file-write*", "subpath", (*limits.writable, *limits.stores)),
-            *rule("allow file-write*", "subpath", ("/private/tmp",) if limits.shared_tmp else ()),
-            *rule("allow file-write*", "literal", devices),
+            *rule("allow file-write* file-ioctl", "literal", devices),
             '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
+            '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
             *_HERE_DOCUMENTS,
             *rule("deny file-write*", "subpath", limits.read_only),
             # Metadata stays visible, so `ls -l` and `test -f` work.
@@ -367,12 +529,7 @@ class Seatbelt:
             *rule("deny file-write-unlink file-link", "literal", limits.unreadable),
             *rule("deny file-write-unlink", "literal", tuple(pinned)),
             # Other programs of the user are neither stopped nor asked to act.
-            "(deny signal)",
             "(allow signal (target same-sandbox))",
-            "(deny appleevent-send)",
-            "(deny job-creation)",
-            "(deny lsopen)",
-            "(deny mach-lookup)",
             f"(allow mach-lookup {_names(_SERVICES + _WATCHING)})",
         ]
         lines += self._prepared(limits)
@@ -380,6 +537,7 @@ class Seatbelt:
             lines.append(f"(allow mach-lookup {_names(_ROUTED)})")
         if limits.network:
             lines.append(f"(allow mach-lookup {_names(_NETWORKING)})")
+            lines.append("(allow network*)")
             lines += rule("deny network-outbound", "literal", limits.sockets)
         lines += rule("deny file-read-data", "subpath", limits.logins)
         lines += rule("deny file-write* file-link", "subpath", limits.logins)
@@ -454,15 +612,15 @@ class Seatbelt:
             within = f"(subpath {self._quoted(workspace)})"
             places.append(f"(require-all {within} (regex {pattern}))")
         return [
-            f'(allow file-write* (subpath "/private/tmp") {" ".join(places)})',
+            f"(allow file-write* (subpath {self._quoted(self.limits.tmp)}) {' '.join(places)})",
             "(allow ipc-posix-shm*)",
             '(allow network-bind network-inbound (local ip "localhost:*"))',
             '(allow network-outbound (remote ip "localhost:*"))',
-            f'(allow network* (subpath "/private/tmp") (subpath {self._quoted(self.limits.tmp)}))',
+            f"(allow network* (subpath {self._quoted(self.limits.tmp)}))",
         ]
 
     def trial_profile(self, tag: str, *, check: bool = False) -> str:
-        """Read files and start programs, and nothing else. Denials are logged with `tag`."""
+        """Read allowed files and start programs, and nothing else. Denials are logged with `tag`."""
         limits = self.limits
         logged = f'(with message "{tag}")'
 
@@ -477,13 +635,37 @@ class Seatbelt:
             for p in dict.fromkeys((*limits.unreadable, *_credential_ancestors(limits)))
         )
         special = " ".join(f"(literal {self._quoted(p)})" for p in self._special_programs())
+        # Harmless macOS CoreFoundation, `/usr/bin/java` launcher probes, and editable `.pth`
+        # dirs of the harness's own venv that remain denied (never allowed) without logging
+        # false denials during read-only trials.
+        home_library = (
+            f"(literal {self._quoted(f'{limits.home}/Library')}) "
+            f"(subpath {self._quoted(f'{limits.home}/Library/Java')}) "
+            if limits.home
+            else ""
+        )
+        pth_ignored = " ".join(
+            f"(subpath {self._quoted(p)})"
+            for p in _harness_pth_dirs()
+            if p != limits.workspace
+            and not p.startswith(limits.workspace.rstrip("/") + "/")
+            and p not in limits.read_roots
+        )
+        trial_ignored_reads = (
+            f"(deny file-read* {home_library}"
+            f"{pth_ignored + ' ' if pth_ignored else ''}"
+            '(literal "/Library/Internet Plug-Ins") '
+            '(subpath "/Library/Internet Plug-Ins/JavaAppletPlugin.plugin") '
+            r'(regex #"^/Users/[^/]+/Library/Preferences/(ByHost/)?\.GlobalPreferences") '
+            "(with no-log))"
+        )
         return "\n".join(
             [
                 "(version 1)",
                 f"(deny default {logged})",
-                "(allow file-read* process-fork process-exec* process-info*)",
+                "(allow process-fork process-exec* process-info*)",
                 f"(deny process-exec* {special} {logged})",
-                "(allow sysctl-read system-info system-fcntl)",
+                "(allow sysctl-read system-info system-fcntl system-socket)",
                 "(allow ipc-posix-sem ipc-posix-shm-read*)",
                 # `du` turns off downloads from iCloud for itself.
                 '(allow sysctl-write (sysctl-name "vfs.nspace.prevent_materialization"))',
@@ -493,6 +675,8 @@ class Seatbelt:
                 "(allow signal (target same-sandbox))",
                 f"(allow mach-lookup {_names(_SERVICES)})",
                 f"(deny mach-lookup {_names(_TRIAL_IGNORED)} (with no-log))",
+                trial_ignored_reads,
+                *self._read_allow_rules(limits),
                 f"(allow file-write* (subpath {self._quoted(limits.tmp)}))",
                 '(allow file-write* file-ioctl (regex #"^/dev/(null|zero|tty|dtracehelper)$"))',
                 '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
@@ -548,26 +732,61 @@ class Bubblewrap:
         out.append("--new-session")
         if not limits.network:
             out.append("--unshare-net")
-        out += ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
-        if os.path.isdir("/run/user"):
-            # The session bus of the user could start programs outside.
-            out += ["--tmpfs", "/run/user"]
-        # `/tmp` inside is the directory of the run. The workspace may itself be below /tmp.
-        shared = "/tmp" if limits.shared_tmp else limits.tmp
+        # Explicit minimal OS runtime mounts (no `--ro-bind / /`).
+        mounted_os: list[str] = []
+        for path in _LINUX_OS_PATHS:
+            if os.path.islink(path):
+                out += ["--symlink", os.readlink(path), path]
+            elif os.path.exists(path):
+                out += ["--ro-bind", path, path]
+                mounted_os.append(path)
+        out += ["--dev", "/dev", "--proc", "/proc"]
+        etc_entries = (
+            (*_LINUX_ETC_READ_ONLY, "/etc/resolv.conf") if limits.network else _LINUX_ETC_READ_ONLY
+        )
+        for path in etc_entries:
+            if os.path.exists(path):
+                out += ["--ro-bind", path, path]
+        if limits.home and limits.home != "/":
+            # Private empty `$HOME`; only explicitly allowed toolchain subdirs and the workspace
+            # (if inside `$HOME`) are mounted underneath it. Other users' homes do not exist.
+            out += ["--tmpfs", limits.home]
+        # Private `/tmp`: host `/tmp` is never shared. The workspace may itself live below `/tmp`,
+        # so mounting `/tmp` before the workspace keeps the workspace visible on top.
+        out += ["--bind", limits.tmp, "/tmp"]
+        read_roots = list(limits.read_roots)
+        if limits.routed:
+            # Ensure the harness's gateway forwarder script and its Python runtime are readable.
+            for helper_root in (
+                os.path.dirname(os.path.realpath(forwarder.__file__)),
+                os.path.realpath(sys.prefix),
+                os.path.realpath(sys.base_prefix),
+            ):
+                if helper_root not in read_roots:
+                    read_roots.append(helper_root)
+        for root in dict.fromkeys(read_roots):
+            if root in ("", "/", "/tmp", limits.workspace):
+                continue
+            if any(root == m or root.startswith(m + "/") for m in mounted_os):
+                continue
+            if os.path.exists(root):
+                out += ["--ro-bind", root, root]
         closed = limits.read_only_workspace or limits.only is not None
         workspace = "--ro-bind" if closed else "--bind"
-        out += ["--bind", shared, "/tmp"]
         if limits.overlay:
             changes = [f"{limits.overlay}/upper", f"{limits.overlay}/work"]
             out += ["--overlay-src", limits.workspace, "--overlay", *changes, limits.workspace]
         else:
             out += [workspace, limits.workspace, limits.workspace]
+        if not closed:
+            for extra in limits.extra_writable:
+                if extra and os.path.exists(extra):
+                    out += ["--bind", extra, extra]
+            if limits.cache_dir and os.path.exists(limits.cache_dir):
+                out += ["--bind", limits.cache_dir, limits.cache_dir]
         for path in limits.stores:
-            out += ["--bind", path, path]
-        if limits.shared_tmp:
-            out += ["--bind", limits.tmp, limits.tmp]
-            if os.path.isdir("/tmp/.X11-unix"):
-                out += ["--tmpfs", "/tmp/.X11-unix"]  # the display accepts key strokes
+            if os.path.exists(path):
+                out += ["--bind", path, path]
         for path in () if limits.read_only_workspace else limits.only or ():
             directory, name = os.path.split(path)
             if name == "__pycache__" and any(Path(directory).glob("*.py")):
@@ -620,7 +839,7 @@ class Bubblewrap:
         forward = [sys.executable, "-I", "-S", forwarder.__file__]
         return shlex.join(
             [
-                *_environment(limits, limits.tmp if limits.shared_tmp else "/tmp"),
+                *_environment(limits, "/tmp"),
                 *_model_cache(limits),
                 *Bubblewrap(limits, self.denied_file).arguments(readable),
                 *([*forward, f"{own_prepared}/{SOCKET}", str(FORWARDED_PORT)] if routed else []),
@@ -772,6 +991,34 @@ def _offer_package_managers(target: str) -> None:
         pass  # then it is as in an empty cache
 
 
+def _env_tool_read_roots() -> tuple[str, ...]:
+    """Safe read-only subpaths of env-overridden tool stores (Cargo, Gradle, HF cache, corepack)."""
+    roots: list[str] = []
+    if cargo_home := os.environ.get("CARGO_HOME"):
+        base = Path(os.path.expanduser(cargo_home))
+        for sub in ("bin", "registry", "git", "config.toml", "config"):
+            candidate = base / sub
+            if candidate.exists():
+                roots.append(os.path.realpath(candidate))
+    if gradle_home := os.environ.get("GRADLE_USER_HOME"):
+        base = Path(os.path.expanduser(gradle_home))
+        for sub in ("wrapper/dists", "jdks", "caches/modules-2"):
+            candidate = base / sub
+            if candidate.exists():
+                roots.append(os.path.realpath(candidate))
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    if cache_home:
+        for sub in ("huggingface/hub", "node/corepack"):
+            candidate = Path(os.path.expanduser(cache_home)) / sub
+            if candidate.exists():
+                roots.append(os.path.realpath(candidate))
+    if corepack_home := os.environ.get("COREPACK_HOME"):
+        candidate = Path(os.path.expanduser(corepack_home))
+        if candidate.exists():
+            roots.append(os.path.realpath(candidate))
+    return tuple(dict.fromkeys(roots))
+
+
 def make_sandbox(
     workspace: str | Path,
     *,
@@ -784,6 +1031,9 @@ def make_sandbox(
     path: str = "",
     extra_writable: tuple[str, ...] = (),
     cache_dir: str = "",
+    scope_read_roots: tuple[str, ...] = (),
+    read_roots: tuple[str, ...] | None = None,
+    dropped_path: tuple[str, ...] = (),
 ) -> Sandbox | None:
     """A sandbox for commands in `workspace`, or None if this machine has none that works.
 
@@ -798,8 +1048,20 @@ def make_sandbox(
     # Removed when the sandbox object is.
     holder = tempfile.TemporaryDirectory(prefix="harness-", ignore_cleanup_errors=True)
     root = os.path.realpath(holder.name)
-    tmp = f"{root}/tmp"
-    os.mkdir(tmp)
+    tmp_holder: tempfile.TemporaryDirectory[str] | None = None
+    if kind is Seatbelt and os.path.isdir("/private/tmp"):
+        try:
+            tmp_holder = tempfile.TemporaryDirectory(
+                prefix="harness-", dir="/private/tmp", ignore_cleanup_errors=True
+            )
+            os.chmod(tmp_holder.name, 0o700)
+            tmp = os.path.realpath(tmp_holder.name)
+        except OSError:
+            tmp = f"{root}/tmp"
+            os.mkdir(tmp)
+    else:
+        tmp = f"{root}/tmp"
+        os.mkdir(tmp)
     prepared = f"{root}/prepared"
     os.mkdir(prepared)
     _offer_package_managers(f"{tmp}/cache/node/corepack")
@@ -818,6 +1080,28 @@ def make_sandbox(
     if cache_dir:
         os.makedirs(cache_dir, exist_ok=True)
         resolved_cache = os.path.realpath(cache_dir)
+    effective_path = path or os.environ.get("PATH", "")
+    if read_roots is None:
+        extra_bins = [sys.executable]
+        for venv_py in (f"{workspace}/.venv/bin/python3", f"{workspace}/.venv/bin/python"):
+            if os.path.lexists(venv_py):
+                extra_bins.append(venv_py)
+        inventory = discover_toolchains(
+            workspace=workspace,
+            path=effective_path,
+            scope_read_roots=scope_read_roots,
+            logins=logins,
+            extra_binaries=tuple(extra_bins),
+        )
+        effective_read_roots = tuple(
+            dict.fromkeys((*inventory.read_roots, *_env_tool_read_roots()))
+        )
+        effective_dropped = dropped_path or inventory.dropped_path
+    else:
+        effective_read_roots = tuple(
+            dict.fromkeys((*(os.path.realpath(r) for r in read_roots), *_env_tool_read_roots()))
+        )
+        effective_dropped = dropped_path
     limits = Limits(
         workspace=workspace,
         tmp=tmp,
@@ -826,6 +1110,9 @@ def make_sandbox(
         read_only=tuple(dict.fromkeys(os.path.realpath(p) for p in read_only)),
         pinned=pinned,
         logins=tuple(os.path.realpath(os.path.expanduser(p)) for p in logins),
+        read_roots=effective_read_roots,
+        dropped_path=effective_dropped,
+        home=os.path.realpath(Path.home()),
         sockets=tuple(dict.fromkeys(os.path.realpath(s) for s in sockets)),
         network=network,
         prepared=prepared,
@@ -834,12 +1121,12 @@ def make_sandbox(
     )
     denied = _denied_file(root)
     if kind is Bubblewrap:
-        path = path or os.environ.get("PATH", "")
-        local = fits(prepared) and curl_takes_socket(path, workspace)
+        local = fits(prepared) and curl_takes_socket(effective_path, workspace)
         sandbox: Seatbelt | Bubblewrap = Bubblewrap(limits, denied, local_curl=local)
     else:
         sandbox = kind(limits, denied)
     sandbox.holder = holder  # type: ignore[union-attr]
+    sandbox.tmp_holder = tmp_holder  # type: ignore[union-attr]
     return sandbox
 
 
@@ -922,7 +1209,12 @@ def _hardened(command: str) -> str:
 
 
 _DENIED = r"Operation not permitted|Permission denied|\bEPERM\b|\bEACCES\b|PermissionError"
-_BLOCKED = re.compile(rf"{_DENIED}|Read-only file system", re.IGNORECASE)
+_BLOCKED = re.compile(rf"{_DENIED}|Read-only file system|Directory nonexistent", re.IGNORECASE)
+_MISSING_HOST_PATH = re.compile(
+    r"(?:No such file or directory|FileNotFoundError)[^\n'\"]*['\"](/[^'\"\n]+)['\"]"
+    r"|['\"](/[^'\"\n]+)['\"]:\s*(?:No such file or directory|Directory nonexistent)",
+    re.IGNORECASE,
+)
 # On an overlay a directory of the workspace cannot be renamed, only copied.
 _NOT_MOVED = re.compile(r"\bEXDEV\b|cross-device link", re.IGNORECASE)
 # `huggingface_hub`, which is told not to try (`_model_cache`).
@@ -946,6 +1238,28 @@ _NO_NETWORK = re.compile(
 
 # With a loopback of its own, a command finds nobody at the port of a server that runs outside.
 _REFUSED = re.compile(r"Connection refused|ECONNREFUSED|ConnectionRefusedError", re.IGNORECASE)
+
+
+def _blocked_unmounted_host_path(output: str, limits: Limits) -> bool:
+    """In Bubblewrap's explicit mount namespace, accessing an unmounted host path fails with
+    ENOENT (`No such file or directory`) rather than EPERM/EROFS. Recognize that when the
+    referenced path or its parent exists on the host outside the sandbox's allowed roots."""
+    allowed = tuple(
+        p.rstrip("/")
+        for p in (limits.workspace, limits.tmp, "/tmp", *limits.read_roots, *limits.writable)
+        if p
+    )
+    for match in _MISSING_HOST_PATH.finditer(output):
+        raw = match.group(1) or match.group(2) or ""
+        if not raw.startswith("/"):
+            continue
+        norm = os.path.normpath(raw)
+        if any(norm == r or norm.startswith(r + "/") for r in allowed):
+            continue
+        parent = os.path.dirname(norm)
+        if os.path.exists(norm) or (parent and parent != "/" and os.path.exists(parent)):
+            return True
+    return False
 
 
 def lacking(output: str, *, network: bool, unreadable: tuple[str, ...]) -> set[str]:
@@ -1035,8 +1349,13 @@ class SandboxedShellBackend(NativeFiles):
         seconds = min(timeout or TRIAL_SECONDS, TRIAL_SECONDS)
         if trial.check:
             seconds = timeout or self._default_timeout
+        probe_dir = (
+            os.path.dirname(self.sandbox.limits.prepared)
+            if self.sandbox.limits.prepared
+            else self.sandbox.limits.tmp
+        )
         try:
-            with DenialLog(os.path.dirname(self.sandbox.limits.tmp), seconds) as log:
+            with DenialLog(probe_dir, seconds) as log:
                 if not log.reaches(3):
                     trial.problem = "the system's log could not be followed"
                     return no_result
@@ -1092,7 +1411,10 @@ class SandboxedShellBackend(NativeFiles):
         are to caches and build output."""
         limits = self.sandbox.limits
         no_result = ExecuteResponse(output="", exit_code=1, truncated=False)
-        overlay = tempfile.mkdtemp(prefix="check-", dir=os.path.dirname(limits.tmp))
+        overlay_parent = (
+            os.path.dirname(limits.prepared) if limits.prepared else os.path.dirname(limits.tmp)
+        )
+        overlay = tempfile.mkdtemp(prefix="check-", dir=overlay_parent)
         upper = f"{overlay}/upper"
         try:
             os.mkdir(upper)
@@ -1281,7 +1603,7 @@ class SandboxedShellBackend(NativeFiles):
         """The shell text that gives Cargo and Gradle a home they can write, if the command may
         start them."""
         limits = self.sandbox.limits
-        own_tmp = self.sandbox.own_loopback and not (limits.shared_tmp or access.interactive)
+        own_tmp = self.sandbox.own_loopback
         shown_as = "/tmp" if own_tmp else limits.tmp
         downloads = prepared.route is not None or access.network or limits.network
         settings = cargo_settings(
@@ -1383,6 +1705,17 @@ class SandboxedShellBackend(NativeFiles):
         # In `npm test | tail` the exit code is that of `tail`.
         if not response.exit_code and not (access.interactive and "|" in command):
             return response
+        if response.exit_code:
+            escalation = detect_missing_tool(
+                command,
+                response.output,
+                response.exit_code,
+                allowed_roots=(limits.workspace, *limits.read_roots),
+                dropped_path=limits.dropped_path,
+                home=Path(limits.home) if limits.home else None,
+            )
+            if escalation is not None:
+                return replace(response, output=f"{response.output}\n[{escalation.message}]")
         network = limits.network or access.network
         needs = lacking(
             response.output,
@@ -1392,7 +1725,16 @@ class SandboxedShellBackend(NativeFiles):
         if access.blocked is not None:
             access.blocked.update(needs)
         waited = response.exit_code == 124 and not network  # maybe for an answer
-        blocked = response.exit_code and _BLOCKED.search(response.output)
+        blocked = bool(
+            response.exit_code
+            and (
+                _BLOCKED.search(response.output)
+                or (
+                    self.sandbox.name == Bubblewrap.name
+                    and _blocked_unmounted_host_path(response.output, limits)
+                )
+            )
+        )
         # With a way to the servers of this machine, the note about them is another one.
         own_loopback = self.sandbox.own_loopback and access.interactive and not network
         own_loopback = own_loopback and local is None
@@ -1402,7 +1744,7 @@ class SandboxedShellBackend(NativeFiles):
         if not needs and not blocked and not waited and not refused and not closed:
             return response
         on_mac = self.sandbox.name == Seatbelt.name
-        where = "the workspace, /tmp and " if access.interactive else "the workspace and "
+        where = "the workspace and "
         if access.only is not None:
             where = "the files of the task, caches, build directories that git ignores and "
         note = (
