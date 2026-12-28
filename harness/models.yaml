@@ -26,6 +26,10 @@ models_openai:
   strong: openrouter:openai/gpt-6.2-sol
   weak: openrouter:openai/gpt-6-luna
 
+models_gemini:
+  strong: openrouter:google/gemini-4-neon
+  weak: openrouter:google/gemini-4-hydrogen
+
 # When a conversation is compacted, in tokens of a whole request: at `compact_at`, or at
 # `max_fill` of the window if that is less. What happens then is up to each agent
 # (`compaction` in harness.yaml). An entry for a model changes what it names; `window` is for

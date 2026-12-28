@@ -47,7 +47,7 @@ confirmed by whoever implements that part.
 | Orchestration | Hybrid: LLM orchestrator plus pipelines exposed as composite subagents | Section 5 |
 | Delegation | One typed tool per subagent; final results through a `submit_report` tool | S1, M2: tool schemas are the most reliable structured interface across low-cost models |
 | Guard rails | One middleware for budget, loop guard, truncation and result repair, applied to orchestrator and subagents alike | Section 5.6 |
-| Models | Each agent names model tags, and config fills the tags; OpenRouter and Anthropic supported from day one. Default profile: DeepSeek V4.1 Flash for all agents. Variants: Claude Sonnet with Haiku (`anthropic`), GPT Sol with Luna (`openai`) | `langchain-openrouter` (0.3.1), `langchain-anthropic`; section 4.1 |
+| Models | Each agent names model tags, and config fills the tags; OpenRouter and Anthropic supported from day one. Default profile: DeepSeek V4.1 Flash for all agents. Variants: Claude Sonnet with Haiku (`anthropic`), GPT Sol with Luna (`openai`), Gemini 4 Neon with Hydrogen (`gemini`) | `langchain-openrouter` (0.3.1), `langchain-anthropic`; section 4.1 |
 | Benchmarks | SWE-bench Verified subset is primary; Terminal-Bench 2 is secondary | Section 9.2 |
 | Benchmark host | End-to-end suites run on a Linux x86-64 server reached over ssh, with rootless Podman behind the `docker` command as the task sandbox | Section 9.2 |
 | Trace | Native append-only event log; ATIF as the primary export | Section 8 |
@@ -144,6 +144,7 @@ tags, not models: `model: [explore, weak]` in `subagent.yaml` (and under `orches
 | `default` | `openrouter:deepseek/deepseek-v4.1-flash-1214` | the same |
 | `anthropic` | `openrouter:anthropic/claude-sonnet-5.6` | `openrouter:anthropic/claude-haiku-5.5` |
 | `openai` | `openrouter:openai/gpt-6.2-sol` | `openrouter:openai/gpt-6-luna` |
+| `gemini` | `openrouter:google/gemini-4-neon` | `openrouter:google/gemini-4-hydrogen` |
 
 A variant never falls back to `models`, so that it cannot use another vendor unnoticed. `models`
 declares the tags (an empty value declares without filling); a tag that is not declared there, or an

@@ -47,6 +47,10 @@ models:                 # the default set
 models_openai:          # an alternative, called `openai`
   strong: openrouter:openai/gpt-6.2-sol
   weak: openrouter:openai/gpt-6-luna
+
+models_gemini:          # an alternative, called `gemini`
+  strong: openrouter:google/gemini-4-neon
+  weak: openrouter:google/gemini-4-hydrogen
 ```
 
 An agent asks for tags in order of preference. The explorer has `model: [explore, weak]`: it gets the `explore` model, or
