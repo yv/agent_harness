@@ -92,6 +92,8 @@ class DiskZones:
     temp_dirs: tuple[str, ...] = ()
     # The credential files that exist.
     credentials: tuple[str, ...] = ()
+    # A sandbox can mount its private host directory at a different path.
+    mounted_tmp: tuple[str, str] | None = None
     _real: str = field(init=False, default="")
 
     def __post_init__(self) -> None:
@@ -108,6 +110,28 @@ class DiskZones:
         return os.path.lexists(path)
 
     def leads_to(self, path: str, *, itself: bool = False, pattern: bool = False) -> list[str]:
+        if self.mounted_tmp:
+            target, source = self.mounted_tmp
+            relative = _below(target, path, itself=True)
+            if relative is not None:
+                # Check the directory that the sandbox sees. Links can cross mounts, so
+                # host realpath cannot resolve them as the sandbox would.
+                components = relative.split(os.sep)
+                if ".." in components or (pattern and any(map(glob.has_magic, components[:-1]))):
+                    return []
+                for component in components[:-1]:
+                    source = os.path.join(source, component)
+                    if os.path.islink(source):
+                        return []
+                if not itself:
+                    leaf = os.path.join(source, components[-1])
+                    matches = glob.iglob(leaf) if pattern else (leaf,)
+                    for count, match in enumerate(matches):
+                        if count == _MAX_MATCHES or os.path.islink(match):
+                            return []
+                return [os.path.normpath(path)]
+            if _below(target, os.path.normpath(path), itself=True) is not None:
+                return []
         if not pattern:
             return [self._led(path, itself)]
         parent, last = os.path.split(path.rstrip("/"))

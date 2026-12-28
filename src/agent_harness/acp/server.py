@@ -71,7 +71,7 @@ from agent_harness.runtime.orchestrator import ORCHESTRATOR
 from agent_harness.runtime.permissions import leaves_sandbox
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.registries import Registries
-from agent_harness.runtime.sandbox import Sandbox
+from agent_harness.runtime.sandbox import Sandbox, shell_tmpdir
 from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.runtime.terminal import terminal_path
@@ -477,6 +477,7 @@ class HarnessServer(AgentServerACP):
             require_sandbox=True,
             scope=workspace.scope,
             private_tmp=workspace.sandbox.limits.tmp if workspace.sandbox else "",
+            shell_tmpdir=shell_tmpdir(workspace.sandbox),
             internal_read_roots=(str(handoff_dir), str(history_dir)),
             mcp=self._capabilities.get(cwd, NO_CAPABILITIES).mcp_effects(
                 self._bundle.orchestrator_uses

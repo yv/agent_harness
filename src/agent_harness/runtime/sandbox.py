@@ -410,6 +410,10 @@ class Seatbelt:
     def __init__(self, limits: Limits, denied_file: str = "") -> None:
         self.limits = limits
 
+    @property
+    def tmpdir(self) -> str:
+        return self.limits.tmp
+
     @staticmethod
     def _quoted(path: str) -> str:
         return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -572,7 +576,7 @@ class Seatbelt:
         limits = replace(limits, own_prepared=own_prepared, routed=routed)
         return shlex.join(
             [
-                *_environment(limits, limits.tmp),
+                *_environment(limits, self.tmpdir),
                 *_java_options(limits.tmp),
                 *_model_cache(limits),
                 SEATBELT,
@@ -695,7 +699,7 @@ class Seatbelt:
     def wrap_trial(self, command: str, tag: str, *, check: bool = False) -> str:
         return shlex.join(
             [
-                *_environment(self.limits, self.limits.tmp),
+                *_environment(self.limits, self.tmpdir),
                 *_java_options(self.limits.tmp),
                 # Both write only to be faster the next time.
                 "GIT_OPTIONAL_LOCKS=0",
@@ -717,6 +721,7 @@ class Bubblewrap:
     unsandboxed: tuple[str, ...] = ("ps", "pgrep", "lsof", LOCAL_CURL)
     routes = True  # through a socket, with `forwarder`
     own_loopback = True
+    tmpdir = "/tmp"
 
     def __init__(self, limits: Limits, denied_file: str = "", *, local_curl: bool = False) -> None:
         self.limits = limits
@@ -839,7 +844,7 @@ class Bubblewrap:
         forward = [sys.executable, "-I", "-S", forwarder.__file__]
         return shlex.join(
             [
-                *_environment(limits, "/tmp"),
+                *_environment(limits, self.tmpdir),
                 *_model_cache(limits),
                 *Bubblewrap(limits, self.denied_file).arguments(readable),
                 *([*forward, f"{own_prepared}/{SOCKET}", str(FORWARDED_PORT)] if routed else []),
@@ -853,6 +858,11 @@ class Bubblewrap:
         """The command line for a check: changes to the workspace go to `overlay`."""
         limits = replace(self.limits, overlay=overlay)
         return Bubblewrap(limits, self.denied_file).wrap(command, interactive=True)
+
+
+def shell_tmpdir(sandbox: Sandbox | None) -> str | None:
+    """The TMPDIR passed to commands by the local sandbox."""
+    return sandbox.tmpdir if isinstance(sandbox, (Seatbelt, Bubblewrap)) else None
 
 
 def _works(kind: type[Seatbelt | Bubblewrap]) -> bool:

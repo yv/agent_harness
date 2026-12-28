@@ -27,6 +27,94 @@ def gate(workspace="/ws", mode="accept_edits", **options):
     return policy.orchestrator_gate(mode, str(workspace), **options)
 
 
+# --- the sandbox's temporary directory -----------------------------------------------------
+
+
+@pytest.mark.parametrize("backend", ["seatbelt", "bwrap"])
+def test_shell_tmpdir_uses_the_path_seen_by_the_command(tmp_path, backend):
+    import shlex
+
+    from agent_harness.runtime.sandbox import Bubblewrap, Limits, Seatbelt, shell_tmpdir
+
+    workspace = tmp_path / "workspace"
+    scratch = tmp_path / "scratch space"
+    workspace.mkdir()
+    scratch.mkdir()
+    limits = Limits(workspace=str(workspace), tmp=str(scratch))
+    sandbox = Seatbelt(limits) if backend == "seatbelt" else Bubblewrap(limits)
+    expected = str(scratch) if backend == "seatbelt" else "/tmp"
+    assert shell_tmpdir(sandbox) == expected
+    assert f"TMPDIR={expected}" in shlex.split(sandbox.wrap("true"))
+    session = gate(workspace, private_tmp=str(scratch), shell_tmpdir=shell_tmpdir(sandbox))
+    for command in (
+        'echo ok > "$TMPDIR/log"',
+        'cp fixture "${TMPDIR}/copy"',
+        'D="$TMPDIR/foo"; rm -rf "$D"',
+        'D=$TMPDIR/foo; rm -rf "${D}"',
+        'rm -rf "$TMPDIR/foo/"*',
+    ):
+        verdict = session.check(command)
+        assert verdict.decision == "allow"
+        assert verdict.classification.effect == Effect.WRITE
+        assert any(
+            p.startswith(f"{expected}/")
+            for part in verdict.classification.parts
+            for p in part.touches
+        )
+    (scratch / "link").symlink_to(workspace, target_is_directory=True)
+    assert session.check('rm -rf "$TMPDIR/link/src"').decision == "ask"
+    if backend == "seatbelt":
+        assert session.check("D=$TMPDIR/foo; rm -rf $D").decision == "ask"
+
+
+def test_unquoted_simple_temporary_path_alias(tmp_path):
+    session = gate(shell_tmpdir=str(tmp_path))
+    assert session.check("D=$TMPDIR/foo; rm -rf $D").decision == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'D=/ws/src; false && D="$TMPDIR/foo"; rm -rf "$D"',
+        'D=/ws/src; { D="$TMPDIR/foo"; } | cat; rm -rf "$D"',
+        'D=/ws/src; D="$TMPDIR/foo" & rm -rf "$D"',
+        'D=/ws/src; (D="$TMPDIR/foo"); rm -rf "$D"',
+        'D=/ws/src; if false; then D="$TMPDIR/foo"; fi; rm -rf "$D"',
+        'D=/ws/src; { D="$TMPDIR/foo"; } > /ws/missing/log; rm -rf "$D"',
+        'D="$TMPDIR/foo"; read D; rm -rf "$D"',
+        'D="$TMPDIR/foo"; unset D; rm -rf "$D"',
+        'D="$TMPDIR/foo"; D=$(cat path); rm -rf "$D"',
+        'D="$TMPDIR/foo"; D=/ws/src bash -c \'rm -rf "$D"\'',
+        'D="$TMPDIR/foo"; D=/ws/src :; rm -rf "$D"',
+        'D="$TMPDIR/foo"; rm -rf "$D" /ws/src',
+        'rm -rf "$TMPDIR/link/src"',
+    ],
+)
+def test_a_temporary_path_is_used_only_when_known(tmp_path, command):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "link").symlink_to(workspace, target_is_directory=True)
+    session = gate(workspace, shell_tmpdir=str(scratch))
+    command = command.replace("/ws/src", str(workspace / "src"))
+    verdict = session.check(command)
+    assert verdict.decision == "ask"
+    assert any(part.effect == Effect.DESTRUCTIVE for part in verdict.classification.parts)
+
+
+def test_outside_approval_uses_no_sandbox_tmpdir(tmp_path):
+    session = gate(shell_tmpdir=str(tmp_path), unsandboxed=("ps",))
+    for command, access in (
+        ('rm -rf "$TMPDIR/foo"', frozenset({"outside"})),
+        ('rm -rf "$TMPDIR/foo"; ps', frozenset()),
+    ):
+        verdict = session.check(command, access)
+        assert verdict.decision == "ask"
+        assert verdict.outside
+        assert verdict.classification.effect == Effect.DESTRUCTIVE
+
+
 # --- pipes -----------------------------------------------------------------------------------
 
 

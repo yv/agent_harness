@@ -22,7 +22,7 @@ from agent_harness.runtime.guard import CheckInMiddleware, GuardMiddleware, RunT
 from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
-from agent_harness.runtime.sandbox import can_check, can_try
+from agent_harness.runtime.sandbox import can_check, can_try, shell_tmpdir
 from agent_harness.runtime.secrets import CredentialMiddleware
 from agent_harness.runtime.shell import shell_backend
 from agent_harness.runtime.subagent import IMPLS, delegation_tool
@@ -95,6 +95,7 @@ def build_orchestrator(
             sandboxed=ctx.sandboxed,
             scope=ctx.scope,
             private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
+            shell_tmpdir=shell_tmpdir(ctx.sandbox),
             internal_read_roots=(str(ctx.handoff_dir), str(ctx.history_dir)),
         )
         interrupt_on: dict[str, Any] = {}
@@ -118,6 +119,7 @@ def build_orchestrator(
             require_sandbox=ctx.approver is not None,
             scope=ctx.scope,
             private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
+            shell_tmpdir=shell_tmpdir(ctx.sandbox),
             internal_read_roots=(str(ctx.handoff_dir), str(ctx.history_dir)),
         )
         # The modes differ only in the column of the policy.

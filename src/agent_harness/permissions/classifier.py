@@ -15,7 +15,8 @@ import fnmatch
 import posixpath
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from functools import cache
@@ -418,6 +419,8 @@ class ClassifierConfig:
     zones: Zones | None = None
     # Whether the sandbox can close the credential files to a script that reads unnamed files.
     hides_credentials: bool = False
+    # The value supplied by the sandbox, in its own filesystem namespace.
+    tmpdir: str | None = None
 
 
 def classify(
@@ -428,7 +431,8 @@ def classify(
     if config is None:
         config = ClassifierConfig(workspace=cwd)
     walker = _Walker(config)
-    parts = walker.line(command, _State(dirs=frozenset({cwd})), depth=0)
+    variables = {"TMPDIR": config.tmpdir} if config.tmpdir else {}
+    parts = walker.line(command, _State(dirs=frozenset({cwd}), vars=variables), depth=0)
     return Classification(
         command=command,
         effect=strictest(*(p.effect for p in parts)),
@@ -491,7 +495,7 @@ class Arg:
 class _State:
     # Directories the shell may be in at this point; None if that cannot be told.
     dirs: frozenset[str] | None
-    # Loop variables with a known literal value.
+    # Variables with a known literal value.
     vars: dict[str, str] = field(default_factory=dict)
     # Set once something changed what later command names mean; the reason.
     taint: str | None = None
@@ -502,6 +506,8 @@ class _State:
     # In a pipeline: the command reads a pipe, and the credential files the stage before names.
     piped: bool = False
     names: tuple[str, ...] = ()
+    # Complex control flow may run statements out of the order in which we inspect them.
+    track_assignments: bool = True
 
     def copy(self) -> _State:
         return _State(
@@ -512,7 +518,11 @@ class _State:
             set(self.secret_vars),
             self.piped,
             self.names,
+            self.track_assignments,
         )
+
+    def keep_common_vars(self, other: dict[str, str]) -> None:
+        self.vars = {name: value for name, value in self.vars.items() if other.get(name) == value}
 
 
 @dataclass(frozen=True)
@@ -628,6 +638,10 @@ _REDIRECT_KINDS = {"file_redirect", "herestring_redirect", "heredoc_redirect"}
 _BLOCK_KINDS = {"if_statement", "elif_clause", "else_clause", "do_group", "negated_command"}
 _GLOB_CHARS = set("*?[")
 _ASSIGNING_BUILTINS = {"read", "printf", "getopts", "mapfile", "readarray"}
+_SHELL_VARIABLE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_AUTOMATIC_VARIABLE = re.compile(
+    r"BASH\w*|DIRSTACK|EPOCH\w*|LINENO|OLDPWD|OPTARG|OPTIND|PIPESTATUS|PWD|RANDOM|REPLY|SECONDS|SRANDOM|_"
+)
 # Stages that hand on the file names they read.
 _NAME_FILTERS = {"sort", "head", "tail", "uniq", "cat"}
 _SQLITE_OPTIONS = frozenset(
@@ -774,6 +788,9 @@ class _Walker:
     def __init__(self, config: ClassifierConfig) -> None:
         self.config = config
         self.tables = config.tables
+        self.temp_dirs = (
+            (*self.tables.temp_dirs, config.tmpdir) if config.tmpdir else self.tables.temp_dirs
+        )
         self.workspace = posixpath.normpath(config.workspace)
         self.guarded = tuple(
             (posixpath.normpath(path), flag)
@@ -911,11 +928,12 @@ class _Walker:
 
     def _sequence(self, nodes: list[SgNode], st: _State, parts: list[Part]) -> None:
         """Statements one after the other. A `cd` may have failed, so both directories stay."""
-        for node in nodes:
+        for index, node in enumerate(nodes):
             if not node.is_named():
                 continue
             before = st.dirs
-            self._statement(node, st, parts)
+            background = index + 1 < len(nodes) and nodes[index + 1].kind() == "&"
+            self._statement(node, st.copy() if background else st, parts)
             if st.dirs != before:
                 st.dirs = _union(before, st.dirs)
 
@@ -937,17 +955,24 @@ class _Walker:
             self._sequence(node.children(), inner, parts)
         elif kind == "compound_statement":
             if node.text().startswith("(("):
+                st.vars.clear()
                 self._add(parts, st, Part(node.text(), Effect.UNKNOWN, "unhandled: arithmetic"))
             else:
                 self._sequence(node.children(), st, parts)
-        elif kind in _BLOCK_KINDS:
+        elif kind == "do_group":
             self._sequence(node.children(), st, parts)
+        elif kind in _BLOCK_KINDS:
+            with self._uncertain_vars(node, st):
+                self._sequence(node.children(), st, parts)
         elif kind == "while_statement":
-            self._loop(node.children(), st, parts)
+            with self._uncertain_vars(node, st):
+                self._loop(node.children(), st, parts)
         elif kind == "for_statement":
-            self._for(node, st, parts)
+            with self._uncertain_vars(node, st):
+                self._for(node, st, parts)
         elif kind == "case_statement":
-            self._case(node, st, parts)
+            with self._uncertain_vars(node, st):
+                self._case(node, st, parts)
         elif kind == "test_command":
             start = len(parts)
             self._words(node.children(), st, parts)
@@ -964,10 +989,38 @@ class _Walker:
             st.taint = st.taint or "a function definition"
         elif kind == "unset_command":
             for child in node.children():
-                st.vars.pop(child.text(), None)
+                if child.kind() == "variable_name" or _SHELL_VARIABLE.fullmatch(child.text()):
+                    st.vars.pop(child.text(), None)
+                elif child.is_named() and not child.text().startswith("-"):
+                    st.vars.clear()
         else:
+            st.vars.clear()
             self._add(parts, st, Part(node.text(), Effect.UNKNOWN, f"unhandled: {kind}"))
         return None
+
+    @contextmanager
+    def _uncertain_vars(self, node: SgNode, st: _State) -> Iterator[None]:
+        declarations = node.find_all(kind="declaration_command")
+        changes = (
+            declarations
+            or _sets_variables(node)
+            or any(
+                node.find(kind=kind) is not None
+                for kind in ("unset_command", "arithmetic_expansion")
+            )
+        )
+        tracking = st.track_assignments
+        if changes:
+            st.vars.clear()
+            st.track_assignments = False
+        try:
+            yield
+        finally:
+            if changes:
+                st.vars.clear()
+                st.track_assignments = tracking and all(
+                    d.text().startswith("export ") for d in declarations
+                )
 
     def _lead(self, node: SgNode, st: _State, parts: list[Part]) -> bool:
         """Classify the `a &&` of `a && b 2>&1 | c`. For the shell only `b` is in the pipe; the
@@ -991,8 +1044,10 @@ class _Walker:
         start = len(parts)
         stage = None
         stages = [c for c in node.children() if c.is_named() and c.kind() != "comment"]
+        outer_vars = dict(st.vars)
         for i, child in enumerate(stages):
             before, here = st.dirs, len(parts)
+            st.vars = dict(outer_vars)
             stage = self._statement(child, st, parts)
             if st.dirs != before:
                 st.dirs = _union(before, st.dirs)
@@ -1004,6 +1059,7 @@ class _Walker:
                 self._absorb(parts, start, stage, here)
             st.piped, st.names = True, stage.names
         st.cd_adds, st.piped, st.names = outer
+        st.keep_common_vars(outer_vars)
         # A redirect behind a pipeline belongs to its last command.
         return stage
 
@@ -1041,7 +1097,9 @@ class _Walker:
             # The right side runs when the left failed, a `cd` in it included.
             st.dirs = _union(before, st.dirs)
         last = len(parts)
+        before_vars = dict(st.vars)
         self._statement(named[1], st, parts)
+        st.keep_common_vars(before_vars)
         return last
 
     def _loop(self, body: list[SgNode], st: _State, parts: list[Part]) -> None:
@@ -1105,13 +1163,17 @@ class _Walker:
             if kind in ("command_substitution", "process_substitution"):
                 self._statement(node, st, parts)
             elif kind in _WORD_KINDS:
+                if kind in ("arithmetic_expansion", "subscript") or (
+                    kind == "expansion" and any(c.kind() in ("=", ":=") for c in node.children())
+                ):
+                    st.vars.clear()
                 self._words(node.children(), st, parts)
             else:
                 self._add(parts, st, Part(node.text(), Effect.UNKNOWN, f"unhandled: {kind}"))
 
     def _arg(self, node: SgNode, st: _State) -> Arg:
         text = node.text()
-        value, glob = self._literal(node, st)
+        value, glob = self._literal(node, st, split=True)
         # Brace expansion makes several words out of one.
         braces = node.kind() in ("word", "concatenation") and re.search(
             r"(?<!\\)\{[^}]*(,|\.\.)[^}]*\}", text
@@ -1224,7 +1286,7 @@ class _Walker:
             out += self._secret_names(child, st)
         return tuple(dict.fromkeys(out))
 
-    def _literal(self, node: SgNode, st: _State) -> tuple[str | None, bool]:
+    def _literal(self, node: SgNode, st: _State, *, split: bool = False) -> tuple[str | None, bool]:
         kind = node.kind()
         text = node.text()
         if kind in ("word", "number"):
@@ -1259,14 +1321,17 @@ class _Walker:
         if kind in ("simple_expansion", "expansion"):
             match = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", text)
             name = (match.group(1) or match.group(2)) if match else None
-            if name is not None and name in st.vars:
-                return st.vars[name], False
+            if name is not None and name in st.vars and not st.taint:
+                value = st.vars[name]
+                if split and (not value or re.search(r"[ \t\n*?\[]", value)):
+                    return None, False
+                return value, False
             return None, False
         if kind == "concatenation":
             out = []
             glob = False
             for child in node.children():
-                value, child_glob = self._literal(child, st)
+                value, child_glob = self._literal(child, st, split=split)
                 if value is None:
                     return None, False
                 out.append(value)
@@ -1309,17 +1374,37 @@ class _Walker:
                 continue
             children = [c for c in assignment.children() if c.is_named()]
             name = re.match(r"\w*", assignment.text()).group(0)
+            self._words(children, st, parts)
+            binding = None
+            if (
+                st.track_assignments
+                and len(children) == 2
+                and _SHELL_VARIABLE.fullmatch(name)
+                and assignment.text().startswith(f"{name}=")
+                and not self._taints(name)
+                and not self.rules.rules.is_variable(name)
+                and not _AUTOMATIC_VARIABLE.fullmatch(name)
+            ):
+                value, glob = self._literal(children[1], st)
+                if value and value.startswith("/") and not glob:
+                    binding = value
+            secrets = any(self._secret_names(c, st) for c in children[1:])
             st.vars.pop(name, None)
-            self._words(children[1:], st, parts)
             st.secret_vars.discard(name)
-            if any(self._secret_names(c, st) for c in children[1:]):
+            if secrets:
                 st.secret_vars.add(name)
+            elif binding is not None:
+                st.vars[name] = binding
             if self._taints(name) and not self._known_path(assignment.text()):
                 part = Part(assignment.text(), Effect.UNKNOWN, f"sets {name}", key=f"{name}=")
                 self._add(parts, st, part)
                 st.taint = f"{name} was set"
 
     def _declaration(self, node: SgNode, st: _State, parts: list[Part]) -> None:
+        # Attributes such as readonly, integer and nameref change assignment semantics.
+        if not node.text().startswith("export "):
+            st.vars.clear()
+            st.track_assignments = False
         children = [c for c in node.children() if c.is_named()]
         assigned = False
         for child in children:
@@ -1352,11 +1437,17 @@ class _Walker:
         stage = None
         output = None
         inputs: list[Part] = []
-        for child in node.children():
+        before_vars = dict(st.vars)
+        children = node.children()
+        assignment = any(
+            c.kind() in ("variable_assignment", "variable_assignments") for c in children
+        )
+        for child in children:
             if not child.is_named():
                 continue
             if child.kind() in _REDIRECT_KINDS:
-                output = self._redirect(child, st, parts, inputs) or output
+                redirect_state = replace(st, vars=before_vars) if assignment else st
+                output = self._redirect(child, redirect_state, parts, inputs) or output
             elif _span(child) in self.led and child.kind() == "list":
                 self.led.discard(_span(child))  # a loop classifies its body more than once
                 last = [c for c in child.children() if c.is_named()][-1]
@@ -1369,6 +1460,8 @@ class _Walker:
                 if self._lead(child, st, parts):
                     start = len(parts)
                 stage = self._statement(child, st, parts)
+        # A failed redirect can skip the statement.
+        st.keep_common_vars(before_vars)
         return self._settle(parts, start, stage, output, inputs, st)
 
     def _settle(
@@ -1618,7 +1711,7 @@ class _Walker:
 
     def _is_directory(self, path: str) -> bool:
         zones = self.config.zones
-        return path in self.tables.temp_dirs or (zones is not None and zones.is_directory(path))
+        return path in self.temp_dirs or (zones is not None and zones.is_directory(path))
 
     def _is_package(self, path: str) -> bool:
         return self._inside(path) and self.tables.ephemeral.is_installed(
@@ -1668,7 +1761,7 @@ class _Walker:
         # workspace.
         if self.workspace.startswith(path.rstrip("/") + "/"):
             return False
-        return any(path.startswith(d.rstrip("/") + "/") for d in self.tables.temp_dirs)
+        return any(path.startswith(d.rstrip("/") + "/") for d in self.temp_dirs)
 
     def _all_temp(self, args: list[Arg], st: _State) -> bool:
         resolved = [self._places(arg, st) for arg in args]
@@ -1703,6 +1796,7 @@ class _Walker:
         inputs: list[Part] = []
         name_node = None
         arg_nodes: list[SgNode] = []
+        prefix_names: list[str] = []
         prefix_taint = None
         prefix_loads: dict[str, frozenset[str]] = {}
         for child in node.children():
@@ -1714,6 +1808,7 @@ class _Walker:
                 self._words(child.children(), st, parts)
             elif kind == "variable_assignment" and name_node is None:
                 name = re.match(r"\w*", child.text()).group(0)
+                prefix_names.append(name)
                 self._words([c for c in child.children() if c.is_named()][1:], st, parts)
                 if self._taints(name) and not self._known_path(child.text()):
                     value = [c for c in child.children() if c.is_named()][1:]
@@ -1762,6 +1857,9 @@ class _Walker:
         if prefix_taint and (part.held or part.effect.rank < Effect.UNKNOWN.rank):
             rule = f"sets {prefix_taint} for the command"
             part = replace(part, effect=Effect.UNKNOWN, rule=rule, held=False, installs=False)
+        # A prefix on a special builtin can persist in a POSIX shell.
+        for name in prefix_names:
+            st.vars.pop(name, None)
         self._add(parts, st, part)
         return self._settle(parts, start, stage, output, inputs, st)
 
@@ -1938,6 +2036,7 @@ class _Walker:
         if base_name not in tables.wrappers and not (base_name == "uv" and "run" in _values(args)):
             self._note_command(base_name, args, st, stdin_args)
         if name is None or name_arg.glob or name == "":
+            st.vars.clear()
             self.key = None
             return Part(text, Effect.UNKNOWN, "command name is not literal")
         if "/" in name:
@@ -1983,8 +2082,16 @@ class _Walker:
                         part = replace(part, remote=remote.unclear(part.rule))
             st.taint = st.taint or f"`{name}`"
             st.dirs = None
+            st.vars.clear()
             return part
+        if name in ("let", "shopt", "unset", "export", "declare", "local", "readonly", "typeset"):
+            st.vars.clear()
+            st.track_assignments = False
         if name in _ASSIGNING_BUILTINS:
+            if name != "printf" or any(
+                arg.value is None or arg.value.startswith("-v") for arg in args
+            ):
+                st.vars.clear()
             for arg in args:
                 if arg.value is None:
                     continue
@@ -2305,7 +2412,7 @@ class _Walker:
         """Whether a move takes something to a place where the next command may delete it."""
         resolved = [self._places(arg, st) or [] for arg in targets]
         # Also the temporary directory itself, which `_in_temp` leaves out.
-        temp = self.tables.temp_dirs
+        temp = self.temp_dirs
         if len(resolved) < 2 or not any(p in temp or self._is_ephemeral(p) for p in resolved[-1]):
             return False
         # Nothing is lost with a link.
@@ -2442,7 +2549,11 @@ class _Walker:
                 script = args[i + 1] if i + 1 < len(args) else None
                 if script is None or script.value is None:
                     return Part(text, Effect.UNKNOWN, f"{name} -c: command line is not literal")
-                inner = self._inner(script.value, st)
+                # The child may have a different environment (prefix assignments, env -i),
+                # and ordinary shell variables are not inherited.
+                inside = st.copy()
+                inside.vars.clear()
+                inner = self._inner(script.value, inside)
                 self._take_over(inner)
                 effect = strictest(*(p.effect for p in inner))
                 deciding = next((p for p in inner if p.effect == effect), None)

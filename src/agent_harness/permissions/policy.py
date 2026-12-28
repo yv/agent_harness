@@ -210,6 +210,7 @@ class Policy:
         require_sandbox: bool = False,
         scope: Scope = EMPTY_SCOPE,
         private_tmp: str = "",
+        shell_tmpdir: str | None = None,
         internal_read_roots: tuple[str, ...] = (),
     ) -> Gate:
         if setting not in self.orchestrator:
@@ -231,6 +232,7 @@ class Policy:
             require_sandbox=require_sandbox,
             scope=scope,
             private_tmp=private_tmp,
+            shell_tmpdir=shell_tmpdir,
             internal_read_roots=internal_read_roots,
         )
 
@@ -245,6 +247,7 @@ class Policy:
         sandboxed: bool = False,
         writable: tuple[str, ...] | None = None,
         private_tmp: str = "",
+        shell_tmpdir: str | None = None,
         internal_read_roots: tuple[str, ...] = (),
         scope: Scope = EMPTY_SCOPE,
     ) -> Gate:
@@ -258,6 +261,7 @@ class Policy:
             writable=writable,
             sandboxed=sandboxed,
             private_tmp=private_tmp,
+            shell_tmpdir=shell_tmpdir,
             internal_read_roots=internal_read_roots,
             scope=scope,
         )
@@ -623,6 +627,7 @@ class Gate:
     scope: Scope = EMPTY_SCOPE
     # Session's private temp directory (e.g. sandbox.limits.tmp), not broad host /tmp.
     private_tmp: str = ""
+    shell_tmpdir: str | None = None
     # Harness-internal read-only directories such as handoff_dir and history_dir.
     internal_read_roots: tuple[str, ...] = ()
     # Optional override for the workspace's GitHub `owner/repo` origin (resolved lazily if None).
@@ -644,8 +649,19 @@ class Gate:
         return git_origin_repo(self.workspace)
 
     def classify(
-        self, command: str, cwd: str | None = None, *, hides_credentials: bool = False
+        self,
+        command: str,
+        cwd: str | None = None,
+        *,
+        hides_credentials: bool = False,
+        outside: bool = False,
     ) -> Classification:
+        tmpdir = self.shell_tmpdir if self.sandboxed and not outside else None
+        zones = self._zones
+        if tmpdir and tmpdir not in zones.temp_dirs:
+            zones = replace(zones, temp_dirs=(*zones.temp_dirs, tmpdir))
+        if tmpdir and self.private_tmp and tmpdir != self.private_tmp:
+            zones = replace(zones, mounted_tmp=(tmpdir, self.private_tmp))
         config = ClassifierConfig(
             workspace=self.workspace,
             home=self.home,
@@ -660,7 +676,8 @@ class Gate:
             scripts=self.policy.scripts,
             look=DiskLook(self.workspace),
             hides_credentials=hides_credentials,
-            zones=self._zones,
+            zones=zones,
+            tmpdir=tmpdir,
         )
         return classify(command, cwd or self.workspace, config)
 
@@ -679,7 +696,9 @@ class Gate:
                 reason='No shell sandbox is available. Request `access: ["outside"]` for one-time approval',
                 classification=self.classify(command),
             )
-        result = self.classify(command, hides_credentials=self.sandboxed and not escape)
+        result = self.classify(
+            command, hides_credentials=self.sandboxed and not escape, outside=escape
+        )
         verdict = self._decide(result, frozenset() if escape else inside)
         if (
             any(p.unnamed_file for p in result.parts)
@@ -715,6 +734,17 @@ class Gate:
                 writes=(),
             )
         if verdict.outside:
+            if self.shell_tmpdir and not verdict.scoped:
+                # The host shell has its own environment. Keep the outside approval and
+                # describe the effects without assuming the sandbox's TMPDIR there.
+                result = self.classify(command, outside=True)
+                host_verdict = self._decide(result, inside)
+                if host_verdict.decision == Decision.REFUSE:
+                    return host_verdict
+                if host_verdict.decision == Decision.ASK:
+                    verdict = replace(host_verdict, outside=True)
+                else:
+                    verdict = replace(verdict, classification=result)
             if verdict.scoped and verdict.decision == Decision.ALLOW:
                 return verdict
             if not self.can_ask:
