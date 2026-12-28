@@ -93,6 +93,7 @@ def build_orchestrator(
             writable=ctx.sandbox.limits.writable if ctx.sandbox else None,
             mcp=mcp,
             sandboxed=ctx.sandboxed,
+            scope=ctx.scope,
         )
         interrupt_on: dict[str, Any] = {}
         permissions = PermissionMiddleware(
@@ -113,6 +114,7 @@ def build_orchestrator(
             mcp=mcp,
             sandboxed=ctx.sandboxed,
             require_sandbox=ctx.approver is not None,
+            scope=ctx.scope,
         )
         # The modes differ only in the column of the policy.
         gates = {name: replace(gate, setting=name) for name in MODES}

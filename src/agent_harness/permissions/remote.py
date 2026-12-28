@@ -43,6 +43,7 @@ _TARGETS = frozenset({"repo", "server"})
 HTTP = "http"
 
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
+_API_REPO = re.compile(r"^/?repos/([\w.-]+/[\w.-]+)(?:/|$|\?)")
 _JQ_ENV = re.compile(r"\benv\b|\$ENV")
 _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 # What the shell would still change in a word that is not quoted.
@@ -198,6 +199,10 @@ class RemoteUse:
     command: str | None = None
     # The arguments that were given, by the name of the parameter.
     given: frozenset[str] = frozenset()
+    # Parsed parameter values (sorted `(name, tuple(values))`) for scope checks.
+    values: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # Repository identifiers (`owner/repo`) referenced by the command, if any.
+    repos: tuple[str, ...] = ()
     # What it writes to on this machine.
     paths: tuple[str, ...] = ()
     secret: bool = False
@@ -385,6 +390,17 @@ class RemoteProgram:
             or "login" in {self._kind(command, n) for n in given}
         ):
             name = None  # asked for every time
+        repos: list[str] = []
+        for param_name, vals in given.items():
+            kind = self._kind(command, param_name)
+            if kind == "repo" or param_name == "repo_id":
+                for val in vals:
+                    if _REPO.fullmatch(val):
+                        repos.append(val.lower())
+        if command.effect is None and command.words:
+            endpoint = (given.get(command.words[0][0]) or [""])[0]
+            if match := _API_REPO.match(endpoint):
+                repos.append(match.group(1).lower())
         use = RemoteUse(
             program=self.program,
             effect=effect,
@@ -392,6 +408,8 @@ class RemoteProgram:
             here=Effect.WRITE if paths or command.writes_here else None,
             command=command.name,
             given=frozenset(given),
+            values=tuple((k, tuple(v)) for k, v in sorted(given.items())),
+            repos=tuple(dict.fromkeys(repos)),
             paths=tuple(paths),
             secret=secret,
             name=name,

@@ -125,6 +125,9 @@ class Part:
     touches: tuple[str, ...] = ()
     # The ports of this machine to which a `curl` connects.
     ports: frozenset[int] = frozenset()
+    # External hosts targeted by `curl`, and whether it is a plain HTTPS GET/HEAD suitable for the gateway.
+    hosts: tuple[str, ...] = ()
+    gateway_read: bool = False
     # It is the first command of a pipe, whose exit code is that of the last one.
     piped: bool = False
     # It only makes or deletes files that can be made again.
@@ -2111,14 +2114,22 @@ class _Walker:
             return Part(text, effect, LOCAL_CURL, ports=request.ports)
         if request.name is not None:
             self.key, self.once = request.name, False
-        lookup = (
+        gateway_read = (
             not request.local
             and request.only_gets
             and request.secure
+            and not request.insecure
             and request.literal
-            and all(host in self.tables.repositories for host in request.hosts)
         )
-        return Part(text, Effect.UNKNOWN, "curl uses the network", lookup=lookup)
+        lookup = gateway_read and all(host in self.tables.repositories for host in request.hosts)
+        return Part(
+            text,
+            Effect.UNKNOWN,
+            "curl uses the network",
+            lookup=lookup,
+            hosts=request.hosts,
+            gateway_read=gateway_read,
+        )
 
     @staticmethod
     def _lookup(label: str, spec: dict, args: list[Arg], text: str, stdin_args: bool) -> Part:

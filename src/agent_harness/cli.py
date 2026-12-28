@@ -1,4 +1,4 @@
-"""Command line entry point: `harness acp | run | eval | mcp | plugin | trace`."""
+"""Command line entry point: `harness acp | run | eval | mcp | plugin | scope | trace`."""
 
 from __future__ import annotations
 
@@ -36,11 +36,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     acp = commands.add_parser("acp", help="serve the agent to an ACP client over stdio")
     _common(acp)
+    acp.add_argument(
+        "--scope", help="permission scope YAML file (default: ~/.config/agent-harness/scope.yaml)"
+    )
 
     run = commands.add_parser("run", help="run one task without a client and print the result")
     _common(run)
     run.add_argument("task", help="the task text, or @FILE to read it from a file")
     run.add_argument("--cwd", default=".", help="workspace directory (default: current)")
+    run.add_argument(
+        "--scope", help="permission scope YAML file (applied on top of defaults for this run)"
+    )
     run.add_argument(
         "--subagent",
         help="run this subagent directly on the task instead of the orchestrator",
@@ -135,6 +141,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="run plugin.py directly: only for a plugin that you wrote or have read",
     )
 
+    scope = commands.add_parser(
+        "scope", help="inspect and test the effective permission scope (`scope.yaml`)"
+    )
+    scope_commands = scope.add_subparsers(dest="scope_command", required=True)
+    scope_show = scope_commands.add_parser("show", help="print the effective merged scope")
+    scope_show.add_argument("--cwd", default=".", help="workspace directory (default: current)")
+    scope_show.add_argument("--scope", help="explicit scope YAML file")
+    scope_show.add_argument("--json", action="store_true", help="output as JSON")
+    scope_check = scope_commands.add_parser(
+        "check", help="evaluate one shell command against the effective scope"
+    )
+    scope_check.add_argument("shell_command", help="shell command line to evaluate")
+    scope_check.add_argument("--cwd", default=".", help="workspace directory (default: current)")
+    scope_check.add_argument("--scope", help="explicit scope YAML file")
+    scope_check.add_argument(
+        "--mode",
+        default="accept_edits",
+        choices=["ask", "accept_edits", "auto", "strict", "liberal"],
+        help="policy mode to evaluate under (default: accept_edits)",
+    )
+    scope_check.add_argument("--json", action="store_true", help="output as JSON")
+
     trace = commands.add_parser("trace", help="inspect recorded sessions")
     trace_commands = trace.add_subparsers(dest="trace_command", required=True)
     trace_commands.add_parser("list", help="list recorded sessions, newest first")
@@ -203,6 +231,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"harness: permission policy: {exc}", file=sys.stderr)
             return 2
 
+    if args.command == "scope":
+        from agent_harness.permissions.scope_command import scope_command
+
+        try:
+            return scope_command(args)
+        except PolicyError as exc:
+            print(f"harness: permission policy: {exc}", file=sys.stderr)
+            return 2
+
     from agent_harness.models import env_file
 
     # Variables already in the environment win over the file.
@@ -225,9 +262,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "acp":
+            from pathlib import Path
+
             from agent_harness.acp.server import serve
 
-            asyncio.run(serve(bundle, args.profile))
+            scope_file = Path(args.scope).expanduser() if args.scope else None
+            asyncio.run(serve(bundle, args.profile, scope_file=scope_file))
             return 0
         if args.command == "run":
             from agent_harness.headless import run_command

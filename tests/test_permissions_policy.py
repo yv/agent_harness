@@ -753,11 +753,14 @@ def test_reads_that_the_sandbox_cannot_serve(command, decision, outside):
     policy = default_policy()
     gate = policy.orchestrator_gate("accept_edits", "/ws", unsandboxed=keys, **options)
     verdict = gate.check(command)
-    assert (verdict.decision, verdict.outside) == ("refuse" if outside else decision, False)
-    assert not verdict.trial
     if outside:
+        assert (verdict.decision, verdict.outside) == ("ask", True)
+        assert not verdict.keys and not verdict.trial
         explicit = gate.check(command, frozenset({"outside"}))
         assert explicit.decision == "ask" and explicit.outside and not explicit.keys
+    else:
+        assert (verdict.decision, verdict.outside) == (decision, False)
+        assert not verdict.trial
     # Where the sandbox can serve them, they stay inside.
     gate = policy.orchestrator_gate("accept_edits", "/ws", **options)
     assert not gate.check(command).outside
@@ -898,12 +901,13 @@ def _stopping(mode="accept_edits", **found):
 )
 def test_stopping_programs(command, decision, outside):
     verdict = _stopping().check(command)
-    assert (verdict.decision, verdict.outside) == ("refuse" if outside else decision, False), (
-        verdict
-    )
     if outside:
+        assert (verdict.decision, verdict.outside) == ("ask", True), verdict
+        assert not verdict.keys
         explicit = _stopping().check(command, frozenset({"outside"}))
         assert explicit.decision == "ask" and explicit.outside and not explicit.keys
+    else:
+        assert (verdict.decision, verdict.outside) == (decision, False), verdict
 
 
 def test_stopping_a_foreign_program_names_it():
@@ -960,10 +964,12 @@ def _with_tools(tools, mode="accept_edits", workspace="/ws", **options):
 def test_reads_with_the_tools_own_login(tools, command):
     for mode in ("ask", "accept_edits", "auto"):
         gate = _with_tools(tools, mode)
-        assert gate.check(command).decision == "refuse"
-        verdict = gate.check(command, frozenset({"outside"}))
+        verdict = gate.check(command)
         assert (verdict.decision, verdict.outside) == ("ask", True), mode
-        assert not verdict.code and not verdict.trial
+        assert not verdict.code and not verdict.trial and not verdict.keys
+        explicit = gate.check(command, frozenset({"outside"}))
+        assert (explicit.decision, explicit.outside) == ("ask", True), mode
+        assert not explicit.code and not explicit.trial and not explicit.keys
 
 
 @pytest.mark.parametrize(
@@ -979,10 +985,12 @@ def test_reads_with_the_tools_own_login(tools, command):
 def test_downloads_with_the_tools_own_login_are_writes(tools, command):
     for mode in ("ask", "accept_edits", "auto"):
         gate = _with_tools(tools, mode)
-        assert gate.check(command).decision == "refuse"
-        verdict = gate.check(command, frozenset({"outside"}))
+        verdict = gate.check(command)
         assert (verdict.decision, verdict.outside) == ("ask", True), mode
         assert not verdict.trial and not verdict.keys
+        explicit = gate.check(command, frozenset({"outside"}))
+        assert (explicit.decision, explicit.outside) == ("ask", True), mode
+        assert not explicit.trial and not explicit.keys
 
 
 @pytest.mark.parametrize(

@@ -891,7 +891,7 @@ def test_a_script_does_not_leave_the_sandbox_with_a_command_that_uses_its_login(
         "accept_edits", tmp_path, contained=True, sandboxed=True, path=str(elsewhere)
     )
     alone = gate.check("gh pr view 1 --json title")
-    assert alone.decision == "refuse" and not alone.outside
+    assert alone.decision == "ask" and alone.outside and not alone.keys
     assert "uses the login" in alone.reason
     for script in (READS, UNNAMED):
         verdict = gate.check(f"gh pr view 1 --json title | {script}")

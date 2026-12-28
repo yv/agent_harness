@@ -49,9 +49,19 @@ from agent_harness.permissions.policy import (
     shorten,
     user_policy_file,
 )
+from agent_harness.permissions.scope import (
+    EMPTY_SCOPE,
+    Scope,
+    ScopeError,
+    governance_scope_file,
+    load_scope,
+    project_scope_file,
+    user_scope_file,
+)
 
 __all__ = [
     "CREDENTIALS",
+    "EMPTY_SCOPE",
     "EXECUTE",
     "FILE_READ_TOOLS",
     "FILE_WRITE_TOOLS",
@@ -76,6 +86,8 @@ __all__ = [
     "Part",
     "Policy",
     "PolicyError",
+    "Scope",
+    "ScopeError",
     "Tables",
     "Targets",
     "Verdict",
@@ -83,13 +95,17 @@ __all__ = [
     "default_policy",
     "default_tables",
     "find_credentials",
+    "governance_scope_file",
     "hidden_exits",
     "load_policy",
+    "load_scope",
     "local_ports",
     "mcp_servers_file",
     "only_scripts",
+    "project_scope_file",
     "registry_logins_file",
     "requested_access",
     "shorten",
     "user_policy_file",
+    "user_scope_file",
 ]

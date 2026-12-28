@@ -42,10 +42,15 @@ from agent_harness.permissions import (
     Effect,
     Gate,
     Policy,
+    PolicyError,
+    Scope,
+    ScopeError,
     Verdict,
     default_policy,
     load_policy,
+    load_scope,
     user_policy_file,
+    user_scope_file,
 )
 from agent_harness.permissions.access import describe_access
 from agent_harness.permissions.credentials import named_credentials
@@ -112,6 +117,7 @@ class _Workspace:
     path: str
     processes: OwnProcesses
     registries: Registries | None
+    scope: Scope
 
 
 class HarnessServer(AgentServerACP):
@@ -128,6 +134,7 @@ class HarnessServer(AgentServerACP):
         handoff_dir: Path | None = None,
         history_dir: Path | None = None,
         policy: Policy | None = None,
+        scope_file: Path | None = None,
         exa_key: str | None = None,
     ) -> None:
         self._bundle = bundle
@@ -136,6 +143,7 @@ class HarnessServer(AgentServerACP):
         # The turn that runs in each session, so that it can be cancelled at once.
         self._turns: dict[str, asyncio.Future[PromptResponse]] = {}
         self._policy = policy or default_policy()
+        self._scope_file = scope_file
         self._default_profile = bundle.profile(profile).name
         self._recorder = recorder
         self._secrets = CredentialFilter(self._policy.tables.credentials)
@@ -199,14 +207,28 @@ class HarnessServer(AgentServerACP):
 
     def _workspace(self, cwd: str) -> _Workspace:
         if cwd not in self._workspaces:
+            try:
+                scope = load_scope(cwd, user_file=self._scope_file)
+            except ScopeError as exc:
+                raise PolicyError(str(exc)) from exc
             credentials = workspace_credentials(self._policy, cwd)
             learn_credentials(self._secrets, self._policy, credentials)
             env = shell_env()
             path = terminal_path(cwd, env) or env.get("PATH", "")
-            sandbox = session_sandbox(self._policy, cwd, credentials, interactive=True, path=path)
-            registries = session_registries(self._policy, cwd, env) if sandbox else None
+            sandbox = session_sandbox(
+                self._policy, cwd, credentials, interactive=True, path=path, scope=scope
+            )
+            registries = (
+                (
+                    session_registries(self._policy, cwd, env, scope=scope)
+                    if scope.configured
+                    else session_registries(self._policy, cwd, env)
+                )
+                if sandbox
+                else None
+            )
             self._workspaces[cwd] = _Workspace(
-                credentials, sandbox, path, OwnProcesses(), registries
+                credentials, sandbox, path, OwnProcesses(), registries, scope
             )
         return self._workspaces[cwd]
 
@@ -218,6 +240,7 @@ class HarnessServer(AgentServerACP):
             cwd=Path(context.cwd),
             recorder=self._recorder,
             policy=self._policy,
+            scope=workspace.scope,
             credentials=workspace.credentials,
             sandbox=workspace.sandbox,
             secrets=self._secrets,
@@ -245,7 +268,8 @@ class HarnessServer(AgentServerACP):
         if self._recorder is None:
             return
         models = self._model_set(self._session_models.get(session_id))
-        sandbox = self._workspace(cwd).sandbox
+        workspace = self._workspace(cwd)
+        sandbox = workspace.sandbox
         self._recorder.open_session(
             session_id,
             {
@@ -256,6 +280,12 @@ class HarnessServer(AgentServerACP):
                 "models": models.describe(),
                 "client": self._client,
                 "policy_hash": self._policy.hash,
+                **({"scope_hash": workspace.scope.hash} if workspace.scope.configured else {}),
+                **(
+                    {"scope_sources": list(workspace.scope.sources)}
+                    if workspace.scope.sources
+                    else {}
+                ),
                 "sandbox": sandbox.name if sandbox else False,
                 "web": self._exa_key is not None,
                 "capabilities": self._capabilities.get(cwd, NO_CAPABILITIES).describe(),
@@ -434,6 +464,7 @@ class HarnessServer(AgentServerACP):
             targets=workspace.processes.targets,
             sandboxed=workspace.sandbox is not None,
             require_sandbox=True,
+            scope=workspace.scope,
             mcp=self._capabilities.get(cwd, NO_CAPABILITIES).mcp_effects(
                 self._bundle.orchestrator_uses
             ),
@@ -786,7 +817,7 @@ def base_meta(bundle: Bundle) -> dict[str, Any]:
     }
 
 
-async def serve(bundle: Bundle, profile: str | None = None) -> None:
+async def serve(bundle: Bundle, profile: str | None = None, scope_file: Path | None = None) -> None:
     active = bundle.profile(profile)
     # Interactive sessions use the packaged policy plus the user's own file.
     policy = load_policy(user_policy_file())
@@ -801,6 +832,7 @@ async def serve(bundle: Bundle, profile: str | None = None) -> None:
                 recorder=recorder,
                 checkpointer=checkpointer,
                 policy=policy,
+                scope_file=scope_file if scope_file is not None else user_scope_file(),
                 exa_key=exa_key(),
             )
             try:
