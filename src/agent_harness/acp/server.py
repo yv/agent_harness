@@ -432,6 +432,7 @@ class HarnessServer(AgentServerACP):
             unsandboxed=workspace.sandbox.unsandboxed if workspace.sandbox else (),
             targets=workspace.processes.targets,
             sandboxed=workspace.sandbox is not None,
+            require_sandbox=True,
             mcp=self._capabilities.get(cwd, NO_CAPABILITIES).mcp_effects(
                 self._bundle.orchestrator_uses
             ),
@@ -463,17 +464,19 @@ class HarnessServer(AgentServerACP):
         request_id: str,
         action: dict[str, Any],
         before: str = "",
+        *,
+        question: Verdict | None = None,
     ) -> dict[str, Any]:
         tool = action.get("name") or "tool"
         args = action.get("args") or {}
-        verdict = gate.check_call(tool, args)
+        verdict = question if question is not None else gate.check_call(tool, args)
         if verdict is not None and verdict.decision == Decision.ASK:
             keys, access_keys = verdict.keys, verdict.access_keys
         else:
             verdict = None
             keys, access_keys = ((tool, Effect.WRITE),), ()  # an edit, where the mode asks
         wants = verdict.wants if verdict else frozenset()
-        if wants:
+        if wants and not verdict.outside:
             # With what the command already has, so that the user sees the combination.
             verdict = verdict.wanting(wants, self._granted(session_id, access_keys))
         allowed = self._always_allowed.setdefault(session_id, {})
@@ -529,23 +532,21 @@ class HarnessServer(AgentServerACP):
         return note
 
     def _outside_note(self, session_id: str, gate: Gate, verdict: Verdict | None) -> str:
-        """For code that the mode only asks about because it may write: that the sandbox holds it.
-        For a command that nobody can classify: that it runs without the sandbox, and what
-        the sandbox has kept from commands before it. Other questions name what the command does."""
+        """Explain confinement for uncertain commands and why a host request may follow one."""
         if verdict is not None and verdict.writes and not verdict.wants:
             return "If you approve, it runs in the sandbox."
-        if verdict is None or not gate.contained or not leaves_sandbox(verdict):
+        if verdict is None or verdict.classification is None:
             return ""
-        if not any(p.effect == Effect.UNKNOWN for p in verdict.asked):
+        if not leaves_sandbox(verdict):
+            if gate.contained and verdict.classification.effect == Effect.UNKNOWN:
+                return "If you approve, it runs in the sandbox."
             return ""
-        note = "If you approve, it runs without the sandbox and can read the credential files."
         stopped = self._stopped.get(session_id)
-        if stopped:
-            note += (
-                " Earlier in this turn the sandbox stopped a command that needed "
-                f"{describe_access(stopped)}."
-            )
-        return note
+        return (
+            f"Earlier in this turn the sandbox stopped a command that needed {describe_access(stopped)}."
+            if stopped
+            else ""
+        )
 
     async def _request(
         self,
@@ -589,6 +590,21 @@ class HarnessServer(AgentServerACP):
 
     def granted(self, keys: Iterable[str]) -> frozenset[str]:
         return self._granted(current_thread_id() or "", keys)
+
+    async def may_approve_once(self, call: dict[str, Any], question: Verdict) -> bool:
+        session_id = current_thread_id() or ""
+        action = {**call, "description": question.request_text()}
+        async with self._asking.setdefault(session_id, asyncio.Lock()):
+            decision = await self._ask(
+                session_id, self._gate(session_id), call["id"], action, question=question
+            )
+        self._emit(
+            session_id,
+            "permission_request",
+            requested=[{"action_requests": [action]}],
+            decisions=[decision],
+        )
+        return decision["type"] == "approve"
 
     async def may_rerun(self, call: dict[str, Any], question: Verdict) -> bool:
         session_id = current_thread_id() or ""

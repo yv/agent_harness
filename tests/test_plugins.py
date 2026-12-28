@@ -140,7 +140,7 @@ def test_packaged_plugins_pass_their_examples_and_the_hostile_variants(plugin):
 
 
 def test_hostile_variants_do_not_get_the_login_either():
-    # With a sandbox and the program installed: what runs without a question runs outside it.
+    # Installed commands that use a host login must request host access explicitly.
     policy = default_policy()
     programs = {p.program: p for plugin in policy.plugins for p in plugin.programs}
     with tempfile.TemporaryDirectory(dir="/var/tmp") as directory:
@@ -151,12 +151,13 @@ def test_hostile_variants_do_not_get_the_login_either():
         gate = policy.orchestrator_gate("auto", "/ws", contained=True, trial=True, path=directory)
         ran = 0
         for example in (e for plugin in policy.plugins for e in plugin.examples):
-            if not gate.check(example.command).outside:
+            known = gate.check(example.command)
+            if known.decision != "refuse" or "uses the login" not in known.reason:
                 continue
             ran += 1
             for variant in variants(example.command, programs[example.command.split()[0]]):
                 verdict = gate.check(variant)
-                assert verdict.decision == "ask" or not verdict.outside, variant
+                assert not verdict.outside, variant
         assert ran > 20
 
 
@@ -652,8 +653,11 @@ def test_a_stored_plugin_reads_back(fly):
     "line",
     ["gh pr view 5", "gh pr view 5 --web", "gh pr merge 5", "gh api -X POST x", "gh x | cat"],
 )
-def test_what_the_user_approved_has_the_network_and_the_login(line):
+def test_shell_access_to_host_logins_requires_an_explicit_request(line):
     """It runs outside the sandbox, also where the command only reads on this machine."""
     gate = default_policy().orchestrator_gate("ask", "/ws", contained=True)
-    assert PermissionMiddleware(gate, asked=True)._access(gate.check(line)).outside
+    middleware = PermissionMiddleware(gate, asked=True)
+    assert not middleware._access(gate.check(line)).outside
+    explicit = gate.check(line, frozenset({"outside"}))
+    assert explicit.decision == "ask" and middleware._access(explicit).outside
     assert not PermissionMiddleware(gate, asked=False)._access(gate.check(line)).outside

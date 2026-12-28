@@ -10,7 +10,6 @@ from agent_harness.headless import headless_permissions
 from agent_harness.permissions import (
     CredentialSources,
     Decision,
-    Effect,
     PolicyError,
     Targets,
     default_policy,
@@ -342,21 +341,22 @@ def test_credentials_by_mode():
     assert gate.check_call("read_span", {"path": "/.env"}).decision == "refuse"
 
 
-def test_the_delete_tool_is_decided_like_rm():
+def test_native_delete_has_a_workspace_boundary():
     policy = default_policy()
     for setting in ("ask", "accept_edits", "auto", "strict", "liberal"):
         gate = policy.orchestrator_gate(setting, "/ws")
-        for path in ("/ws/a.txt", "/tmp/a.txt"):
-            verdict = gate.check_call("delete", {"file_path": path})
-            assert verdict.decision == gate.check(f"rm {path}").decision, (setting, path)
-        assert verdict.keys == ()
+        inside = gate.check_call("delete", {"file_path": "/ws/a.txt"})
+        assert inside.decision == gate.check("rm /ws/a.txt").decision
+        outside = gate.check_call("delete", {"file_path": "/tmp/a.txt"})
+        assert outside.decision == ("ask" if gate.can_ask else "refuse")
+        assert outside.keys == ()
 
 
 def test_delete_in_a_workspace_below_tmp_is_not_temporary():
     gate = default_policy().orchestrator_gate("strict", "/tmp/ws")
     for path in (".env", "/tmp/ws/a", "/tmp/ws"):
         assert gate.check_call("delete", {"file_path": path}).decision == "refuse"
-    assert gate.check_call("delete", {"file_path": "/tmp/x"}).decision == "allow"
+    assert gate.check_call("delete", {"file_path": "/tmp/x"}).decision == "refuse"
 
 
 def test_file_behind_a_link_is_still_a_credential(tmp_path):
@@ -501,11 +501,24 @@ def test_requested_access_is_asked_for_with_its_consequences():
     assert ask("npm test", "outside", "network").wants == {"outside"}
     assert ask("npm test", "sudo").decision == "allow"
     assert ask("npm ci", "network").decision == "allow"
-    # Nothing to give to a command that is not in the sandbox, or that is asked for anyway.
-    assert ask("git commit -m x", "network").decision == "allow"
-    assert ask("cat .env", "credentials").code == ()
+    assert ask("git commit -m x", "network").decision == "ask"
+    credentials = ask("cat .env", "credentials")
+    assert credentials.wants == {"credentials"} and not credentials.access_keys
     # Access is a question about the command name, not about its class.
     assert ask("npm test", "network").keys == ()
+
+
+def test_headless_runs_and_workers_cannot_request_host_access():
+    policy = default_policy()
+    gates = [
+        policy.orchestrator_gate("strict", "/ws", sandboxed=True),
+        policy.orchestrator_gate("liberal", "/ws", sandboxed=True),
+        policy.subagent_gate("worker", "/ws", writable=("/ws/allowed.txt",), sandboxed=True),
+    ]
+    for gate in gates:
+        verdict = gate.check("ls", frozenset({"outside"}))
+        assert verdict.decision == "refuse" and not verdict.outside
+        assert "requires interactive approval" in verdict.reason
 
 
 def test_allowing_a_path_does_not_let_the_code_after_it_out():
@@ -740,10 +753,11 @@ def test_reads_that_the_sandbox_cannot_serve(command, decision, outside):
     policy = default_policy()
     gate = policy.orchestrator_gate("accept_edits", "/ws", unsandboxed=keys, **options)
     verdict = gate.check(command)
-    assert (verdict.decision, verdict.outside) == (decision, outside)
+    assert (verdict.decision, verdict.outside) == ("refuse" if outside else decision, False)
     assert not verdict.trial
-    if verdict.outside:
-        assert verdict.keys == ()
+    if outside:
+        explicit = gate.check(command, frozenset({"outside"}))
+        assert explicit.decision == "ask" and explicit.outside and not explicit.keys
     # Where the sandbox can serve them, they stay inside.
     gate = policy.orchestrator_gate("accept_edits", "/ws", **options)
     assert not gate.check(command).outside
@@ -884,9 +898,12 @@ def _stopping(mode="accept_edits", **found):
 )
 def test_stopping_programs(command, decision, outside):
     verdict = _stopping().check(command)
-    assert (verdict.decision, verdict.outside) == (decision, outside), verdict
-    if verdict.outside:
-        assert verdict.keys == ()
+    assert (verdict.decision, verdict.outside) == ("refuse" if outside else decision, False), (
+        verdict
+    )
+    if outside:
+        explicit = _stopping().check(command, frozenset({"outside"}))
+        assert explicit.decision == "ask" and explicit.outside and not explicit.keys
 
 
 def test_stopping_a_foreign_program_names_it():
@@ -894,14 +911,15 @@ def test_stopping_a_foreign_program_names_it():
 
 
 def test_stopping_is_asked_for_where_writes_are_and_without_a_sandbox():
-    assert _stopping("ask").check("pkill -f own").decision == "ask"
+    assert _stopping("ask").check("pkill -f own", frozenset({"outside"})).decision == "ask"
     gate = default_policy().orchestrator_gate("accept_edits", "/ws")
     assert gate.check("npm run dev & pkill -f own").decision == "ask"
 
 
 def test_a_question_about_the_line_covers_the_pkill():
-    # Approved, the line runs outside the sandbox, where nothing holds the `pkill`.
-    verdict = _stopping().check("(npm run dev &) ; pkill -f mixed; rm -rf /etc")
+    verdict = _stopping().check(
+        "(npm run dev &) ; pkill -f mixed; rm -rf /etc", frozenset({"outside"})
+    )
     assert "pkill -f mixed" in [p.text for p in verdict.asked]
 
 
@@ -941,8 +959,10 @@ def _with_tools(tools, mode="accept_edits", workspace="/ws", **options):
 )
 def test_reads_with_the_tools_own_login(tools, command):
     for mode in ("ask", "accept_edits", "auto"):
-        verdict = _with_tools(tools, mode).check(command)
-        assert (verdict.decision, verdict.outside) == ("allow", True), mode
+        gate = _with_tools(tools, mode)
+        assert gate.check(command).decision == "refuse"
+        verdict = gate.check(command, frozenset({"outside"}))
+        assert (verdict.decision, verdict.outside) == ("ask", True), mode
         assert not verdict.code and not verdict.trial
 
 
@@ -957,12 +977,12 @@ def test_reads_with_the_tools_own_login(tools, command):
     ],
 )
 def test_downloads_with_the_tools_own_login_are_writes(tools, command):
-    for mode in ("accept_edits", "auto"):
-        verdict = _with_tools(tools, mode).check(command)
-        assert (verdict.decision, verdict.outside) == ("allow", True), mode
-    verdict = _with_tools(tools, "ask").check(command)
-    assert verdict.decision == "ask" and not verdict.trial
-    assert ("hf download", Effect.WRITE) in verdict.keys
+    for mode in ("ask", "accept_edits", "auto"):
+        gate = _with_tools(tools, mode)
+        assert gate.check(command).decision == "refuse"
+        verdict = gate.check(command, frozenset({"outside"}))
+        assert (verdict.decision, verdict.outside) == ("ask", True), mode
+        assert not verdict.trial and not verdict.keys
 
 
 @pytest.mark.parametrize(
@@ -1010,7 +1030,7 @@ def test_other_commands_do_not_get_the_login(tools, command):
 
 def test_a_tool_from_the_workspace_does_not_run_outside(tools, tmp_path):
     command = "gh pr view 12"
-    assert _with_tools(tools).check(command).outside
+    assert "uses the login" in _with_tools(tools).check(command).reason
     assert _with_tools(tools, workspace=tools).check(command).decision == "ask"
     assert _with_tools(str(tmp_path / "none")).check(command).decision == "ask"
     # A link in the workspace to a program elsewhere can be changed by the agent.
@@ -1024,7 +1044,7 @@ def test_a_tool_from_the_workspace_does_not_run_outside(tools, tmp_path):
 def test_downloads_do_not_overwrite_the_policy(tools):
     package = POLICY_PATH.parents[1]
     gate = _with_tools(tools, workspace=str(package))
-    assert gate.check("hf download org/model --local-dir models").outside
+    assert "uses the login" in gate.check("hf download org/model --local-dir models").reason
     for path in ("permissions", "."):
         assert gate.check(f"hf download org/model --local-dir {path}").decision == "ask"
 

@@ -891,7 +891,8 @@ def test_a_script_does_not_leave_the_sandbox_with_a_command_that_uses_its_login(
         "accept_edits", tmp_path, contained=True, sandboxed=True, path=str(elsewhere)
     )
     alone = gate.check("gh pr view 1 --json title")
-    assert alone.decision == "allow" and alone.outside
+    assert alone.decision == "refuse" and not alone.outside
+    assert "uses the login" in alone.reason
     for script in (READS, UNNAMED):
         verdict = gate.check(f"gh pr view 1 --json title | {script}")
         assert verdict.decision == "ask" and not verdict.outside
@@ -971,7 +972,7 @@ def test_a_script_that_reads_cannot_write(run, tmp_path, setting, monkeypatch):
     assert "ermitted" in output or "Read-only" in output
 
 
-def test_a_file_that_the_text_does_not_name_is_no_credential(monkeypatch, elsewhere):
+def test_offline_reads_and_unnamed_script_reads_keep_logins_hidden(monkeypatch, elsewhere):
     from agent_harness.runtime import sandbox as module
     from agent_harness.runtime.permissions import PermissionMiddleware
 
@@ -992,8 +993,7 @@ def test_a_file_that_the_text_does_not_name_is_no_credential(monkeypatch, elsewh
     )
     middleware = PermissionMiddleware(gate, asked=True)
     (workspace / "names").mkdir()
-    # Other reads are not kept from it, so it is the option that closes it.
-    assert "PRIVATE" in shell.execute(f"cat {home}/.ssh/work").output
+    assert "PRIVATE" not in shell.execute(f"cat {home}/.ssh/work").output
     for path, shown in (("a.txt", True), (".env", False), (f"{home}/.ssh/work", False)):
         (workspace / "names" / "x").write_text(path)
         command = f"cat names/x | {UNNAMED}"
@@ -1002,7 +1002,7 @@ def test_a_file_that_the_text_does_not_name_is_no_credential(monkeypatch, elsewh
         with module.shell_access(middleware._access(verdict)):
             output = shell.execute(command).output
         assert ("content" in output) == shown and "PRIVATE" not in output
-        assert shown or "write its path in the script" in output
+        assert shown or "ran in a sandbox" in output
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")

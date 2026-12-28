@@ -110,6 +110,7 @@ def build_orchestrator(
             targets=ctx.processes.targets,
             mcp=mcp,
             sandboxed=ctx.sandboxed,
+            require_sandbox=ctx.approver is not None,
         )
         # The modes differ only in the column of the policy.
         gates = {name: replace(gate, setting=name) for name in MODES}

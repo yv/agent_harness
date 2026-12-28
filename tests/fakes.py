@@ -49,6 +49,7 @@ class OpenSandbox:
     name = "open"
     routes = False
     own_loopback = False
+    unsandboxed = ()
 
     def __init__(self, workspace: Path) -> None:
         self.limits = Limits(workspace=str(workspace.resolve()), tmp="/nonexistent")

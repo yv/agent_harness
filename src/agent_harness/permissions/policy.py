@@ -192,6 +192,7 @@ class Policy:
         targets: Callable[[str], Targets | None] | None = None,
         mcp: Mapping[str, Effect] = NO_MCP,
         sandboxed: bool = False,
+        require_sandbox: bool = False,
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -209,6 +210,7 @@ class Policy:
             targets=targets,
             mcp=mcp,
             sandboxed=sandboxed,
+            require_sandbox=require_sandbox,
         )
 
     def subagent_gate(
@@ -276,12 +278,16 @@ class Verdict:
     trial: bool = False
     # Such a try may write what can be made again: caches and build output. For tests and linters.
     check: bool = False
-    # A read that has to run outside the sandbox. If it is asked for, that is why.
+    # This command needs or explicitly requests execution outside the sandbox.
     outside: bool = False
+    # The resolved target of a native mutation that needs approval.
+    mutation_target: str | None = None
 
     @property
     def access_keys(self) -> tuple[str, ...]:
         """The command names by which the user can allow the access for the session."""
+        if self.outside or (self.classification and self.classification.flags):
+            return ()
         return keys_of(self.own_code)
 
     @property
@@ -330,8 +336,8 @@ class Verdict:
         a credential or changes the policy, and when a part has no name that says what it
         does."""
         # A question about access is not one about the class; see `access_keys`.
-        if self.outside:
-            return ()  # the answer is about this line, and not about the next one with `ps`
+        if self.outside or self.mutation_target is not None:
+            return ()
         asked = [p for p in self.asked if p not in self.code or p in self.writes]
         if any(p.flags or p.effect == Effect.DESTRUCTIVE or p.once or not p.key for p in asked):
             return ()
@@ -402,6 +408,11 @@ class Verdict:
         if self.code:
             out["contained"] = True
             out["access"] = sorted(self.access)
+        if self.outside:
+            out["contained"] = False
+            out["access"] = [OUTSIDE]
+        if self.mutation_target is not None:
+            out["target"] = self.mutation_target
         return out
 
 
@@ -552,9 +563,7 @@ class Gate:
     home: str = field(default_factory=lambda: str(Path.home()))
     # The credential files that exist, for reads that do not name them.
     credentials: CredentialSources = NO_CREDENTIALS
-    # In a sandboxed run without a user, the only directories the file tools may write to; for a
-    # subagent that writes, the files of its task.
-    # The sandbox holds the shell, but the file tools run outside it.
+    # Explicit native write roots or subagent task scope. Orchestrators default to the workspace.
     writable: tuple[str, ...] | None = None
     # An interactive session with a sandbox: code that the mode runs without a question runs
     # inside, and gets more only as `access` says.
@@ -574,6 +583,7 @@ class Gate:
     mcp: Mapping[str, Effect] = NO_MCP
     # Whether commands run in a sandbox, unless the user approved them.
     sandboxed: bool = False
+    require_sandbox: bool = False
 
     @property
     def can_ask(self) -> bool:
@@ -607,16 +617,65 @@ class Gate:
 
     def check(self, command: str, requested: frozenset[str] = frozenset()) -> Verdict:
         """The decision for a shell command. `requested` is the access the agent asks for."""
-        result = self.classify(command, hides_credentials=self.sandboxed)
-        verdict = self._decide(result, requested)
-        if any(p.unnamed_file for p in result.parts) and (
-            (verdict.decision != Decision.ALLOW and not verdict.writes)
-            or verdict.outside
-            or result.flags
+        escape = OUTSIDE in requested
+        inside = requested - {OUTSIDE}
+        if self.require_sandbox and not self.sandboxed and not escape:
+            return Verdict(
+                Decision.REFUSE,
+                reason='No shell sandbox is available. Request `access: ["outside"]` for one-time approval',
+                classification=self.classify(command),
+            )
+        result = self.classify(command, hides_credentials=self.sandboxed and not escape)
+        verdict = self._decide(result, frozenset() if escape else inside)
+        if (
+            any(p.unnamed_file for p in result.parts)
+            and (
+                (verdict.decision != Decision.ALLOW and not verdict.writes)
+                or verdict.outside
+                or result.flags
+            )
+            and not escape
         ):
-            # Once approved the line runs outside, where no file is closed.
             result = self.classify(command)
-            verdict = self._decide(result, requested)
+            verdict = self._decide(result, inside)
+        if escape:
+            if not self.can_ask:
+                return Verdict(
+                    Decision.REFUSE,
+                    classification=result,
+                    reason="Host access requires interactive approval",
+                )
+            if verdict.decision == Decision.REFUSE:
+                return verdict
+            reason = f"This command runs outside the sandbox. {consequences(frozenset({OUTSIDE}))}"
+            if verdict.reason:
+                reason = f"{verdict.reason.rstrip('.')}. {reason}"
+            return replace(
+                verdict,
+                decision=Decision.ASK,
+                reason=reason,
+                outside=True,
+                code=(),
+                access=frozenset({OUTSIDE}),
+                wants=frozenset({OUTSIDE}),
+                writes=(),
+            )
+        if verdict.outside:
+            return replace(
+                verdict,
+                decision=Decision.REFUSE,
+                outside=False,
+                reason=f'{verdict.reason.rstrip(".")}. Request `access: ["outside"]` for one-time approval',
+            )
+        if inside and self.contained and verdict.decision != Decision.REFUSE and not verdict.code:
+            # A request can accompany a command that the policy would already ask about.
+            verdict = replace(verdict, code=result.parts)
+            question = verdict.wanting(inside)
+            if verdict.reason:
+                question = replace(
+                    question, reason=f"{verdict.reason.rstrip('.')}. {question.reason}"
+                )
+            return question
         if verdict.decision == Decision.ASK and not requested and self._may_only_read(result):
             return replace(verdict, trial=True)
         if verdict.decision == Decision.ASK and not requested and self._is_check(result):
@@ -687,8 +746,13 @@ class Gate:
             verdict = self._orchestrator(result, held=stops)
             outside = self._needs_outside(result)
             if outside is not None and verdict.decision == Decision.ALLOW:
-                verdict = self._outside(verdict, result, outside)
-                return replace(verdict, asked=(*verdict.asked, *stops))
+                return replace(
+                    verdict,
+                    part=outside,
+                    reason=f"`{shorten(outside.text)}` requires access outside the sandbox",
+                    asked=(*verdict.asked, outside, *stops),
+                    outside=True,
+                )
             # The answer about `PATH=...` is not one about the code that runs after it.
             only_variables = all(is_assignment(p) and not p.flags for p in verdict.asked)
             if self.contained and verdict.decision != Decision.REFUSE and only_variables:
@@ -699,7 +763,7 @@ class Gate:
                 if held.code:
                     return replace(held, writes=writes)
             if verdict.decision == Decision.ASK:
-                # Approved, the line runs outside, where nothing holds the `pkill`.
+                # Include process stops in any question about the command as a whole.
                 more = tuple(p for p in stops if p not in verdict.asked)
                 verdict = replace(verdict, asked=(*verdict.asked, *more))
             return verdict
@@ -728,11 +792,8 @@ class Gate:
             return self._check_mcp(tool, self.mcp[tool])
         if tool == EXECUTE:
             return self.check(text("command"), requested_access(args))
-        if tool == "delete":
-            path = text("file_path")
-            return self.check_file(path, itself=True) or self._check_delete(path)
         if tool in FILE_WRITE_TOOLS:
-            return self.check_file(text("file_path"))
+            return self.check_mutation(tool, text("file_path"))
         if tool == "grep":
             return self._check_search(text("path"), text("glob"), text("output_mode"))
         if tool in FILE_READ_TOOLS:
@@ -854,14 +915,18 @@ class Gate:
             return Verdict(
                 Decision.ALLOW, part=found, reason=reason, classification=result, outside=True
             )
-        # Approved, it runs outside like every command that the user approved.
         if found in asked:
             part, reason = found, reason + " and writes files"
         else:
             part = asked[0]
             reason = _describe(part)
         return Verdict(
-            Decision.ASK, part=part, reason=reason, classification=result, asked=tuple(asked)
+            Decision.ASK,
+            part=part,
+            reason=reason,
+            classification=result,
+            asked=tuple(asked),
+            outside=True,
         )
 
     def _is_installed(self, program: str) -> bool:
@@ -909,24 +974,6 @@ class Gate:
             found = [p for p in found if p.key not in (LOCAL_CURL, "pgrep")]
         return found[0] if found else None
 
-    def _outside(self, verdict: Verdict, result: Classification, part: Part) -> Verdict:
-        """Without a question only if the whole line is known to read, or to write without running
-        code, which the mode allows and which runs outside anyway. What it reads has to be seen: a
-        file behind a variable is one that only the sandbox keeps closed."""
-        plain = result.effect in (Effect.READ, Effect.WRITE) and not result.flags
-        plain = plain and not any(runs_code(p) for p in result.parts)
-        if plain and not re.search(r"[$`]|[<>]\(", result.command):
-            return replace(verdict, outside=True)
-        reason = f"`{shorten(part.text)}` only works outside the sandbox, and so the whole line runs there"
-        return replace(
-            verdict,
-            decision=Decision.ASK,
-            part=part,
-            reason=reason,
-            asked=(part,),
-            outside=True,
-        )
-
     def _contain(
         self, verdict: Verdict, result: Classification, requested: frozenset[str]
     ) -> Verdict:
@@ -963,12 +1010,10 @@ class Gate:
         if NETWORK in wants and self.policy.access.asks_registries(verdict.own_code):
             wants = wants - {NETWORK} | {REGISTRIES}
         wants -= verdict.access
-        if OUTSIDE in wants:
-            wants = frozenset({OUTSIDE})
         return verdict.wanting(wants) if wants else verdict
 
     def _absolute(self, path: str) -> str:
-        return os.path.normpath(Path(self.workspace) / Path(path).expanduser())
+        return os.path.normpath(os.path.join(self.workspace, os.path.expanduser(path)))
 
     @property
     def _exposure_rules(self) -> ExposureRules:
@@ -1046,18 +1091,66 @@ class Gate:
         marker = effect.value if found else None
         return Verdict(decision, part=part, reason=reason, marker=marker, asked=(part,))
 
-    def check_file(self, path: str, *, itself: bool = False) -> Verdict | None:
+    def mutation_path(self, tool: str, path: str) -> str:
+        return self._behind(path, itself=tool == "delete")
+
+    def check_mutation(self, tool: str, path: str, *, target: str | None = None) -> Verdict | None:
+        if not path or "\x00" in path:
+            return Verdict(Decision.REFUSE, reason="A native mutation needs a valid file path")
+        target = self.mutation_path(tool, path) if target is None else target
+        verdict = self.check_file(path, itself=tool == "delete", target=target)
+        if verdict is None and tool == "delete":
+            verdict = self._check_delete(path)
+        if verdict is not None and verdict.decision == Decision.ASK:
+            verb = {"write_file": "Write", "edit_file": "Edit", "delete": "Delete"}[tool]
+            return replace(
+                verdict,
+                reason=f"{verdict.reason.rstrip('.')}. {verb} resolved target `{target}`",
+                mutation_target=target,
+            )
+        return verdict
+
+    def check_file(
+        self, path: str, *, itself: bool = False, target: str | None = None
+    ) -> Verdict | None:
         """The decision for a file tool that writes `path`; None if the policy does not care.
         `itself`: the tool removes a symbolic link, and not what it names."""
+        absolute = self._absolute(path)
+        real = self._behind(path, itself) if target is None else target
+        scope = self._check_writable(real)
+        if scope is not None and scope.decision == Decision.REFUSE:
+            return scope
+        rules = self.policy.tables.credentials
+        names = (absolute, real)
+        credential = any(rules.is_file(p) or p in self.credentials.paths for p in names)
+        credential |= self._matches_paths(names, tuple(os.path.expanduser(p) for p in rules.logins))
+        if itself:
+            credential |= self._matches_paths(self.credentials.paths, (real,))
+        sensitive = scope
+        if credential:
+            secret = (
+                self.policy.orchestrator[self.setting][SECRET] if self.setting else Decision.REFUSE
+            )
+            decision = (
+                Decision.ASK if self.can_ask and secret != Decision.REFUSE else Decision.REFUSE
+            )
+            reason = f"`{real}` contains or protects credentials"
+            sensitive = Verdict(
+                decision,
+                reason=f"{scope.reason} and contains or protects credentials" if scope else reason,
+            )
+            if sensitive.decision == Decision.REFUSE:
+                return sensitive
         guarded = (*self.policy.configuration, *self.policy.settings)
-        if self._is_below(path, guarded, itself):
-            return self._check_configuration(path)
-        if not self._is_below(path, self.policy.protected, itself):
-            absolute = self._absolute(path)
-            # The name as given, and the file behind a symbolic link.
-            real = self._behind(path, itself)
+        descendants = tuple(p for p in (*guarded, *self.policy.protected) if p != real)
+        if itself and self._matches_paths(descendants, (real,)):
+            return Verdict(Decision.REFUSE, reason=f"`{real}` contains protected harness files")
+        if self._matches_paths(names, guarded):
+            decision = self._check_configuration(path, names)
+            return (sensitive or decision) if decision.decision == Decision.ALLOW else decision
+        if not self._matches_paths(names, self.policy.protected):
             if any(is_git_config(p) for p in (absolute, real)):
-                return self._check_flagged(path, GIT_CONFIG, _GIT_REASON, itself)
+                return self._check_flagged(path, GIT_CONFIG, _GIT_REASON) or sensitive
             if itself and os.path.islink(real):
                 # Without a link `node_modules` the packages are still there.
                 packages = (os.path.dirname(absolute), os.path.dirname(real))
@@ -1066,8 +1159,8 @@ class Gate:
             if self._is_installed_package(
                 packages[0], self.workspace
             ) or self._is_installed_package(packages[1], os.path.realpath(self.workspace)):
-                return self._check_flagged(path, INSTALLED, _INSTALLED_REASON, itself)
-            return self._check_writable(path, itself)
+                return self._check_flagged(path, INSTALLED, _INSTALLED_REASON) or sensitive
+            return sensitive
         reason = f"`{path}` is a permission policy file"
         if os.path.realpath(self._absolute(path)) == os.path.realpath(mcp_servers_file()):
             reason = f"`{path}` sets which MCP servers the harness starts"
@@ -1078,9 +1171,9 @@ class Gate:
             reason=reason + ", which an agent cannot change in this run.",
         )
 
-    def _check_configuration(self, path: str) -> Verdict:
+    def _check_configuration(self, path: str, names: tuple[str, ...]) -> Verdict:
         flag, what = CONFIGURATION, "is part of the user's configuration of the harness"
-        if self._is_below(path, self.policy.settings):
+        if self._matches_paths(names, self.policy.settings):
             flag, what = SETTINGS, "holds the user's settings for what an agent may do"
         elif os.path.realpath(self._absolute(path)) == os.path.realpath(mcp_servers_file()):
             what = "sets which MCP servers the harness starts"
@@ -1099,34 +1192,40 @@ class Gate:
         relative = os.path.relpath(path, os.path.normpath(workspace))
         return not relative.startswith("..") and self.policy.tables.ephemeral.is_installed(relative)
 
-    def _check_flagged(self, path: str, flag: str, why: str, itself: bool) -> Verdict | None:
+    def _check_flagged(self, path: str, flag: str, why: str) -> Verdict | None:
         part = Part(f"write {path}", Effect.WRITE, "write", frozenset({flag}))
         reason = f"writing `{path}` {why}"
         row = self.policy.orchestrator[self.setting] if self.setting else {}
         decision = row.get(flag, Decision.REFUSE)
         if decision == Decision.ALLOW:
-            return self._check_writable(path, itself)
+            return None
         if decision == Decision.REFUSE:
             reason += ", which is refused in this run."
         return Verdict(decision, part=part, reason=reason, asked=(part,))
 
-    def _check_writable(self, path: str, itself: bool) -> Verdict | None:
-        if self.writable is None:
+    def _check_writable(self, target: str) -> Verdict | None:
+        roots = self.writable if self.writable is not None else (self.workspace,)
+        if self._matches_paths((target,), tuple(os.path.realpath(root) for root in roots)):
             return None
-        target = self._behind(path, itself)
-        if any(target == d or target.startswith(d.rstrip("/") + "/") for d in self.writable):
-            return None
-        reason = f"`{path}` is outside the workspace, and this run can only write inside it."
+        reason = f"`{target}` is outside the workspace"
+        if self.can_ask:
+            return Verdict(Decision.ASK, reason=reason)
         if self.setting is None:
-            reason = f"`{path}` is not among the files that this task may write."
+            reason = f"`{target}` is not among the files that this task may write."
         return Verdict(Decision.REFUSE, reason=reason)
+
+    @staticmethod
+    def _matches_paths(paths: tuple[str, ...], roots: tuple[str, ...]) -> bool:
+        return any(
+            p == root or p.startswith(root.rstrip(os.sep) + os.sep) for p in paths for root in roots
+        )
 
     def protects(self, path: str) -> bool:
         return self._is_below(path, (*self.policy.protected, *self.policy.configuration))
 
     def _behind(self, path: str, itself: bool = False) -> str:
         """The real path; of a link `itself`, the real path of its directory and its name."""
-        full = os.path.join(self.workspace, os.path.expanduser(path)).rstrip("/") or "/"
+        full = self._absolute(path).rstrip("/") or "/"
         parent, last = os.path.split(full)
         if itself and last not in ("", ".", ".."):
             return os.path.join(os.path.realpath(parent), last)
@@ -1257,7 +1356,11 @@ def requested_access(args: dict[str, Any]) -> frozenset[str]:
     value = args.get("access")
     if isinstance(value, str):
         value = [value]
-    return frozenset(a for a in value if a in ACCESS) if isinstance(value, list) else frozenset()
+    return (
+        frozenset(a for a in value if isinstance(a, str) and a in ACCESS)
+        if isinstance(value, list)
+        else frozenset()
+    )
 
 
 # --- loading -----------------------------------------------------------------------------
