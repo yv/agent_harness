@@ -190,9 +190,9 @@ def tools():
 @pytest.mark.parametrize(
     ("command", "decision"),
     [
-        ("timeout 60 gh pr view 3", "refuse"),
-        ("timeout -k 5 60s gh pr checks 3", "refuse"),
-        ("timeout 60 gh auth status", "refuse"),
+        ("timeout 60 gh pr view 3", "ask"),
+        ("timeout -k 5 60s gh pr checks 3", "ask"),
+        ("timeout 60 gh auth status", "ask"),
         ("timeout 60 gh auth status --show-token", "ask"),
         ("timeout 60 gh pr merge 3", "ask"),
         ("timeout 60 env gh pr view 3", "ask"),

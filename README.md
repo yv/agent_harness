@@ -282,7 +282,50 @@ only. A change to one of the three tables by the agent is always asked for.
 
 Your configuration, everything in `~/.config/agent-harness/`, is out of reach for the agent: a change is refused in every mode, and the agent
 is told to say which lines you would have to add. With `agent_configuration: ask` in `permissions.yaml` it may propose changes, and you
-are asked about each one. `permissions.yaml` itself stays closed, since it holds this setting.
+are asked about each one. `permissions.yaml` and `scope.yaml` themselves stay closed, since they hold these settings.
+
+### Declarative permission scope (`scope.yaml`)
+
+Rather than relying only on reactive prompts, you can declare the allowed scope explicitly in `~/.config/agent-harness/scope.yaml` (or pass `--scope FILE` to `harness acp` / `harness run`):
+
+```yaml
+schema: 1
+environment: local          # local | container
+filesystem:
+  read_roots: []            # optional explicit extra readable roots
+  write_roots: []           # optional extra writable roots beyond the workspace
+  cache_mode: session       # session | workspace | tool_scoped
+network:
+  mode: allowlist           # closed (default) | allowlist
+  hosts: [api.example.com]  # HTTPS GET/HEAD allowed through the sandbox gateway
+  deny_hosts: []            # hard-blocked hosts (exact or *.domain)
+services:
+  github:
+    repos: ["my-org/my-app"]
+    allow_read: true
+    allow_write: false
+    allow_public: false
+  kubernetes:
+    contexts: ["staging"]
+    namespaces: ["payments"]
+    verbs: ["logs", "get", "describe"]
+  aws:
+    profiles: ["dev-ro"]
+    regions: ["eu-central-1"]
+    verbs: ["read"]
+projects:
+  ~/sources/my-app:
+    services:
+      github:
+        repos: ["my-org/my-app"]
+```
+
+Three layers compose with strictest-ceiling precedence: optional governance (`/etc/agent-harness/scope.yaml` or `$AGENT_HARNESS_GOVERNANCE_SCOPE`), user defaults plus matching `projects:` entries in `~/.config/agent-harness/scope.yaml`, and an optional workspace `.agent-harness/scope.yaml` that may only narrow (never widen) the scope. Commands inside the declared scope run without prompting; out-of-scope or unscoped host commands produce a single direct one-time approval prompt naming the exact boundary (or a refusal under governance). Inspect or test the effective scope with:
+
+```sh
+uv run harness scope show --cwd path/to/repo
+uv run harness scope check "kubectl --context staging -n payments logs deploy/api"
+```
 
 Sessions are stored, so a chat can be reopened after a restart from
 the folder it was started in.

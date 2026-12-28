@@ -36,6 +36,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from agent_harness.permissions.registries import Login, Reach
+from agent_harness.permissions.scope import match_host
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,8 @@ class Route:
     pending: Mapping[str, Reach] = field(default_factory=dict)
     # Patterns for the paths to which a POST only asks something.
     posts: tuple[re.Pattern[str], ...] = ()
+    # Hosts explicitly forbidden by scope (`network.deny_hosts`).
+    blocked_hosts: tuple[str, ...] = ()
     password: str = field(default_factory=lambda: secrets.token_urlsafe(24), repr=False)
     refused: set[Reach] = field(default_factory=set)
     # Requests that are never let through, for the agent.
@@ -104,6 +107,9 @@ class Route:
 
     def problem(self, method: str, host: str, path: str) -> str | None:
         """Why a request is not sent, if so."""
+        if self.blocked_hosts and match_host(host, self.blocked_hosts):
+            self.denied.add(f"{host} (forbidden by scope)")
+            return f"{host} is forbidden by network.deny_hosts"
         if host not in self.registries and host not in self.downloads:
             self.refused.add(self.pending.get(host, Reach(host)))
             return f"{host} is not a host that this command may reach"

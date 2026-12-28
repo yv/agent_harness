@@ -152,7 +152,7 @@ def test_hostile_variants_do_not_get_the_login_either():
         ran = 0
         for example in (e for plugin in policy.plugins for e in plugin.examples):
             known = gate.check(example.command)
-            if known.decision != "refuse" or "uses the login" not in known.reason:
+            if not known.outside or "uses the login" not in known.reason:
                 continue
             ran += 1
             for variant in variants(example.command, programs[example.command.split()[0]]):

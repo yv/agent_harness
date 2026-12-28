@@ -273,7 +273,7 @@ class PermissionMiddleware(AgentMiddleware):
             approved = once_approved
         if verdict.decision == Decision.ALLOW or approved:
             event["decision"] = Decision.ALLOW.value
-            event["decided_by"] = "user" if approved else "policy"
+            event["decided_by"] = "user" if approved else "scope" if verdict.scoped else "policy"
             if call["name"] == EXECUTE:
                 event["contained"] = self.gate.sandboxed and not leaves_sandbox(verdict)
             if verdict.code:
@@ -299,7 +299,7 @@ class PermissionMiddleware(AgentMiddleware):
         scripts = only_scripts(result)
         if self.gate.setting is None and self.gate.writable is not None:
             return confined(self.gate, hardened=scripts)
-        if self.asked and leaves_sandbox(verdict):
+        if (self.asked or verdict.scoped) and leaves_sandbox(verdict):
             return ShellAccess(outside=True)
         unnamed = any(p.unnamed_file for p in result.parts)
         if verdict.code:
@@ -608,7 +608,15 @@ class PermissionMiddleware(AgentMiddleware):
         verdict = self._execution_verdict(gate, request.tool_call)
         request = self._in_workspace(request)
         outside_approved = False
-        if verdict is not None and verdict.outside and self.asked and self.approver:
+        needs_outside_approval = (
+            verdict is not None
+            and verdict.outside
+            and verdict.decision == Decision.ASK
+            and self.asked
+            and self.approver is not None
+        )
+        if needs_outside_approval:
+            assert verdict is not None and self.approver is not None
             outside_approved = await self.approver.may_approve_once(request.tool_call, verdict)
             if not outside_approved:
                 return self._refuse(
@@ -618,7 +626,7 @@ class PermissionMiddleware(AgentMiddleware):
             result = await self._try(request, verdict, handler, discovery)
             if result is not None:
                 return _with_hidden_exits(result, verdict)
-        if verdict is not None and (verdict.outside or verdict.trial):
+        if verdict is not None and (needs_outside_approval or verdict.trial):
             discovery, reason = await self._refresh_after_approval(discovery)
             if reason:
                 return self._check(request, Verdict(Decision.REFUSE, reason=reason))[0]

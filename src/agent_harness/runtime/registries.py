@@ -55,6 +55,7 @@ from agent_harness.permissions.registries import (
     uv_settings,
     without_logins,
 )
+from agent_harness.permissions.scope import EMPTY_SCOPE, Scope, match_host
 from agent_harness.runtime.gateway import Gateway, Route
 from agent_harness.runtime.gradle import write_route
 
@@ -151,6 +152,7 @@ class Registries:
         home: Path | None = None,
         skip_dirs: frozenset[str] = frozenset(),
         gateway: Gateway | None = None,
+        scope: Scope = EMPTY_SCOPE,
     ) -> None:
         self.workspace = os.path.realpath(workspace)
         self.rules = rules
@@ -158,6 +160,7 @@ class Registries:
         self.store = store
         self.home = home or Path.home()
         self.gateway = gateway or Gateway(self.env)
+        self.scope = scope
         self.skip_dirs = skip_dirs
 
     def _find(self, project_files: tuple[str, ...] | None = None) -> _Found:
@@ -283,21 +286,37 @@ class Registries:
 
     def _route(self, settings: Settings, reach: frozenset[Reach]) -> Route:
         approved = reach | self.store.allowed(self.workspace)
-        downloads = frozenset(self.rules.downloads)
+        deny = self.scope.network.deny_hosts
+        scoped_hosts = (
+            frozenset(self.scope.network.hosts)
+            if self.scope.network.mode == "allowlist"
+            else frozenset()
+        )
+        downloads = frozenset(
+            h for h in (frozenset(self.rules.downloads) | scoped_hosts) if not match_host(h, deny)
+        )
         logins, pending = [], {}
         for login in settings.logins:
+            if match_host(login.host, deny):
+                continue
             wanted = Reach(login.host, login.variable)
             if login.home or not login.variable or wanted in approved:
                 logins.append(login)
             elif login.host not in downloads:
                 pending.setdefault(login.host, wanted)
         named = settings.home_hosts | {r.host for r in approved}
+        registries = frozenset(
+            h
+            for h in (frozenset(self.rules.registries) | (named - downloads))
+            if not match_host(h, deny)
+        )
         return Route(
-            registries=frozenset(self.rules.registries) | (named - downloads),
+            registries=registries,
             downloads=downloads,
             logins=tuple(logins),
             pending=pending,
             posts=tuple(re.compile(p) for p in self.rules.posts),
+            blocked_hosts=deny,
         )
 
     def _proxy_variables(

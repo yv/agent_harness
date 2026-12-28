@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -16,13 +17,20 @@ from agent_harness.bundle import Bundle
 from agent_harness.capabilities import McpConnections, load_capabilities
 from agent_harness.contracts import CONTRACTS, ExplorerTask, SubagentResult
 from agent_harness.models import ModelSet, exa_key
-from agent_harness.permissions import CredentialSources, default_policy
+from agent_harness.permissions import (
+    CredentialSources,
+    PolicyError,
+    ScopeError,
+    default_policy,
+    load_scope,
+)
 from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime import (
     HarnessContext,
     build_orchestrator,
     render_handoff,
     run_subagent,
+    session_registries,
     session_sandbox,
     workspace_credentials,
 )
@@ -47,6 +55,8 @@ def new_session(
             "profile": ctx.models.profile.name,
             "models": ctx.models.describe(),
             "policy_hash": ctx.policy.hash,
+            **({"scope_hash": ctx.scope.hash} if ctx.scope.configured else {}),
+            **({"scope_sources": list(ctx.scope.sources)} if ctx.scope.sources else {}),
             "web": ctx.exa_key is not None,
             "capabilities": ctx.capabilities.describe(),
             **meta,
@@ -204,15 +214,29 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         print(f"harness: not a directory: {cwd}", file=sys.stderr)
         return 2
 
+    scope_arg = getattr(args, "scope", None)
+    try:
+        scope = load_scope(cwd, user_file=Path(scope_arg).expanduser() if scope_arg else None)
+    except ScopeError as exc:
+        raise PolicyError(str(exc)) from exc
+
     permissions = None
     credentials = workspace_credentials(default_policy(), cwd)
     sandbox = None
+    registries = None
     if not args.subagent:
         # Only the orchestrator has a shell; a subagent run needs no setting.
         if not args.no_sandbox:
             sandbox = session_sandbox(
-                default_policy(), cwd, credentials, interactive=False, network=args.network
+                default_policy(),
+                cwd,
+                credentials,
+                interactive=False,
+                network=args.network,
+                scope=scope,
             )
+            if sandbox is not None and scope.network.mode == "allowlist" and scope.network.hosts:
+                registries = session_registries(default_policy(), cwd, os.environ, scope=scope)
         permissions, problem = headless_permissions(
             args.permissions, sandboxed=sandbox is not None, no_sandbox=args.no_sandbox
         )
@@ -226,10 +250,12 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
         models=models,
         cwd=cwd,
         recorder=recorder,
+        scope=scope,
         secrets=_filter(recorder, credentials),
         permissions=permissions,
         credentials=credentials,
         sandbox=sandbox,
+        registries=registries,
         exa_key=exa_key(),
     )
     connections = McpConnections()

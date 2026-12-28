@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -15,11 +16,15 @@ from agent_harness.bundle import Bundle, Uses
 from agent_harness.capabilities import NO_CAPABILITIES, Capabilities
 from agent_harness.models import ModelSet
 from agent_harness.permissions import (
+    EMPTY_SCOPE,
     NO_CREDENTIALS,
     CredentialSources,
     Policy,
+    PolicyError,
+    Scope,
     default_policy,
     find_credentials,
+    project_scope_file,
     registry_logins_file,
 )
 from agent_harness.permissions.credentials import (
@@ -57,6 +62,7 @@ def session_sandbox(
     interactive: bool,
     network: bool = False,
     path: str = "",
+    scope: Scope = EMPTY_SCOPE,
 ) -> Sandbox | None:
     """The orchestrator's sandbox, or None where none works.
 
@@ -64,19 +70,33 @@ def session_sandbox(
     read either; an interactive session may show them, as `cat` on them is allowed there.
     `path` is the `PATH` of its commands, if it is not that of the harness.
     """
+    if scope.environment == "container":
+        raise PolicyError(
+            "scope.environment is 'container', but no container execution backend is available yet"
+        )
     policy_files = [p for p in policy.protected if not os.path.isdir(p)]
+    ws_scope = project_scope_file(cwd)
+    scope_ro = (str(ws_scope),) if ws_scope.exists() else ()
+    cache_dir = ""
+    if scope.filesystem.cache_mode == "workspace":
+        ws_key = hashlib.sha256(os.path.realpath(cwd).encode("utf-8")).hexdigest()[:16]
+        cache_dir = str(state_dir() / "caches" / ws_key)
     return make_sandbox(
         cwd,
         unreadable=() if interactive else tuple(policy_files),
         credentials=credentials.paths,
         logins=policy.tables.credentials.logins,
-        read_only=(*policy.protected, *policy.configuration),
+        read_only=(*policy.protected, *policy.configuration, *scope_ro),
         network=network,
         path=path,
+        extra_writable=scope.filesystem.write_roots,
+        cache_dir=cache_dir,
     )
 
 
-def session_registries(policy: Policy, cwd: Path | str, env: Mapping[str, str]) -> Registries:
+def session_registries(
+    policy: Policy, cwd: Path | str, env: Mapping[str, str], *, scope: Scope = EMPTY_SCOPE
+) -> Registries:
     """The package registries for the commands of an interactive session."""
     return Registries(
         cwd,
@@ -84,6 +104,7 @@ def session_registries(policy: Policy, cwd: Path | str, env: Mapping[str, str]) 
         env=env,
         store=LoginStore(registry_logins_file()),
         skip_dirs=policy.tables.credentials.skip_dirs,
+        scope=scope,
     )
 
 
@@ -99,6 +120,8 @@ class HarnessContext:
     # The permission policy. Interactive sessions may carry the user's additions; headless
     # runs and eval use the packaged one, so that results stay comparable.
     policy: Policy = field(default_factory=default_policy)
+    # Declarative user/governance/workspace permission scope.
+    scope: Scope = EMPTY_SCOPE
     # For a run without a user: `strict` or `liberal`. None in an interactive session.
     permissions: str | None = None
     # The credential files found when the session was built.

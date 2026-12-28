@@ -160,6 +160,10 @@ class Limits:
     read_only_workspace: bool = False
     # The only files and directories of the workspace that can be written, if not all of it.
     only: tuple[str, ...] | None = None
+    # Extra writable roots explicitly granted by scope (`filesystem.write_roots`).
+    extra_writable: tuple[str, ...] = ()
+    # Optional persistent per-workspace cache directory (`filesystem.cache_mode: workspace`).
+    cache_dir: str = ""
     # Files and directories outside the workspace that can be written, for a step of the harness.
     stores: tuple[str, ...] = ()
     # With `bwrap`: a directory that takes the changes to the workspace in place of it.
@@ -169,7 +173,9 @@ class Limits:
     def writable(self) -> tuple[str, ...]:
         if self.read_only_workspace:
             return (self.tmp,)
-        return (*(self.only if self.only is not None else (self.workspace,)), self.tmp)
+        base = self.only if self.only is not None else (self.workspace, *self.extra_writable)
+        cache = (self.cache_dir,) if self.cache_dir and self.only is None else ()
+        return (*base, *cache, self.tmp)
 
 
 class Sandbox(Protocol):
@@ -203,7 +209,16 @@ class Sandbox(Protocol):
 
 
 def _environment(limits: Limits, tmp: str) -> list[str]:
-    cache_dir = f"{tmp}/cache"
+    cache_dir = limits.cache_dir if (limits.cache_dir and limits.only is None) else f"{tmp}/cache"
+    workspace_cache_vars = (
+        [
+            f"UV_CACHE_DIR={cache_dir}/uv",
+            f"PIP_CACHE_DIR={cache_dir}/pip",
+            f"GOMODCACHE={cache_dir}/go-mod",
+        ]
+        if limits.cache_dir and limits.only is None
+        else []
+    )
     return [
         "/usr/bin/env",
         "-u",
@@ -215,6 +230,7 @@ def _environment(limits: Limits, tmp: str) -> list[str]:
         f"XDG_CACHE_HOME={cache_dir}",
         f"npm_config_cache={cache_dir}/npm",
         f"GOCACHE={cache_dir}/go-build",
+        *workspace_cache_vars,
         # A subagent cannot read `.env`, and tests that load it by habit would stop there.
         *(["PYTHON_DOTENV_DISABLED=1"] if limits.only is not None else []),
         # Without a network they would otherwise try again, npm for minutes. And npm asks for
@@ -766,6 +782,8 @@ def make_sandbox(
     network: bool = False,
     git_writable: bool = True,
     path: str = "",
+    extra_writable: tuple[str, ...] = (),
+    cache_dir: str = "",
 ) -> Sandbox | None:
     """A sandbox for commands in `workspace`, or None if this machine has none that works.
 
@@ -795,6 +813,11 @@ def make_sandbox(
         read_only, pinned = (*read_only, f"{workspace}/.git"), ()
     sockets = [*_SOCKETS, *(str(Path.home() / s) for s in _USER_SOCKETS)]
     fixed = tuple(dict.fromkeys(os.path.realpath(p) for p in unreadable))
+    resolved_extra = tuple(dict.fromkeys(os.path.realpath(p) for p in extra_writable))
+    resolved_cache = ""
+    if cache_dir:
+        os.makedirs(cache_dir, exist_ok=True)
+        resolved_cache = os.path.realpath(cache_dir)
     limits = Limits(
         workspace=workspace,
         tmp=tmp,
@@ -806,6 +829,8 @@ def make_sandbox(
         sockets=tuple(dict.fromkeys(os.path.realpath(s) for s in sockets)),
         network=network,
         prepared=prepared,
+        extra_writable=resolved_extra,
+        cache_dir=resolved_cache,
     )
     denied = _denied_file(root)
     if kind is Bubblewrap:

@@ -70,6 +70,18 @@ from agent_harness.permissions.plugins import (
     plugin_directories,
     read_plugin,
 )
+from agent_harness.permissions.scope import (
+    EMPTY_SCOPE,
+    Scope,
+    evaluate_aws,
+    evaluate_curl_hosts,
+    evaluate_kubernetes,
+    evaluate_remote_service,
+    git_origin_repo,
+    project_scope_file,
+    service_for_program,
+    user_scope_file,
+)
 from agent_harness.permissions.scripts import SCRIPTS_PATH, Push, ScriptRules, default_script_rules
 from agent_harness.permissions.zones import DiskZones
 
@@ -194,6 +206,7 @@ class Policy:
         mcp: Mapping[str, Effect] = NO_MCP,
         sandboxed: bool = False,
         require_sandbox: bool = False,
+        scope: Scope = EMPTY_SCOPE,
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -212,6 +225,7 @@ class Policy:
             mcp=mcp,
             sandboxed=sandboxed,
             require_sandbox=require_sandbox,
+            scope=scope,
         )
 
     def subagent_gate(
@@ -281,6 +295,8 @@ class Verdict:
     check: bool = False
     # This command needs or explicitly requests execution outside the sandbox.
     outside: bool = False
+    # Explicitly authorized by the workspace/user Scope declaration.
+    scoped: bool = False
     # The resolved target of a native mutation that needs approval.
     mutation_target: str | None = None
 
@@ -412,6 +428,8 @@ class Verdict:
         if self.outside:
             out["contained"] = False
             out["access"] = [OUTSIDE]
+        if self.scoped:
+            out["scoped"] = True
         if self.mutation_target is not None:
             out["target"] = self.mutation_target
         return out
@@ -585,10 +603,25 @@ class Gate:
     # Whether commands run in a sandbox, unless the user approved them.
     sandboxed: bool = False
     require_sandbox: bool = False
+    # Explicit user/governance/workspace permission scope.
+    scope: Scope = EMPTY_SCOPE
+    # Optional override for the workspace's GitHub `owner/repo` origin (resolved lazily if None).
+    origin_repo: str | None = None
 
     @property
     def can_ask(self) -> bool:
         return self.setting in INTERACTIVE
+
+    def _workspace_scope_paths(self, *, existing_only: bool = False) -> tuple[str, ...]:
+        ws_scope = project_scope_file(self.workspace)
+        if existing_only and not ws_scope.exists():
+            return ()
+        return _both(ws_scope)
+
+    def _effective_origin_repo(self) -> str | None:
+        if self.origin_repo is not None:
+            return self.origin_repo
+        return git_origin_repo(self.workspace)
 
     def classify(
         self, command: str, cwd: str | None = None, *, hides_credentials: bool = False
@@ -597,7 +630,7 @@ class Gate:
             workspace=self.workspace,
             home=self.home,
             tables=self.policy.tables,
-            protected=self.policy.protected,
+            protected=(*self.policy.protected, *self._workspace_scope_paths(existing_only=True)),
             configuration=self.policy.configuration,
             settings=self.policy.settings,
             credentials=self.credentials,
@@ -662,11 +695,27 @@ class Gate:
                 writes=(),
             )
         if verdict.outside:
+            if verdict.scoped and verdict.decision == Decision.ALLOW:
+                return verdict
+            if not self.can_ask:
+                return Verdict(
+                    Decision.REFUSE,
+                    part=verdict.part,
+                    classification=result,
+                    reason="Host access requires interactive approval",
+                )
+            reason = f"This command runs outside the sandbox. {consequences(frozenset({OUTSIDE}))}"
+            if verdict.reason:
+                reason = f"{verdict.reason.rstrip('.')}. {reason}"
             return replace(
                 verdict,
-                decision=Decision.REFUSE,
-                outside=False,
-                reason=f'{verdict.reason.rstrip(".")}. Request `access: ["outside"]` for one-time approval',
+                decision=Decision.ASK,
+                reason=reason,
+                outside=True,
+                code=(),
+                access=frozenset({OUTSIDE}),
+                wants=frozenset({OUTSIDE}),
+                writes=(),
             )
         if inside and self.contained and verdict.decision != Decision.REFUSE and not verdict.code:
             # A request can accompany a command that the policy would already ask about.
@@ -734,7 +783,23 @@ class Gate:
         )
 
     def _decide(self, result: Classification, requested: frozenset[str]) -> Verdict:
+        ws_scope = self._workspace_scope_paths()
+        for part in result.parts:
+            if any(self._matches_paths((t, os.path.realpath(t)), ws_scope) for t in part.touches):
+                return Verdict(
+                    Decision.REFUSE,
+                    part=part,
+                    reason=(
+                        f"`{shorten(part.text)}` modifies the workspace permission scope, "
+                        "which an agent may not change"
+                    ),
+                    classification=result,
+                    asked=(part,),
+                )
         if self.setting is not None:
+            scoped = self._scope_decision(result)
+            if scoped is not None:
+                return scoped
             stops = self._stops(result)
             if stops and not any(runs_code(p) for p in result.parts if p not in stops):
                 verdict = self._stop(result, stops)
@@ -769,6 +834,178 @@ class Gate:
                 verdict = replace(verdict, asked=(*verdict.asked, *more))
             return verdict
         return self._subagent(result)
+
+    def _scope_decision(self, result: Classification) -> Verdict | None:
+        """Apply explicit `scope.yaml` rules (network hosts/denies, GitHub, Hugging Face,
+        Kubernetes, AWS) before falling back to generic classification."""
+        if not self.scope.configured:
+            return None
+        row = self.policy.orchestrator[self.setting]
+        mode_allows_write = row[Effect.WRITE.value] == Decision.ALLOW
+        line_clean = (
+            not result.assigns
+            and not result.flags
+            and not _BACKGROUND.search(result.command)
+            and not re.search(r"[$`]|[<>]\(", result.command)
+        )
+
+        curl_allowed: list[Part] = []
+        curl_reasons: list[str] = []
+        service_allowed: list[Part] = []
+        service_reasons: list[str] = []
+
+        for part in result.parts:
+            if part.hosts:
+                match = evaluate_curl_hosts(
+                    self.scope,
+                    part.text,
+                    part.hosts,
+                    in_gateway_read=part.gateway_read,
+                    can_ask=self.can_ask,
+                )
+                if match is not None:
+                    if match.outcome == "refuse":
+                        return Verdict(
+                            Decision.REFUSE,
+                            part=part,
+                            reason=match.reason,
+                            classification=result,
+                            asked=(part,),
+                        )
+                    if match.outcome == "ask":
+                        return Verdict(
+                            Decision.ASK,
+                            part=part,
+                            reason=match.reason,
+                            classification=result,
+                            asked=(part,),
+                        )
+                    if match.outcome == "allow" and self.contained:
+                        curl_allowed.append(part)
+                        curl_reasons.append(match.reason)
+                continue
+
+            if part.remote is not None:
+                service_name = service_for_program(
+                    self.policy.tables.remote.get(part.remote.program)
+                )
+                if service_name is None:
+                    continue
+                programs = {part.remote.program, *re.findall(r"^timeout\b", part.text)}
+                direct_safe = (
+                    line_clean
+                    and self.contained
+                    and calls_directly(part)
+                    and not (part.remote.paths and any(p.rule == "cd" for p in result.parts))
+                    and all(map(self._is_installed, programs))
+                    and all(map(self._may_fill, part.remote.paths))
+                )
+                match = evaluate_remote_service(
+                    self.scope,
+                    service_name,
+                    part,
+                    origin_repo=self._effective_origin_repo() if service_name == "github" else None,
+                    can_ask=self.can_ask,
+                    mode_allows_write=mode_allows_write,
+                    direct_safe=direct_safe,
+                )
+                if match is not None:
+                    if match.outcome == "refuse":
+                        return Verdict(
+                            Decision.REFUSE,
+                            part=part,
+                            reason=match.reason,
+                            classification=result,
+                            asked=(part,),
+                        )
+                    if match.outcome == "ask":
+                        return Verdict(
+                            Decision.ASK,
+                            part=part,
+                            reason=match.reason,
+                            classification=result,
+                            asked=(part,),
+                            outside=match.outside,
+                        )
+                    if match.outcome == "allow":
+                        service_allowed.append(part)
+                        service_reasons.append(match.reason)
+                continue
+
+            # Scoped Kubernetes / AWS commands (not backed by a plugin yet).
+            if self.scope.services.kubernetes.configured or self.scope.services.aws.configured:
+                for prog, evaluator in (
+                    ("kubectl", evaluate_kubernetes),
+                    ("aws", evaluate_aws),
+                ):
+                    programs = {prog, *re.findall(r"^timeout\b", part.text)}
+                    direct_safe = (
+                        line_clean and self.contained and all(map(self._is_installed, programs))
+                    )
+                    match = evaluator(
+                        self.scope, part, can_ask=self.can_ask, direct_safe=direct_safe
+                    )
+                    if match is None:
+                        continue
+                    if match.outcome == "refuse":
+                        return Verdict(
+                            Decision.REFUSE,
+                            part=part,
+                            reason=match.reason,
+                            classification=result,
+                            asked=(part,),
+                        )
+                    if match.outcome == "ask":
+                        return Verdict(
+                            Decision.ASK,
+                            part=part,
+                            reason=match.reason,
+                            classification=result,
+                            asked=(part,),
+                            outside=match.outside,
+                        )
+                    if match.outcome == "allow":
+                        service_allowed.append(part)
+                        service_reasons.append(match.reason)
+                    break
+
+        if curl_allowed and not service_allowed and not result.flags and not result.assigns_new:
+            others = [p for p in result.parts if p not in curl_allowed]
+            if all(
+                (p.effect == Effect.READ and not p.remote) or (p.script and p.effect == Effect.READ)
+                for p in others
+            ):
+                code = tuple(p for p in result.parts if p in curl_allowed or p.script)
+                return Verdict(
+                    Decision.ALLOW,
+                    part=curl_allowed[0],
+                    reason=curl_reasons[0],
+                    classification=result,
+                    code=code,
+                    access=frozenset({REGISTRIES}),
+                    scoped=True,
+                )
+
+        if service_allowed and not curl_allowed and line_clean:
+            others = [p for p in result.parts if p not in service_allowed]
+            other_ok = all(
+                p.remote is None
+                and not runs_code(p)
+                and not self.policy.access.uses_network(p)
+                and all(row.get(k, Decision.REFUSE) == Decision.ALLOW for k in p.rows)
+                for p in others
+            )
+            if other_ok:
+                return Verdict(
+                    Decision.ALLOW,
+                    part=service_allowed[0],
+                    reason=service_reasons[0],
+                    classification=result,
+                    outside=True,
+                    scoped=True,
+                )
+
+        return None
 
     def _only_writes(
         self, verdict: Verdict, result: Classification, stops: tuple[Part, ...]
@@ -1041,9 +1278,22 @@ class Gate:
         rules = self.policy.tables.credentials
         # The name as given, and the file behind a symbolic link.
         names = (absolute, os.path.realpath(absolute))
-        if not any(rules.is_file(p) or p in self.credentials.paths for p in names):
-            return None
-        return self._exposed(f"reading `{path}`", self._exposure_rules.file(absolute, path))
+        if any(rules.is_file(p) or p in self.credentials.paths for p in names):
+            return self._exposed(f"reading `{path}`", self._exposure_rules.file(absolute, path))
+        if self.setting is not None and self.scope.filesystem.read_roots:
+            allowed_roots = tuple(
+                os.path.realpath(r)
+                for r in (
+                    self.workspace,
+                    *self.scope.filesystem.read_roots,
+                    *self.policy.tables.temp_dirs,
+                )
+            )
+            if not self._matches_paths((names[1],), allowed_roots):
+                reason = f"reading `{names[1]}` is outside the workspace and allowed `filesystem.read_roots`"
+                decision = Decision.ASK if self.can_ask else Decision.REFUSE
+                return Verdict(decision, reason=reason)
+        return None
 
     def _check_search(self, path: str, glob: str, output_mode: str) -> Verdict | None:
         """The `grep` tool: ripgrep with hidden files, without those that git ignores."""
@@ -1174,9 +1424,15 @@ class Gate:
             if sensitive.decision == Decision.REFUSE:
                 return sensitive
         guarded = (*self.policy.configuration, *self.policy.settings)
-        descendants = tuple(p for p in (*guarded, *self.policy.protected) if p != real)
+        ws_scope = self._workspace_scope_paths()
+        descendants = tuple(p for p in (*guarded, *self.policy.protected, *ws_scope) if p != real)
         if itself and self._matches_paths(descendants, (real,)):
             return Verdict(Decision.REFUSE, reason=f"`{real}` contains protected harness files")
+        if self._matches_paths(names, ws_scope):
+            return Verdict(
+                Decision.REFUSE,
+                reason=f"`{path}` holds the workspace permission scope, which an agent may not change",
+            )
         if self._matches_paths(names, guarded):
             decision = self._check_configuration(path, names)
             return (sensitive or decision) if decision.decision == Decision.ALLOW else decision
@@ -1236,10 +1492,16 @@ class Gate:
         return Verdict(decision, part=part, reason=reason, asked=(part,))
 
     def _check_writable(self, target: str) -> Verdict | None:
-        roots = self.writable if self.writable is not None else (self.workspace,)
+        base_roots = self.writable if self.writable is not None else (self.workspace,)
+        extra = self.scope.filesystem.write_roots if self.setting is not None else ()
+        roots = (*base_roots, *extra)
         if self._matches_paths((target,), tuple(os.path.realpath(root) for root in roots)):
             return None
-        reason = f"`{target}` is outside the workspace"
+        reason = (
+            f"`{target}` is outside the workspace and allowed `filesystem.write_roots`"
+            if extra
+            else f"`{target}` is outside the workspace"
+        )
         if self.can_ask:
             return Verdict(Decision.ASK, reason=reason)
         if self.setting is None:
@@ -1471,7 +1733,14 @@ def load_policy(user_file: Path | None = None, plugins: tuple[Plugin, ...] | Non
         if profile not in PROFILES:
             raise PolicyError(f"{POLICY_PATH}: subagents.{name}: '{profile}' is not in {PROFILES}")
 
-    protected = [TABLES_PATH, POLICY_PATH, SCRIPTS_PATH, user_policy_file(), mcp_servers_file()]
+    protected = [
+        TABLES_PATH,
+        POLICY_PATH,
+        SCRIPTS_PATH,
+        user_policy_file(),
+        user_scope_file(),
+        mcp_servers_file(),
+    ]
     protected.append(registry_logins_file())
     protected.append(user_plugins_directory())
     user: dict[str, Any] = {}
@@ -1538,7 +1807,11 @@ def load_policy(user_file: Path | None = None, plugins: tuple[Plugin, ...] | Non
         plugins=plugins,
         disabled=disabled,
         configuration=_both(user_policy_file().parent),
-        settings=_both(user_policy_file(), *([user_file] if user_file else [])),
+        settings=_both(
+            user_policy_file(),
+            user_scope_file(),
+            *([user_file] if user_file else []),
+        ),
         agent_configuration=_AGENT_CONFIGURATION[agent_configuration],
     )
 

@@ -82,6 +82,8 @@ class Request:
     ports: frozenset[int] = frozenset()
     # Whether every address says `https` and is literal.
     secure: bool = True
+    # Whether `--insecure` / `-k` disables TLS verification.
+    insecure: bool = False
     # Whether everything in it can be read in the line.
     literal: bool = True
     method: str = "GET"
@@ -203,6 +205,7 @@ def read_request(args: Sequence[Word]) -> Request | None:
         local=local,
         ports=frozenset(ports),
         secure=secure,
+        insecure="--insecure" in flags,
         literal=literal,
         method=method,
         # `-G` puts the data into the address. For this machine that is still only a question to it.
