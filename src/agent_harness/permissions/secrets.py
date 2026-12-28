@@ -17,9 +17,10 @@ import secrets
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
-from agent_harness.permissions.credentials import CredentialRules
+from agent_harness.permissions.credentials import CredentialRules, read_credential_file
 
 PRIVATE_KEY = "private key"
 KNOWN = "known value"
@@ -61,10 +62,7 @@ def known_values(
         if not rules.is_keyed(str(file)):
             continue
         try:
-            path = Path(file)
-            if path.stat().st_size > _MAX_FILE:
-                continue
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = read_credential_file(file, errors="replace", max_bytes=_MAX_FILE).splitlines()
         except OSError:
             continue
         pairs += [m.groups() for line in lines if (m := _ASSIGNMENT.match(line))]
@@ -88,26 +86,28 @@ class CredentialFilter:
         self._key = secrets.token_bytes(16)
         self._known: frozenset[str] = frozenset()
         self._known_pattern: re.Pattern[str] | None = None
+        self._learning = Lock()
         # The same messages are sent with every request of a session.
         self._cached = lru_cache(maxsize=1024)(self._clean)
         self.learn(known)
 
     def learn(self, values: Iterable[str]) -> None:
         """Also look for these values from now on."""
-        known = self._known | {value for value in values if value}
-        if known == self._known:
-            return
-        self._known = known
-        longest_first = sorted(known, key=lambda value: (-len(value), value))
-        self._known_pattern = re.compile("|".join(map(re.escape, longest_first)))
-        self._cached.cache_clear()
+        with self._learning:
+            known = self._known | {value for value in values if value}
+            if known == self._known:
+                return
+            longest_first = sorted(known, key=lambda value: (-len(value), value))
+            self._known_pattern = re.compile("|".join(map(re.escape, longest_first)))
+            self._known = known
+            self._cached.cache_clear()
 
     def clean(self, text: str) -> str:
-        return self._cached(text)[0]
+        return self._cached(text, self._known_pattern)[0]
 
     def kinds(self, text: str) -> tuple[str, ...]:
         """What kinds of credentials the text holds."""
-        return self._cached(text)[1]
+        return self._cached(text, self._known_pattern)[1]
 
     def clean_tree(self, value: Any) -> Any:
         """`value`, made of dicts, lists and strings, without credentials."""
@@ -130,14 +130,14 @@ class CredentialFilter:
         prefix = f"{name}="
         if cleaned != value or len(value) > 5000:
             return cleaned
-        named = self._clean(prefix + value)[0]
+        named = self._clean(prefix + value, self._known_pattern)[0]
         return named[len(prefix) :] if named.startswith(prefix) else cleaned
 
     def _placeholder(self, kind: str, value: str) -> str:
         digest = hashlib.blake2b(value.encode("utf-8", "replace"), key=self._key, digest_size=2)
         return f"[credential: {kind} #{digest.hexdigest()}]"
 
-    def _clean(self, text: str) -> tuple[str, tuple[str, ...]]:
+    def _clean(self, text: str, known: re.Pattern[str] | None) -> tuple[str, tuple[str, ...]]:
         kinds: dict[str, None] = {}
 
         def put(kind: str, value: str) -> str:
@@ -156,8 +156,8 @@ class CredentialFilter:
                 return match[0][:start] + put(kind, value) + match[0][end:]
 
             text = pattern.sub(replaced, text)
-        if self._known_pattern is not None:
-            text = self._known_pattern.sub(lambda m: put(KNOWN, m[0]), text)
+        if known is not None:
+            text = known.sub(lambda m: put(KNOWN, m[0]), text)
         return text, tuple(kinds)
 
     @staticmethod

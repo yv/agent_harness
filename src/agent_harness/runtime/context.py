@@ -22,12 +22,14 @@ from agent_harness.permissions import (
     find_credentials,
     registry_logins_file,
 )
+from agent_harness.permissions.credentials import WorkspaceDiscovery, discover_workspace
 from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime.observer import Observer
 from agent_harness.runtime.permissions import Approver, SessionMode
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.registries import LoginStore, Registries
 from agent_harness.runtime.sandbox import Sandbox, make_sandbox
+from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.trace import TraceRecorder, state_dir
 
 
@@ -59,10 +61,10 @@ def session_sandbox(
     `path` is the `PATH` of its commands, if it is not that of the harness.
     """
     policy_files = [p for p in policy.protected if not os.path.isdir(p)]
-    hidden = credentials.paths if interactive else (*credentials.paths, *policy_files)
     return make_sandbox(
         cwd,
-        unreadable=hidden,
+        unreadable=() if interactive else tuple(policy_files),
+        credentials=credentials.paths,
         logins=policy.tables.credentials.logins,
         read_only=(*policy.protected, *policy.configuration),
         network=network,
@@ -95,7 +97,7 @@ class HarnessContext:
     policy: Policy = field(default_factory=default_policy)
     # For a run without a user: `strict` or `liberal`. None in an interactive session.
     permissions: str | None = None
-    # The credential files of the workspace, found once per session.
+    # The credential files found when the session was built.
     credentials: CredentialSources = NO_CREDENTIALS
     # The sandbox for shell commands; None if they run directly on the machine.
     sandbox: Sandbox | None = None
@@ -132,6 +134,12 @@ class HarnessContext:
     def sandboxed(self) -> bool:
         """The condition for `liberal`."""
         return self.sandbox is not None
+
+    def discover_credentials(self) -> WorkspaceDiscovery:
+        discovery = discover_workspace(self.cwd, self.policy.tables.credentials, Path.home())
+        if self.secrets is not None:
+            learn_credentials(self.secrets, self.policy, discovery.credentials)
+        return discovery
 
     def emit(
         self,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -445,6 +445,8 @@ class HarnessServer(AgentServerACP):
         files and destructive commands included, and does not say why it asks.
         """
         gate = self._gate(session_id)
+        credentials = await asyncio.to_thread(workspace_credentials, self._policy, gate.workspace)
+        gate = replace(gate, credentials=credentials)
         decisions: list[dict[str, Any]] = []
         requested: list[Any] = []
         for interrupt in pending_interrupts or current_state.interrupts or []:

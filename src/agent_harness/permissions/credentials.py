@@ -16,6 +16,7 @@ import logging
 import os
 import posixpath
 import re
+import stat
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -23,7 +24,13 @@ from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agent_harness.permissions.registries import HOME_FILES, SettingsError, has_secret, kind_of
+from agent_harness.permissions.registries import (
+    HOME_FILES,
+    PROJECT_FILES,
+    SettingsError,
+    has_secret,
+    kind_of,
+)
 
 if TYPE_CHECKING:
     from agent_harness.permissions.classifier import Arg
@@ -82,6 +89,15 @@ class CredentialSources:
 
 
 NO_CREDENTIALS = CredentialSources()
+
+
+@dataclass(frozen=True)
+class WorkspaceDiscovery:
+    """Credential paths and registry config paths found in the same workspace walk."""
+
+    credentials: CredentialSources
+    registry_projects: tuple[str, ...]
+    complete: bool
 
 
 @dataclass(frozen=True)
@@ -157,13 +173,32 @@ class CredentialRules:
 # --- finding the sources that exist --------------------------------------------------------
 
 
+def read_credential_file(
+    path: str | Path, *, errors: str = "strict", max_bytes: int | None = None
+) -> str:
+    """Read a regular file. Discovery must not block on a workspace special file."""
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(descriptor, encoding="utf-8", errors=errors) as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("expected a regular file")
+        if max_bytes is None:
+            return file.read()
+        if info.st_size > max_bytes:
+            raise OSError("credential file is too large to read")
+        text = file.read(max_bytes + 1)
+        if len(text) > max_bytes:
+            raise OSError("credential file is too large to read")
+        return text
+
+
 def _holds_login(path: str) -> bool:
     """Whether a login is written out in a file of settings. One that cannot be read counts."""
     kind = kind_of(path)
     if kind is None:
         return False
     try:
-        return has_secret(kind, Path(path).read_text(encoding="utf-8"))
+        return has_secret(kind, read_credential_file(path))
     except FileNotFoundError:
         return False
     except (OSError, UnicodeDecodeError, SettingsError):
@@ -178,16 +213,35 @@ def find_credentials(
     Directories of installed packages are skipped: the certificates in them are not secrets.
     Files of settings are only among them while a login is written out in them.
     """
+    return discover_workspace(workspace, rules, home).credentials
+
+
+def discover_workspace(
+    workspace: str | Path, rules: CredentialRules, home: str | Path | None = None
+) -> WorkspaceDiscovery:
+    """Discover current credential and registry config paths, including ignored files."""
 
     def counts(path: str) -> bool:
         return _holds_login(path) if rules.is_settings(path) else rules.is_file(path)
 
     root = os.path.realpath(workspace)
     found: list[str] = []
+    projects = [os.path.join(root, name) for name in sorted(PROJECT_FILES, reverse=True)]
+    complete = True
+
+    def unreadable_directory(error: OSError) -> None:
+        nonlocal complete
+        complete = False
+
     scanned = 0
-    for directory, names, files in os.walk(root):
-        names[:] = [n for n in names if n not in rules.skip_dirs]
+    for directory, names, files in os.walk(root, onerror=unreadable_directory):
+        names[:] = sorted(n for n in names if n not in rules.skip_dirs)
         found += [p for name in files if counts(p := os.path.join(directory, name))]
+        projects.extend(
+            os.path.join(directory, name)
+            for name in sorted(files, reverse=True)
+            if name in PROJECT_FILES
+        )
         scanned += len(names) + len(files)
         if scanned > MAX_SCANNED_ENTRIES:
             logger.warning(
@@ -196,6 +250,7 @@ def find_credentials(
                 root,
                 MAX_SCANNED_ENTRIES,
             )
+            complete = False
             break
     ignored = _git_ignored(root, found)
     if home is not None:
@@ -215,7 +270,11 @@ def find_credentials(
             except OSError:
                 continue
         found += [os.path.realpath(c) for c in candidates if c.is_file()]
-    return CredentialSources(tuple(sorted(set(found))), ignored)
+    return WorkspaceDiscovery(
+        CredentialSources(tuple(sorted(set(found))), ignored),
+        tuple(dict.fromkeys(projects)),
+        complete,
+    )
 
 
 def _files_matching(base: Path, pattern: str) -> list[Path]:

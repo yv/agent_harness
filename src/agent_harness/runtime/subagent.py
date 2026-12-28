@@ -191,7 +191,10 @@ async def run_subagent(
             tools = [tool for tool in tools if tool.name != EXECUTE]
         # Nobody is asked about a subagent's calls, so it only gets MCP tools that read.
         tools += ctx.capability_tools(spec.uses, read_only=True)
-        middleware = [guard, PermissionMiddleware(gate, emit=emit)]
+        middleware = [
+            guard,
+            PermissionMiddleware(gate, emit=emit, discover=ctx.discover_credentials),
+        ]
         if ctx.secrets is not None:
             middleware.insert(1, CredentialMiddleware(ctx.secrets))
         if observer is not None:

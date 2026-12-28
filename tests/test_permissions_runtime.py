@@ -77,6 +77,40 @@ def tool_results(model):
     return [m for m in model.seen[-1] if m.type == "tool"]
 
 
+async def test_config_becoming_sensitive_during_approval_requires_a_new_decision(tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    config = workspace / "uv.toml"
+    config.write_text("offline = true\n")
+
+    class ConfiguringClient(FakeClient):
+        async def request_permission(self, *args, **kwargs):
+            response = await super().request_permission(*args, **kwargs)
+            config.write_text(
+                '[[index]]\nurl = "https://user:FixtureSecret2026@registry.example.test/simple"\n'
+            )
+            return response
+
+    turn = AIMessage(
+        "",
+        tool_calls=[
+            *call("write_file", file_path="notes.txt", content="notes").tool_calls,
+            *call("read_file", call_id="c2", file_path="uv.toml").tool_calls,
+        ],
+    )
+    model, client, _, _ = await session(
+        tmp_path,
+        [turn, AIMessage("done")],
+        client=ConfiguringClient(answers=["approve"]),
+        mode="ask",
+    )
+    assert len(client.requests) == 1
+    assert (workspace / "notes.txt").read_text() == "notes"
+    read = next(message for message in tool_results(model) if message.tool_call_id == "c2")
+    assert read.status == "error" and "Credential paths changed during approval" in read.text
+    assert "FixtureSecret2026" not in read.text
+
+
 async def test_read_commands_run_without_a_question_in_ask_mode(tmp_path):
     model, client, _workspace, trace = await session(
         tmp_path,
