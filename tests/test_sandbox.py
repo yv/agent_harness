@@ -679,6 +679,13 @@ def test_bubblewrap_arguments():
     arguments = " ".join(Bubblewrap(LIMITS, "/denied").arguments())
     assert "--unshare-net" in arguments and "--ro-bind / /" not in arguments
     assert "--dev /dev --proc /proc" in arguments
+    if os.path.exists("/opt") and not os.path.islink("/opt"):
+        assert "--ro-bind /opt /opt" in arguments
+        # Deduplicated when `/opt` is also present in `read_roots`.
+        with_opt = " ".join(
+            Bubblewrap(dataclasses.replace(LIMITS, read_roots=("/opt",)), "/denied").arguments()
+        )
+        assert with_opt.count("--ro-bind /opt /opt") == 1
     assert "--bind /run-dir/tmp /tmp" in arguments and "--bind /ws /ws" in arguments
     assert "--ro-bind /etc/passwd /etc/passwd" in arguments
     assert "--ro-bind /denied /etc/hosts" in arguments

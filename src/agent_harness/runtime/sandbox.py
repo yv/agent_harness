@@ -93,8 +93,8 @@ _MACOS_OS_READ_SUBPATHS = (
     "/dev",
 )
 
-# Minimal Linux OS runtime and `/etc` subset mounted read-only in Bubblewrap.
-_LINUX_OS_PATHS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32")
+# Minimal Linux OS runtime, standard `/opt` software root, and `/etc` subset mounted read-only in Bubblewrap.
+_LINUX_OS_PATHS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/opt")
 _LINUX_ETC_READ_ONLY = (
     "/etc/ld.so.cache",
     "/etc/ld.so.conf",
@@ -733,11 +733,13 @@ class Bubblewrap:
         if not limits.network:
             out.append("--unshare-net")
         # Explicit minimal OS runtime mounts (no `--ro-bind / /`).
+        mounted_os: list[str] = []
         for path in _LINUX_OS_PATHS:
             if os.path.islink(path):
                 out += ["--symlink", os.readlink(path), path]
             elif os.path.exists(path):
                 out += ["--ro-bind", path, path]
+                mounted_os.append(path)
         out += ["--dev", "/dev", "--proc", "/proc"]
         etc_entries = (
             (*_LINUX_ETC_READ_ONLY, "/etc/resolv.conf") if limits.network else _LINUX_ETC_READ_ONLY
@@ -764,6 +766,8 @@ class Bubblewrap:
                     read_roots.append(helper_root)
         for root in dict.fromkeys(read_roots):
             if root in ("", "/", "/tmp", limits.workspace):
+                continue
+            if any(root == m or root.startswith(m + "/") for m in mounted_os):
                 continue
             if os.path.exists(root):
                 out += ["--ro-bind", root, root]
