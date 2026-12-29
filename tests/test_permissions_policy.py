@@ -341,6 +341,49 @@ def test_credentials_by_mode():
     assert gate.check_call("read_span", {"path": "/.env"}).decision == "refuse"
 
 
+def test_broad_grep_and_env_are_auto_refused_in_every_mode():
+    policy = default_policy()
+    sources = CredentialSources(("/ws/.env",))
+    for setting in ("ask", "accept_edits", "auto", "strict", "liberal"):
+        gate = policy.orchestrator_gate(setting, "/ws", credentials=sources)
+        for command in (
+            "grep -rn KEY .",
+            "rg --hidden --no-ignore KEY",
+            "git grep KEY",
+            "env",
+            "printenv",
+            "set",
+            "export -p",
+            "env | grep -i postgres",
+        ):
+            verdict = gate.check(command)
+            assert verdict.decision == Decision.REFUSE, (setting, command)
+            assert verdict.asked == (), (setting, command)
+            refusal = verdict.refusal_text()
+            assert "cut -d= -f1" in refusal, (setting, command, refusal)
+        native_search = gate.check_call(
+            "grep", {"pattern": "KEY", "path": ".", "output_mode": "content"}
+        )
+        assert native_search.decision == Decision.REFUSE, setting
+        assert "Narrow the search" in native_search.refusal_text()
+        # Filtered variants are allowed.
+        for safe in (
+            "grep -rn KEY . --exclude=.env",
+            "grep -rn KEY . | cut -d= -f1",
+            "grep -rn KEY . | sed 's/=.*/=<redacted>/'",
+            "grep -rn -l KEY .",
+            "env | cut -d= -f1",
+            "env | sed 's/=.*/=<redacted>/'",
+            "env | grep -i postgres | cut -d= -f1",
+        ):
+            assert gate.check(safe).decision == Decision.ALLOW, (setting, safe)
+        # Named secret files and variables still ask in interactive modes.
+        if setting in ("ask", "accept_edits", "auto"):
+            assert gate.check("cat .env").decision == Decision.ASK
+            assert gate.check("grep -n KEY .env").decision == Decision.ASK
+            assert gate.check("echo $API_KEY").decision == Decision.ASK
+
+
 def test_native_delete_has_a_workspace_boundary():
     policy = default_policy()
     for setting in ("ask", "accept_edits", "auto", "strict", "liberal"):

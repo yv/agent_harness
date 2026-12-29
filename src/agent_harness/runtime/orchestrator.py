@@ -17,12 +17,13 @@ from agent_harness.bundle import render
 from agent_harness.models import context_size
 from agent_harness.permissions import Effect
 from agent_harness.runtime.compaction import CompactionMiddleware
+from agent_harness.runtime.container import ContainerBackend
 from agent_harness.runtime.context import HarnessContext
 from agent_harness.runtime.guard import CheckInMiddleware, GuardMiddleware, RunTracker
 from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware, execute_interrupts
-from agent_harness.runtime.sandbox import can_check, can_try, shell_tmpdir
+from agent_harness.runtime.sandbox import can_check, can_try, companion_services, shell_tmpdir
 from agent_harness.runtime.secrets import CredentialMiddleware
 from agent_harness.runtime.shell import shell_backend
 from agent_harness.runtime.subagent import IMPLS, delegation_tool
@@ -96,6 +97,7 @@ def build_orchestrator(
             scope=ctx.scope,
             private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
             shell_tmpdir=shell_tmpdir(ctx.sandbox),
+            services=companion_services(ctx.sandbox),
             internal_read_roots=(str(ctx.handoff_dir), str(ctx.history_dir)),
         )
         interrupt_on: dict[str, Any] = {}
@@ -109,8 +111,14 @@ def build_orchestrator(
             ctx.cwd,
             credentials=ctx.credentials,
             contained=ctx.sandboxed,
-            trial=ctx.sandboxed and ctx.approver is not None and can_try(),
-            checks=ctx.sandboxed and ctx.approver is not None and can_check(),
+            trial=ctx.sandboxed
+            and ctx.approver is not None
+            and ctx.scope.environment != "container"
+            and can_try(),
+            checks=ctx.sandboxed
+            and ctx.approver is not None
+            and ctx.scope.environment != "container"
+            and can_check(),
             path=ctx.path,
             unsandboxed=ctx.sandbox.unsandboxed if ctx.sandbox else (),
             targets=ctx.processes.targets,
@@ -120,6 +128,7 @@ def build_orchestrator(
             scope=ctx.scope,
             private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
             shell_tmpdir=shell_tmpdir(ctx.sandbox),
+            services=companion_services(ctx.sandbox),
             internal_read_roots=(str(ctx.handoff_dir), str(ctx.history_dir)),
         )
         # The modes differ only in the column of the policy.
@@ -144,19 +153,35 @@ def build_orchestrator(
             writers=writers,
         )
     ctx.handoff_dir.mkdir(parents=True, exist_ok=True)
+    in_container = ctx.scope.environment == "container"
+    routes = {"/handoffs/": FilesystemBackend(root_dir=str(ctx.handoff_dir), virtual_mode=True)}
+    if in_container:
+        # The agent only knows paths of the container, and this directory has none there.
+        ctx.history_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        routes["/history/"] = FilesystemBackend(root_dir=str(ctx.history_dir), virtual_mode=True)
+    history = "/history" if in_container else str(ctx.history_dir)
     backend = CompositeBackend(
         default=shell_backend(ctx),
         # Full subagent results, readable by the orchestrator, kept out of the workspace.
-        routes={"/handoffs/": FilesystemBackend(root_dir=str(ctx.handoff_dir), virtual_mode=True)},
+        routes=routes,
         # Where deepagents stores what it takes out of a request. Its default is the root of
         # the file system.
-        artifacts_root=str(ctx.history_dir),
+        artifacts_root=history,
     )
     model = ctx.models.resolve(ORCHESTRATOR, lenient=True)
-    prompt = render(bundle.orchestrator_prompt, cwd=str(ctx.cwd))
+    prompt = render(bundle.orchestrator_prompt, cwd=ctx.scope.shown_path(ctx.cwd, ctx.cwd))
     rules = project_instructions(bundle.project_instructions, ctx.cwd, gate)
     compaction = ctx.models.compaction(ORCHESTRATOR, bundle.orchestrator_compaction, model)
     parts = [prompt, bundle.compaction_texts.policy if compaction.strategy != "off" else "", rules]
+    if in_container:
+        parts.append(
+            f"The shell starts in `{ctx.scope.container.workdir}` inside the container, where the "
+            "repository is. Every path in the shell, the file tools and their results is one of the "
+            "container: `ls` of `/opt` lists the container's. Besides the repository only `/tmp` can "
+            "be written. Two directories exist for the file tools alone: `/handoffs` and `/history`."
+        )
+        if isinstance(ctx.sandbox, ContainerBackend):
+            parts.append(ctx.sandbox.describe_environment())
     observer = None
     if ctx.observer is not None:
         observer = ObserverMiddleware(
@@ -183,6 +208,7 @@ def build_orchestrator(
             settings=compaction,
             texts=bundle.compaction_texts,
             history_dir=ctx.history_dir,
+            shown_dir=history,
             stopping=lambda: bool(tracker.stop_reason or tracker.over_budget(budget)),
             emit=emit,
             compacted=observer.compacted if observer else None,

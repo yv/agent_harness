@@ -111,7 +111,7 @@ class ExplorerImpl:
         dropped: list[str] = []
         for cited in submission.locations:
             label = f"{cited.path}:{cited.start_line}-{cited.end_line}"
-            path = cited.path.lstrip("./")
+            path = ctx.scope.checkout_path(cited.path).lstrip("./")
             file = root / path
             if not file.is_file():
                 dropped.append(f"{label}: no such file")

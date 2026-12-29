@@ -77,6 +77,8 @@ class Exposure:
     opened: bool = False
     # It prints nothing either, but the copy is not known as a credential.
     unprotected: bool = False
+    # The command dumps the whole environment (`env`, `printenv`, `set`, `export -p`, ...).
+    environment: bool = False
 
 
 @dataclass(frozen=True)
@@ -699,8 +701,21 @@ def variable_exposure(name: str) -> Exposure:
 
 def environment_exposure() -> Exposure:
     return Exposure(
-        "the whole environment", True, "To see which variables are set use `env | cut -d= -f1`."
+        "the whole environment",
+        True,
+        "To see which variables are set without their values use `env | cut -d= -f1` or "
+        "`env | sed 's/=.*/=<redacted>/'`.",
+        environment=True,
     )
+
+
+def _grep_hint(exclude: str, *, keyed: bool) -> str:
+    if keyed:
+        return (
+            f"Leave it out with `{exclude}`. To filter out secret values, pipe through "
+            "`cut -d= -f1` or `sed 's/=.*/=<redacted>/'`, or pass `-l` for file names only."
+        )
+    return f"Leave it out with `{exclude}`, or pass `-l` for file names only."
 
 
 @dataclass(frozen=True)
@@ -955,7 +970,13 @@ class ExposureRules:
                     return False
                 return not any(fnmatch.fnmatchcase(d, e) for d in directories for e in exclude_dirs)
 
-            return out + self.below(bases, lambda n: f"Leave it out with `--exclude={n}`.", reach)
+            return out + [
+                replace(
+                    e,
+                    hint=_grep_hint(f"--exclude={posixpath.basename(e.what)}", keyed=e.keyed),
+                )
+                for e in self.below(bases, lambda _: "", reach)
+            ]
 
         types = options.values.get("t", []) + options.long.get("--type", [])
         unrestricted = options.short.count("u") + len(options.long.get("--unrestricted", []))
@@ -974,13 +995,18 @@ class ExposureRules:
                 and (options.has("", "--no-ignore", "--no-ignore-vcs") or unrestricted >= 1),
             )
 
-        return out + self.below(
-            bases,
-            lambda n: (
-                f"Leave it out with `-- ':!{n}'`." if git else f"Leave it out with `-g '!{n}'`."
-            ),
-            reach_rg,
-        )
+        return out + [
+            replace(
+                e,
+                hint=_grep_hint(
+                    f"-- ':!{posixpath.basename(e.what)}'"
+                    if git
+                    else f"-g '!{posixpath.basename(e.what)}'",
+                    keyed=e.keyed,
+                ),
+            )
+            for e in self.below(bases, lambda _: "", reach_rg)
+        ]
 
     def find_reaches(self, starts: list[tuple[str, str]], tests: list[Arg]) -> tuple[str, ...]:
         """Sources that `find` would list. `starts` are pairs of the word and its path."""

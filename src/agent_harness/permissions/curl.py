@@ -63,6 +63,8 @@ _VALUES = {
     "D": "--dump-header",
     "d": "--data",
     "F": "--form",
+    "b": "--cookie",
+    "c": "--cookie-jar",
     "T": "--upload-file",
 }
 _DATA = {"--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--json"}
@@ -115,15 +117,16 @@ def is_redirected(line: str) -> bool:
     return bool(_REDIRECTS.search(line))
 
 
-def read_request(args: Sequence[Word]) -> Request | None:
-    """None if the arguments do not say what the command does."""
+def read_request(args: Sequence[Word], services: frozenset[str] = frozenset()) -> Request | None:
+    """None if the arguments do not say what the command does. `services` are the names of the
+    other containers on the isolated network of a container session. They count as local."""
     rest = list(args)
     flags: set[str] = set()
     hosts: dict[str, None] = {}
     ports: set[int] = set()
     writes: list[Word] = []
     method = None
-    local = body = upload = False
+    local = body = upload = cookies = False
     secure = literal = True
     while rest:
         arg = rest.pop(0)
@@ -138,7 +141,11 @@ def read_request(args: Sequence[Word]) -> Request | None:
             match = _URL.match(shown) if arg.value is not None else None
             if match is None:
                 return None
-            hosts[match[2].lower()] = None
+            host = match[2].lower()
+            if host.partition(":")[0] in services:
+                local = True
+                continue
+            hosts[host] = None
             secure = secure and match[1] == "https"
             continue
         if arg.value is None:
@@ -169,7 +176,7 @@ def read_request(args: Sequence[Word]) -> Request | None:
             return None
         known = target is None or target.value is not None
         literal = literal and known
-        if option in ("--output", "--dump-header"):
+        if option in ("--output", "--dump-header", "--cookie-jar"):
             if value in ("-", "/dev/null"):
                 continue
             if target is None:
@@ -184,6 +191,13 @@ def read_request(args: Sequence[Word]) -> Request | None:
             if target is None or not known:
                 return None
             upload = True
+        elif option == "--cookie":
+            if re.match(r"[\w.-]+=", value):
+                continue
+            # Without `=` it is the name of a file, which the rules for credential files have to see.
+            if target is None or not known or value == "-":
+                return None
+            cookies = True
         elif option in _BODY:
             if not _is_clear_body(option, value, known):
                 return None
@@ -209,7 +223,9 @@ def read_request(args: Sequence[Word]) -> Request | None:
         literal=literal,
         method=method,
         # `-G` puts the data into the address. For this machine that is still only a question to it.
-        sends=upload or (body and not (local and not hosts and "--get" in flags)),
+        sends=upload
+        or (cookies and bool(hosts))
+        or (body and not (local and not hosts and "--get" in flags)),
         follows="--location" in flags,
         writes=tuple(writes),
     )

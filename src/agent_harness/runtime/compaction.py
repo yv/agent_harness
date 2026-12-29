@@ -118,8 +118,9 @@ class CompactionMiddleware(SummarizationMiddleware):
         backend: Where inline images of removed messages are stored.
         settings: The strategy of the agent, already fitted to its model (`Compaction.fitted`).
         texts: The wording of the reminder, the summary request and the message afterwards.
-        history_dir: Where the logs are. The agent gets the real path of its own, and only after
-            a compaction; a mount for it would be described in the system prompt from the start.
+        history_dir: Where the logs are.
+        shown_dir: The same directory as the agent can name it. It gets the path of its own log,
+            and only after a compaction.
         stopping: Whether the guard ends the run at the next call. Its notice must not become
             a summary.
         emit: Receives the events `compaction_reminder`, `compaction` and `compaction_failed`.
@@ -136,6 +137,7 @@ class CompactionMiddleware(SummarizationMiddleware):
         settings: Compaction,
         texts: CompactionTexts,
         history_dir: Path,
+        shown_dir: str | None = None,
         stopping: Callable[[], bool] = lambda: False,
         emit: Callable[..., None] | None = None,
         compacted: Callable[[int, int], Any] | None = None,
@@ -156,7 +158,8 @@ class CompactionMiddleware(SummarizationMiddleware):
                 chars_per_token=3.3 if model._llm_type.startswith("anthropic-chat") else 4.0,
             ),
         )
-        self._media_prefix = str(history_dir / "media")
+        self._shown_dir = shown_dir or str(history_dir)
+        self._media_prefix = f"{self._shown_dir}/media"
         self.settings = settings
         self.texts = texts
         self.history_dir = history_dir
@@ -361,7 +364,7 @@ class CompactionMiddleware(SummarizationMiddleware):
         except OSError as exc:
             self._emit("error", error=f"cannot store the removed messages: {exc}")
             return None
-        return str(file)
+        return f"{self._shown_dir}/{file.name}"
 
 
 def _with_update(response: Any, update: dict[str, Any]) -> Any:

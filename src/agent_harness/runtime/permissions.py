@@ -29,6 +29,7 @@ from agent_harness.permissions import (
     NETWORK,
     OUTSIDE,
     REGISTRIES,
+    SEARCH_TOOLS,
     Classification,
     Decision,
     Effect,
@@ -346,14 +347,23 @@ class PermissionMiddleware(AgentMiddleware):
 
     def _in_workspace(self, request):
         """The call with an absolute path. deepagents' file tools take `src/a.py` as `/src/a.py`,
-        while the policy, and everybody else, takes it as a file of the workspace."""
+        while the policy, and everybody else, takes it as a file of the workspace. In a
+        container session every path is one of the container."""
         call = request.tool_call
         args = call.get("args") or {}
+        container = self.gate.scope.environment == "container"
         name = _PATH_ARGUMENT.get(call["name"])
+        if container and call["name"] in SEARCH_TOOLS:
+            name = "path"
         path = args.get(name) if name else None
         if call["name"] in FILE_WRITE_TOOLS:
             return request  # Checked and pinned to the resolved target in _mutation.
-        if not isinstance(path, str) or not path or path.startswith("/"):
+        if not isinstance(path, str) or not path or "\x00" in path:
+            return request
+        if container:
+            path = self.gate.tool_path(call["name"], path)
+            return request.override(tool_call={**call, "args": {**args, name: path}})
+        if path.startswith("/"):
             return request
         if path.startswith("~") and call["name"] != "read_file":
             return request
@@ -367,11 +377,12 @@ class PermissionMiddleware(AgentMiddleware):
         if not isinstance(path, str) or not path or "\x00" in path:
             return request, gate.check_mutation(tool, "")
         target = gate.mutation_path(tool, path)
-        # CompositeBackend routes this virtual namespace to the harness's handoff store.
-        if target == "/handoffs" or target.startswith("/handoffs/"):
-            return request, Verdict(Decision.REFUSE, reason="The handoff store is read-only")
+        # CompositeBackend routes these virtual namespaces to the harness's stores.
+        if gate.is_store(target):
+            return request, Verdict(Decision.REFUSE, reason="The harness's store is read-only")
         verdict = gate.check_mutation(tool, path, target=target)
-        args = {**call["args"], "file_path": target}
+        shown = gate.shown_path(target) if gate.scope.environment == "container" else target
+        args = {**call["args"], "file_path": shown}
         return request.override(tool_call={**call, "args": args}), verdict
 
     @staticmethod

@@ -14,7 +14,7 @@ from langgraph.config import get_config
 
 from agent_harness.bundle import Bundle, Uses
 from agent_harness.capabilities import NO_CAPABILITIES, Capabilities
-from agent_harness.models import ModelSet
+from agent_harness.models import ModelSet, shell_env
 from agent_harness.permissions import (
     EMPTY_SCOPE,
     NO_CREDENTIALS,
@@ -32,12 +32,15 @@ from agent_harness.permissions.credentials import (
     discover_workspace,
     named_credentials,
 )
+from agent_harness.permissions.registries import SettingsError
 from agent_harness.permissions.secrets import CredentialFilter
+from agent_harness.runtime.container import ContainerBackend, ContainerError
+from agent_harness.runtime.container_egress import ContainerEgress
 from agent_harness.runtime.observer import Observer
 from agent_harness.runtime.permissions import Approver, SessionMode
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.registries import LoginStore, Registries
-from agent_harness.runtime.sandbox import Sandbox, make_sandbox
+from agent_harness.runtime.sandbox import Limits, Sandbox, make_sandbox
 from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.runtime.toolchain import ToolchainInventory, discover_toolchains
 from agent_harness.trace import TraceRecorder, state_dir
@@ -96,13 +99,41 @@ def session_sandbox(
     read either; an interactive session may show them, as `cat` on them is allowed there.
     `path` is the `PATH` of its commands, if it is not that of the harness.
     """
-    if scope.environment == "container":
-        raise PolicyError(
-            "scope.environment is 'container', but no container execution backend is available yet"
-        )
     policy_files = [p for p in policy.protected if not os.path.isdir(p)]
     ws_scope = project_scope_file(cwd)
     scope_ro = (str(ws_scope),) if ws_scope.exists() else ()
+    if scope.environment == "container":
+        if network:
+            raise PolicyError(
+                "container sessions use network.mode and network.hosts instead of --network"
+            )
+        # Container mounts never inherit the host toolchain, credentials, or extra roots.
+        selected_configs = (scope.container.compose_file, scope.container.devcontainer)
+        config_paths = tuple(
+            os.path.abspath(Path(cwd) / name) for name in selected_configs if name is not None
+        )
+        limits = Limits(
+            workspace=os.path.realpath(cwd),
+            tmp="/tmp",
+            unreadable=(*policy_files, *credentials.paths),
+            read_only=(*policy.protected, *policy.configuration, *scope_ro, *config_paths),
+        )
+        egress = None
+        sandbox = None
+        try:
+            if scope.network.mode == "allowlist" and scope.network.hosts:
+                egress = ContainerEgress(session_registries(policy, cwd, shell_env(), scope=scope))
+            sandbox = ContainerBackend(scope, limits, egress=egress)
+            sandbox.start()
+        except BaseException as exc:
+            if sandbox is not None:
+                sandbox.close()
+            elif egress is not None:
+                egress.close()
+            if isinstance(exc, (ContainerError, OSError, SettingsError)):
+                raise PolicyError(f"container setup failed: {exc}") from exc
+            raise
+        return sandbox
     cache_dir = ""
     if scope.filesystem.cache_mode == "workspace":
         ws_key = hashlib.sha256(os.path.realpath(cwd).encode("utf-8")).hexdigest()[:16]

@@ -42,6 +42,8 @@ from agent_harness.permissions.curl import LOCAL_CURL, is_redirected, read_reque
 from agent_harness.permissions.effects import Effect, strictest
 from agent_harness.permissions.lookups import split_statements
 from agent_harness.permissions.plugins import merge, packaged_plugins
+from agent_harness.permissions.processes import spares_harness
+from agent_harness.permissions.psql import only_connects
 from agent_harness.permissions.remote import RemoteProgram, RemoteUse, together
 from agent_harness.permissions.scripts import (
     Look,
@@ -135,6 +137,9 @@ class Part:
     ephemeral: bool = False
     # Where it runs, if the line leaves only one possibility.
     directory: str = ""
+    # In a container session: what it is seen to do concerns only the container and the companions
+    # on its network.
+    enclosed: bool = False
 
     @property
     def rows(self) -> tuple[str, ...]:
@@ -421,6 +426,11 @@ class ClassifierConfig:
     hides_credentials: bool = False
     # The value supplied by the sandbox, in its own filesystem namespace.
     tmpdir: str | None = None
+    # The network of a container session: its loopback, the other containers by these names, and
+    # nothing else but the egress broker. None for commands that run on this machine.
+    services: frozenset[str] | None = None
+    # Where a container session has the workspace, besides its own path.
+    mounted_as: str = ""
 
 
 def classify(
@@ -649,6 +659,11 @@ _SQLITE_OPTIONS = frozenset(
     + ["-box", "-markdown", "-tabs", "-bail", "-batch"]
 )
 _TRANSPARENT_WRAPPERS = {"env", "time", "timeout", "nohup", "nice", "command"}
+# Options of `uv run` that bring in no package, file or directory of their own.
+_UV_ADDS_NOTHING = {"--frozen", "--locked", "--no-sync", "--offline", "--quiet", "-q"}
+_SETSID = {"unknown_options": ["-h", "--help", "-V", "--version"]}
+_JSON_TOOL_FLAGS = {"--sort-keys", "--no-ensure-ascii", "--json-lines", "--tab", "--no-indent"}
+_JSON_TOOL_FLAGS |= {"--compact"}
 _FIND_WRITES = {"-fprint", "-fprint0", "-fprintf", "-fls"}
 
 _SED_ADDRESS = r"(?:\d+|\$|/(?:[^/\\]|\\.)*/)"
@@ -1091,6 +1106,31 @@ class _Walker:
         if len(named) != 2:
             self._sequence(children, st, parts)
             return len(parts)
+        if operator == "&&":
+            # `a && b && c` parses left-associatively as `(a && b) && c`. Within the chain,
+            # each step only runs if every earlier step succeeded, so earlier assignments hold;
+            # after the chain, only assignments guaranteed before any short-circuit survive.
+            chain: list[SgNode] = []
+            cur = node
+            while cur.kind() == "list":
+                c_children = cur.children()
+                c_named = [c for c in c_children if c.is_named()]
+                c_op = next((c.kind() for c in c_children if c.kind() in ("&&", "||")), "&&")
+                if len(c_named) != 2 or c_op != "&&":
+                    break
+                chain.append(c_named[1])
+                cur = c_named[0]
+            chain.append(cur)
+            chain.reverse()
+            self._statement(chain[0], st, parts)
+            common = dict(st.vars)
+            last = len(parts)
+            for item in chain[1:]:
+                last = len(parts)
+                self._statement(item, st, parts)
+                common = {k: v for k, v in common.items() if st.vars.get(k) == v}
+            st.vars = common
+            return last
         before = st.dirs
         self._statement(named[0], st, parts)
         if operator == "||" and st.dirs != before:
@@ -1644,10 +1684,17 @@ class _Walker:
                 if dotted and fnmatch.fnmatchcase("..", component):
                     return None
         if value.startswith("/"):
-            return [posixpath.normpath(value)]
+            return [posixpath.normpath(self._unmounted(value))]
         if st.dirs is None:
             return None
         return [posixpath.normpath(posixpath.join(d, value)) for d in sorted(st.dirs)]
+
+    def _unmounted(self, path: str) -> str:
+        """The path here of one below the workspace's directory in the container."""
+        mount = self.config.mounted_as
+        if mount and (path == mount or path.startswith(mount + "/")):
+            return self.workspace + path[len(mount) :]
+        return path
 
     def _places(self, arg: Arg, st: _State) -> list[str] | None:
         """Like `_resolve`, for a path that is changed: where it leads through symbolic links. A
@@ -1666,7 +1713,8 @@ class _Walker:
                 out[path] = None
                 continue
             # With `..`, which behind a link is not where the text says.
-            full = self._through_new_links(posixpath.join(directory, value), itself)
+            joined = posixpath.join(directory, self._unmounted(value))
+            full = self._through_new_links(joined, itself)
             if self.config.zones is None:
                 out[posixpath.normpath(full)] = None
                 continue
@@ -1857,6 +1905,8 @@ class _Walker:
         if prefix_taint and (part.held or part.effect.rank < Effect.UNKNOWN.rank):
             rule = f"sets {prefix_taint} for the command"
             part = replace(part, effect=Effect.UNKNOWN, rule=rule, held=False, installs=False)
+        if prefix_taint or prefix_loads:
+            part = replace(part, enclosed=False)
         # A prefix on a special builtin can persist in a POSIX shell.
         for name in prefix_names:
             st.vars.pop(name, None)
@@ -2126,6 +2176,17 @@ class _Walker:
             return self._find(args, st, text)
         if name == "curl":
             return self._curl(args, st, text, stdin_args)
+        if name == "setsid" and self.config.services is not None:
+            part = self._wrapper("setsid", _SETSID, args, st, text, stdin_args)
+            # A server of the project, left running: the usual reason for `setsid`.
+            starts = part.effect == Effect.WRITE and _is_runner(part) and not part.installs
+            return replace(part, enclosed=True) if starts else part
+        if name == "pkill" and self.config.services is not None and not stdin_args:
+            if spares_harness(args):
+                return Part(text, Effect.UNKNOWN, "pkill in the container", enclosed=True)
+            return Part(text, Effect.UNKNOWN, "pkill may stop what keeps the container running")
+        if name == "psql":
+            return self._psql(args, text, stdin_args)
         if name == "ps":
             if not stdin_args and _ps_is_read(args):
                 return Part(text, Effect.READ, "ps")
@@ -2207,14 +2268,21 @@ class _Walker:
         program of the project could do as well. A package repository, only getting something: a
         lookup, which the gateway holds to that, also behind a redirect. Any other: `unknown`, and
         an answer is remembered for this host."""
-        request = None if stdin_args or is_redirected(self.source) else read_request(args)
+        services = self.config.services
+        request = (
+            None
+            if stdin_args or is_redirected(self.source)
+            else read_request(args, services or frozenset())
+        )
         # Without a name that says where it goes, an answer is for this command alone.
         self.key, self.once = "curl", True
         if request is None:
             return Part(text, Effect.UNKNOWN, "curl: the line does not show all that it does")
         if request.writes and self._locate(list(request.writes), st, written=True) != "temp":
             return Part(text, Effect.UNKNOWN, "curl writes a file outside /tmp")
-        if request.local and not request.hosts and not request.follows:
+        # In a container a redirect leads to the same network, or to the broker with its own list.
+        stays = not request.follows or services is not None
+        if request.local and not request.hosts and stays:
             self.key, self.once = LOCAL_CURL, False
             changes = request.writes or not request.only_gets
             effect = Effect.WRITE if changes else Effect.READ
@@ -2237,6 +2305,13 @@ class _Walker:
             hosts=request.hosts,
             gateway_read=gateway_read,
         )
+
+    def _psql(self, args: list[Arg], text: str, stdin_args: bool) -> Part:
+        services = self.config.services
+        script = self.stdin[1] if self.stdin is not None else None
+        if services is None or stdin_args or not only_connects(args, services, script):
+            return Part(text, Effect.UNKNOWN, "psql is not in the tables")
+        return Part(text, Effect.UNKNOWN, "psql uses a database server", enclosed=True)
 
     @staticmethod
     def _lookup(label: str, spec: dict, args: list[Arg], text: str, stdin_args: bool) -> Part:
@@ -2517,7 +2592,7 @@ class _Walker:
         inner = self._argv(rest[0], rest[1:], st, text, stdin_args=stdin_args)
         for name, directories in loaded.items():
             inner = self._with_loaded(inner, f"sets {name}", name, directories)
-        if label not in _TRANSPARENT_WRAPPERS and self.key:
+        if label not in _TRANSPARENT_WRAPPERS | {"setsid"} and self.key:
             self.key = f"{label} {self.key}"
         effect, rule, confined = inner.effect, f"{label}: {inner.rule}", inner.confined
         if spec.get("keep_unlisted") and not stdin_args:
@@ -2535,6 +2610,12 @@ class _Walker:
         if inner.script and label == "env" and args[0] is not rest[0] and args[0].is_option:
             # `env -i` would take away what the sandbox sets for scripts.
             effect, rule = Effect.UNKNOWN, f"{label} {args[0].value}: {inner.rule}"
+        before = {a.value for a in args[: len(args) - len(rest)]}
+        plain = label in ("timeout", "nohup", "setsid") or (
+            label == "uv run" and before <= _UV_ADDS_NOTHING
+        )
+        if not plain or tainted or loaded:
+            inner = replace(inner, enclosed=False)
         remote = inner.remote
         if remote is not None and effect.rank >= Effect.UNKNOWN.rank and effect != inner.effect:
             remote = replace(remote, effect=strictest(remote.effect, effect))
@@ -2619,6 +2700,10 @@ class _Walker:
             if module == "pip" and len(rest) > 2 and rest[2].value in _PIP_LOOKS:
                 self.key, self.once = f"pip {rest[2].value.lstrip('-')}", False
                 return Part(text, Effect.WRITE, f"runner: {name} -m pip {rest[2].value}")
+            if module == "json.tool" and self.config.services is not None:
+                part = self._json_tool(name, rest[2:], st, text)
+                if part is not None:
+                    return part
             if module in spec["modules"]:
                 return Part(text, Effect.WRITE, f"runner: {name} -m {module}")
             found = self._finds(module.split(".")[0], st) if module else None
@@ -2633,6 +2718,21 @@ class _Walker:
         if not first.glob and self._all_temp([first], st):
             return Part(text, Effect.UNKNOWN, f"runner: {name} FILE below /tmp", held=True)
         return Part(text, Effect.UNKNOWN, f"{name}: file is not a literal path in the workspace")
+
+    def _json_tool(self, name: str, args: list[Arg], st: _State, text: str) -> Part | None:
+        """`python -m json.tool` that only prints: a second file name is where it writes."""
+        look = self.config.look
+        files = [a for a in args if a.value not in _JSON_TOOL_FLAGS]
+        if look is None or st.dirs is None or len(files) > 1:
+            return None
+        if any(a.value is None or a.glob or a.is_option for a in files):
+            return None
+        # `-m` looks in the current directory first.
+        if any(look.shadowed(d, ("json",)) for d in st.dirs) or self.python_path:
+            return None
+        if self._script_reads(tuple(known(a.value) for a in files if a.value != "-"), st):
+            return None
+        return Part(text, Effect.READ, f"{name} -m json.tool")
 
     def _venv_problem(self, args: list[Arg], st: _State) -> str | None:
         """Why `python -m venv` may do more than make an environment here or below /tmp."""
@@ -2694,8 +2794,9 @@ class _Walker:
         look = self.config.look
 
         def unknown(reason: str) -> Part:
-            return Part(text, Effect.UNKNOWN, f"{rule}, {reason}")
+            return Part(text, Effect.UNKNOWN, f"{rule}, {reason}", enclosed=client)
 
+        client = False
         if look is None:
             return Part(text, Effect.UNKNOWN, rule)
         where = name if self.stdin else rule.removesuffix(": inline code")
@@ -2727,6 +2828,9 @@ class _Walker:
         harm = self._harm(script, where, st, text)
         if harm is not None:
             return harm
+        if script.client and self.config.services:
+            # Here too the credential files that it names have to be noted.
+            client = self._script_reads(script.reads, st) is None
         if name == "node" and any(a.may_expand_to_option or a.is_option for a in args):
             return unknown("an argument may be an option")
         if st.dirs is None:
@@ -2769,6 +2873,7 @@ class _Walker:
             needs_writing=self._need_writing(script.databases, st),
             unnamed_file=self.unnamed_file,
             held=bool(temporary) and effect == Effect.UNKNOWN,
+            enclosed=client,
         )
 
     def _harm(self, script: Script, where: str, st: _State, text: str) -> Part | None:

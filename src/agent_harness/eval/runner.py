@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -12,7 +14,9 @@ from agent_harness.acp.server import base_meta
 from agent_harness.bundle import Bundle
 from agent_harness.eval import store
 from agent_harness.eval.suites.loc import HEADLINE, LocSuite
+from agent_harness.eval.workspace import container_workspace, task_resource
 from agent_harness.models import ModelSet
+from agent_harness.permissions.scope import Scope, ScopeError, load_scope
 from agent_harness.runtime import HarnessContext
 from agent_harness.trace import TraceRecorder
 
@@ -23,7 +27,11 @@ class Suite(Protocol):
     def task_ids(self, split: str) -> list[str]: ...
 
     async def run_task(
-        self, task_id: str, repeat: int, make_ctx, directory: Path
+        self,
+        task_id: str,
+        repeat: int,
+        make_ctx: Callable[[Path], AbstractAsyncContextManager[HarnessContext]],
+        directory: Path,
     ) -> dict[str, Any]: ...
 
     def aggregate(self, results: list[dict[str, Any]]) -> dict[str, Any]: ...
@@ -43,6 +51,7 @@ async def run_suite(
     *,
     repeats: int = 1,
     parallel: int = 4,
+    container_scope: Scope | None = None,
     log=lambda line: print(line, file=sys.stderr, flush=True),
 ) -> dict[str, Any]:
     """Run every task not already finished in `run_dir`, then write scores and summary."""
@@ -52,8 +61,20 @@ async def run_suite(
         base_meta={**base_meta(bundle), "run": run_dir.name},
     )
 
-    def make_ctx(cwd: Path) -> HarnessContext:
-        return HarnessContext(bundle=bundle, models=models, cwd=cwd, recorder=recorder)
+    @asynccontextmanager
+    async def make_ctx(cwd: Path) -> AsyncIterator[HarnessContext]:
+        if container_scope is None:
+            yield HarnessContext(bundle=bundle, models=models, cwd=cwd, recorder=recorder)
+        else:
+            async with task_resource(container_workspace(cwd, container_scope)) as (copy, sandbox):
+                yield HarnessContext(
+                    bundle=bundle,
+                    models=models,
+                    cwd=copy,
+                    recorder=recorder,
+                    scope=container_scope,
+                    sandbox=sandbox,
+                )
 
     jobs = [(task_id, repeat) for repeat in range(repeats) for task_id in task_ids]
     pending = [job for job in jobs if not (store.task_dir(run_dir, *job) / "result.json").is_file()]
@@ -83,7 +104,9 @@ async def run_suite(
         )
 
     try:
-        await asyncio.gather(*(one(*job) for job in pending))
+        async with asyncio.TaskGroup() as tasks:
+            for job in pending:
+                tasks.create_task(one(*job))
     finally:
         recorder.close()
 
@@ -98,6 +121,11 @@ async def run_suite(
 async def eval_command(bundle: Bundle, args: Any, role_models: dict[str, str]) -> int:
     suite: Suite = SUITES[args.suite]()
     root = Path(args.experiments).expanduser().resolve()
+    container_options = {
+        key: value
+        for key in ("image", "runtime")
+        if (value := getattr(args, f"container_{key}", None)) is not None
+    }
 
     if args.resume:
         run_dir = Path(args.resume).expanduser().resolve()
@@ -113,6 +141,12 @@ async def eval_command(bundle: Bundle, args: Any, role_models: dict[str, str]) -
         task_ids, repeats = config["task_ids"], config["repeats"]
         profile = bundle.profile(config["profile"])
         role_models = config["role_models"]
+        recorded_options = config.get("container", {})
+        comparison = {"runtime": "auto", **recorded_options} if recorded_options else {}
+        if any(comparison.get(key) != value for key, value in container_options.items()):
+            print("harness: container options must match the resumed run", file=sys.stderr)
+            return 2
+        container_options = recorded_options
     else:
         if args.tasks:
             task_ids = [t.strip() for t in args.tasks.split(",") if t.strip()]
@@ -120,6 +154,19 @@ async def eval_command(bundle: Bundle, args: Any, role_models: dict[str, str]) -
             task_ids = suite.task_ids(args.split)[: args.limit]
         repeats = args.repeats
         profile = bundle.profile(args.profile)
+
+    if container_options and "image" not in container_options:
+        print("harness: --container-runtime requires --container-image", file=sys.stderr)
+        return 2
+    container_scope = None
+    if container_options:
+        try:
+            container_scope = load_scope(
+                Path.cwd(), include_workspace_file=False, container_override=container_options
+            )
+        except ScopeError as exc:
+            print(f"harness: permission scope: {exc}", file=sys.stderr)
+            return 2
 
     models = ModelSet(bundle, profile, role_models=role_models)
     missing = models.missing_api_keys()
@@ -140,12 +187,20 @@ async def eval_command(bundle: Bundle, args: Any, role_models: dict[str, str]) -
                 "models": models.describe(),
                 "task_ids": task_ids,
                 "repeats": repeats,
+                **({"container": container_options} if container_options else {}),
             },
         )
     print(f"{len(task_ids)} task(s) x {repeats} -> {run_dir}", file=sys.stderr)
 
     scores = await run_suite(
-        suite, bundle, models, run_dir, task_ids, repeats=repeats, parallel=args.parallel
+        suite,
+        bundle,
+        models,
+        run_dir,
+        task_ids,
+        repeats=repeats,
+        parallel=args.parallel,
+        container_scope=container_scope,
     )
     overall = scores["overall"]
     print(f"\n{suite.name} {profile.name}: {overall['tasks']} scored task(s)")
@@ -157,4 +212,10 @@ async def eval_command(bundle: Bundle, args: Any, role_models: dict[str, str]) -
     )
     print(f"  outcomes       {overall['categories']}")
     print(f"\n{run_dir / 'summary.md'}")
+    if (
+        container_scope is not None
+        and not overall["tasks"]
+        and overall["categories"].get("infrastructure")
+    ):
+        return 2
     return 0

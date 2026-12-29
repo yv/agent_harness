@@ -51,6 +51,8 @@ def test_shell_tmpdir_uses_the_path_seen_by_the_command(tmp_path, backend):
         'cp fixture "${TMPDIR}/copy"',
         'D="$TMPDIR/foo"; rm -rf "$D"',
         'D=$TMPDIR/foo; rm -rf "${D}"',
+        'COOKIE="$TMPDIR/pp-cookies.txt" && rm -f "$COOKIE"',
+        'cd . && COOKIE="$TMPDIR/pp-cookies.txt" && rm -f "$COOKIE"',
         'rm -rf "$TMPDIR/foo/"*',
     ):
         verdict = session.check(command)
@@ -76,6 +78,8 @@ def test_unquoted_simple_temporary_path_alias(tmp_path):
     "command",
     [
         'D=/ws/src; false && D="$TMPDIR/foo"; rm -rf "$D"',
+        'D=/ws/src; false && D="$TMPDIR/foo" && true; rm -rf "$D"',
+        'D=/ws/src; true && D="$TMPDIR/foo" && false || rm -rf "$D"',
         'D=/ws/src; { D="$TMPDIR/foo"; } | cat; rm -rf "$D"',
         'D=/ws/src; D="$TMPDIR/foo" & rm -rf "$D"',
         'D=/ws/src; (D="$TMPDIR/foo"); rm -rf "$D"',

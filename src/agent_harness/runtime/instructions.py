@@ -35,7 +35,11 @@ def find_instructions(cwd: Path, gate: Gate) -> list[tuple[Path, str]]:
     root = _repository(cwd)
     directories = [d for d in (cwd, *cwd.parents) if d.is_relative_to(root)]
     found = []
-    repo_gate = replace(gate, internal_read_roots=(*gate.internal_read_roots, str(root)))
+    # The harness reads them on this machine, also for a session in a container.
+    scope = replace(gate.scope, environment="local")
+    repo_gate = replace(
+        gate, scope=scope, internal_read_roots=(*gate.internal_read_roots, str(root))
+    )
     for directory in reversed(directories):
         candidates = (directory / name for name in FILE_NAMES)
         file = next((f for f in candidates if f.is_file()), None)
@@ -59,8 +63,9 @@ def project_instructions(template: str, cwd: Path, gate: Gate) -> str:
     left = MAX_CHARS
     sections: list[str] = []
     for file, text in reversed(find_instructions(cwd, gate)):
+        name = gate.scope.shown_path(file, cwd.resolve())
         if len(text) > left:
-            text = text[:left] + f"\n[Cut here. Read the rest in `{file}`.]"
+            text = text[:left] + f"\n[Cut here. Read the rest in `{name}`.]"
         left = max(left - len(text), 0)
-        sections.insert(0, f'<project_instructions path="{file}">\n{text}\n</project_instructions>')
+        sections.insert(0, f'<project_instructions path="{name}">\n{text}\n</project_instructions>')
     return render(template, files="\n\n".join(sections)) if sections else ""

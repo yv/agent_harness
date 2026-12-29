@@ -1,8 +1,8 @@
 """Declarative, user-authored permission scope for agent sessions.
 
 A scope file (`scope.yaml`) states in plain, readable YAML what an agent is allowed to work
-with: execution environment, filesystem roots and cache strategy, network host allowlist/denylist,
-and remote service boundaries (GitHub, Hugging Face, Kubernetes, AWS).
+with: execution environment and container configuration, filesystem roots and cache strategy,
+network host allowlist/denylist, and remote service boundaries (GitHub, Hugging Face, Kubernetes, AWS).
 
 Layering (strictest ceiling wins):
 1. Governance scope (`$AGENT_HARNESS_GOVERNANCE_SCOPE` or `/etc/agent-harness/scope.yaml`):
@@ -22,8 +22,9 @@ import os
 import re
 import shlex
 import subprocess
-from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 import yaml
@@ -37,9 +38,15 @@ SCHEMA_VERSION = 1
 ENVIRONMENTS = ("local", "container")
 CACHE_MODES = ("session", "workspace", "tool_scoped")
 NETWORK_MODES = ("closed", "allowlist")
+CONTAINER_RUNTIMES = ("auto", "docker", "podman")
+_CONTAINER_SELECTORS = ("image", "compose_file", "devcontainer")
+_CONTAINER_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
+_CONTAINER_IMAGE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_./:@-]*")
+_CONTAINER_MEMORY = re.compile(r"[1-9][0-9]{0,18}[bkmg]?")
 
 _HOST_EXACT = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
 _HOST_DENY = re.compile(r"(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+")
+_HTTP_METHOD = re.compile("[!#$%&'*+.^_`|~0-9A-Z-]+")
 _REPO_PATTERN = re.compile(r"[\w.*-]+/[\w.*-]+")
 _GITHUB_SSH = re.compile(r"^(?:ssh://)?git@github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 _GITHUB_HTTPS = re.compile(r"^https?://(?:[^/@]+@)?github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
@@ -228,11 +235,49 @@ class FilesystemScope:
 
 
 @dataclass(frozen=True)
+class NetworkHostRule:
+    """Optional restrictions for an already allowed host."""
+
+    methods: tuple[str, ...] | None = None
+    paths: tuple[str, ...] | None = None
+
+    def permits(self, method: str, path: str) -> bool:
+        """Check an HTTP method and an already-decoded origin path."""
+        return (self.methods is None or method in self.methods) and (
+            self.paths is None or any(_within_path_prefix(path, prefix) for prefix in self.paths)
+        )
+
+
+@dataclass(frozen=True)
 class NetworkScope:
     mode: str = "closed"
     hosts: tuple[str, ...] = ()
     deny_hosts: tuple[str, ...] = ()
     governance_deny_hosts: tuple[str, ...] = ()
+    rules: Mapping[str, NetworkHostRule] = field(default_factory=dict, hash=False)
+
+
+@dataclass(frozen=True)
+class ContainerLimits:
+    memory: str = "4g"
+    cpus: float = 2.0
+    pids: int = 512
+    wall_seconds: int = 3600
+
+
+# `~` for whoever runs commands in the container.
+CONTAINER_HOME = "/tmp/harness-home"
+
+
+@dataclass(frozen=True)
+class ContainerScope:
+    runtime: str = "auto"
+    image: str | None = None
+    compose_file: str | None = None
+    devcontainer: str | None = None
+    service: str | None = None
+    workdir: str = "/workspace"
+    limits: ContainerLimits = field(default_factory=ContainerLimits)
 
 
 @dataclass(frozen=True)
@@ -289,6 +334,25 @@ class Scope:
     sources: tuple[str, ...] = ()
     hash: str = ""
     governance_enforced: bool = False
+    container: ContainerScope = field(default_factory=ContainerScope)
+
+    def checkout_path(self, path: str) -> str:
+        """A path below the workspace's directory in the container, relative to the workspace.
+        Any other path, and every path of a local session, stays as it is."""
+        if self.environment != "container":
+            return path
+        workdir = os.path.normpath(self.container.workdir)
+        if path != workdir and not path.startswith(workdir + "/"):
+            return path
+        # With the dot, what follows is not taken for a home directory or an absolute path.
+        return "." + path[len(workdir) :]
+
+    def shown_path(self, path: str | Path, workspace: str | Path) -> str:
+        """How the agent is told a path on this machine: in a container session, one in the
+        workspace is named by where the container has it."""
+        if self.environment != "container" or not Path(path).is_relative_to(workspace):
+            return str(path)
+        return str(PurePosixPath(self.container.workdir, Path(path).relative_to(workspace)))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -298,11 +362,30 @@ class Scope:
             "sources": list(self.sources),
             "governance_enforced": self.governance_enforced,
             "environment": self.environment,
+            **(
+                {"container": asdict(self.container)}
+                if self.environment == "container" or self.container != ContainerScope()
+                else {}
+            ),
             "filesystem": asdict(self.filesystem),
             "network": {
                 "mode": self.network.mode,
                 "hosts": list(self.network.hosts),
                 "deny_hosts": list(self.network.deny_hosts),
+                **(
+                    {
+                        "rules": {
+                            host: {
+                                field: list(values)
+                                for field, values in asdict(rule).items()
+                                if values is not None
+                            }
+                            for host, rule in self.network.rules.items()
+                        }
+                    }
+                    if self.network.rules
+                    else {}
+                ),
             },
             "services": {
                 "github": {
@@ -371,12 +454,14 @@ class _Layer:
 
     source: str
     environment: str | None = None
+    container: dict[str, Any] | None = None
     read_roots: tuple[str, ...] | None = None
     write_roots: tuple[str, ...] | None = None
     cache_mode: str | None = None
     network_mode: str | None = None
     hosts: tuple[str, ...] | None = None
     deny_hosts: tuple[str, ...] = ()
+    network_rules: dict[str, NetworkHostRule] = field(default_factory=dict)
     github: dict[str, Any] | None = None
     huggingface: dict[str, Any] | None = None
     kubernetes: dict[str, Any] | None = None
@@ -400,7 +485,7 @@ def _check_keys(where: str, data: Any, allowed: set[str]) -> dict[str, Any]:
         raise ScopeError(f"{where}: must be a mapping")
     extra = set(data) - allowed
     if extra:
-        raise ScopeError(f"{where}: unknown keys {sorted(extra)}")
+        raise ScopeError(f"{where}: unknown keys {sorted(extra, key=str)}")
     return data
 
 
@@ -441,6 +526,51 @@ def _validate_hosts(where: str, raw: Any, *, allow_wildcard: bool) -> tuple[str,
     return hosts
 
 
+def _within_path_prefix(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix.rstrip("/") + "/")
+
+
+def _parse_network_rules(where: str, raw: Any) -> dict[str, NetworkHostRule]:
+    if not isinstance(raw, dict):
+        raise ScopeError(f"{where}: must be a mapping of exact hostnames to rules")
+    rules: dict[str, NetworkHostRule] = {}
+    for key, raw_rule in raw.items():
+        if not isinstance(key, str) or not _HOST_EXACT.fullmatch(key.lower()):
+            raise ScopeError(f"{where}: {key!r} is not a valid exact hostname")
+        host = key.lower()
+        label = f"{where}.{host}"
+        if host in rules:
+            raise ScopeError(f"{label}: duplicate hostname")
+        rule = _check_keys(label, raw_rule, {"methods", "paths"})
+        methods = paths = None
+        if "methods" in rule:
+            if rule["methods"] is None:
+                raise ScopeError(f"{label}.methods: must be a list of HTTP method names")
+            names = _string_list(f"{label}.methods", rule["methods"])
+            if any(
+                not name.isascii() or not _HTTP_METHOD.fullmatch(name.upper()) for name in names
+            ):
+                raise ScopeError(f"{label}.methods: must contain only HTTP method names")
+            methods = tuple(dict.fromkeys(name.upper() for name in names))
+        if "paths" in rule:
+            if rule["paths"] is None:
+                raise ScopeError(f"{label}.paths: must be a list of absolute path prefixes")
+            prefixes = _string_list(f"{label}.paths", rule["paths"])
+            for path in prefixes:
+                if (
+                    not path.startswith("/")
+                    or "//" in path
+                    or any(char in "?#%\\" or ord(char) < 32 or ord(char) == 127 for char in path)
+                    or any(segment in (".", "..") for segment in path.split("/"))
+                ):
+                    raise ScopeError(
+                        f"{label}.paths: {path!r} is not a canonical origin path prefix"
+                    )
+            paths = tuple(dict.fromkeys(prefix.rstrip("/") or "/" for prefix in prefixes))
+        rules[host] = NetworkHostRule(methods=methods, paths=paths)
+    return rules
+
+
 def _validate_repos(where: str, raw: Any) -> tuple[str, ...]:
     repos = tuple(r.lower() for r in _string_list(where, raw))
     for repo in repos:
@@ -460,10 +590,71 @@ def _parse_repo_service(where: str, raw: Any) -> dict[str, Any]:
     return parsed
 
 
+def _container_path(where: str, value: Any, *, absolute: bool) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or any(char in ",:" or ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise ScopeError(
+            f"{where}: must be a non-empty path without commas, colons or control characters"
+        )
+    path = PurePosixPath("/" + value.lstrip("/") if value.startswith("/") else value)
+    if path.is_absolute() != absolute or ".." in path.parts or len(path.parts) <= int(absolute):
+        requirement = "an absolute container path" if absolute else "a workspace-relative file path"
+        raise ScopeError(f"{where}: must be {requirement}")
+    return str(path)
+
+
+def _parse_container(where: str, raw: Any) -> dict[str, Any]:
+    data = _check_keys(
+        where,
+        raw,
+        {"runtime", "image", "compose_file", "devcontainer", "service", "workdir", "limits"},
+    )
+    if sum(key in data for key in _CONTAINER_SELECTORS) > 1:
+        raise ScopeError(f"{where}: specify only one of image, compose_file or devcontainer")
+    if "image" in data and "service" in data:
+        raise ScopeError(f"{where}.service: cannot be used with an image")
+
+    parsed = dict(data)
+    if "runtime" in data and data["runtime"] not in CONTAINER_RUNTIMES:
+        raise ScopeError(f"{where}.runtime: must be one of {CONTAINER_RUNTIMES}")
+    for key, pattern in (("image", _CONTAINER_IMAGE), ("service", _CONTAINER_NAME)):
+        if key in data and (not isinstance(data[key], str) or not pattern.fullmatch(data[key])):
+            raise ScopeError(f"{where}.{key}: must be a valid container {key} name")
+    for key in ("compose_file", "devcontainer", "workdir"):
+        if key in data:
+            parsed[key] = _container_path(f"{where}.{key}", data[key], absolute=key == "workdir")
+
+    if "limits" in data:
+        label = f"{where}.limits"
+        limits = _check_keys(label, data["limits"], {"memory", "cpus", "pids", "wall_seconds"})
+        if "memory" in limits:
+            memory = limits["memory"]
+            if (
+                not isinstance(memory, str)
+                or not _CONTAINER_MEMORY.fullmatch(memory.lower())
+                or _memory_bytes(memory.lower()) > 2**63 - 1
+            ):
+                raise ScopeError(f"{label}.memory: must be a positive size such as '512m' or '4g'")
+            limits = {**limits, "memory": memory.lower()}
+        if "cpus" in limits:
+            cpus = limits["cpus"]
+            if type(cpus) not in (int, float) or not 0 < cpus <= 1_000_000:
+                raise ScopeError(f"{label}.cpus: must be a positive finite number")
+            limits = {**limits, "cpus": float(cpus)}
+        for key in ("pids", "wall_seconds"):
+            if key in limits and (type(limits[key]) is not int or not 0 < limits[key] <= 2**31 - 1):
+                raise ScopeError(f"{label}.{key}: must be a positive integer")
+        parsed["limits"] = limits
+    return parsed
+
+
 def _parse_section(
     where: str, data: dict[str, Any], *, base: Path | None = None, allow_schema: bool = False
 ) -> _Layer:
-    allowed = {"environment", "filesystem", "network", "services"}
+    allowed = {"environment", "container", "filesystem", "network", "services"}
     if allow_schema:
         allowed |= {"schema", "projects"}
     _check_keys(where, data, allowed)
@@ -474,6 +665,9 @@ def _parse_section(
     if environment is not None and environment not in ENVIRONMENTS:
         raise ScopeError(f"{where}.environment: must be one of {ENVIRONMENTS}, got {environment!r}")
 
+    container = (
+        _parse_container(f"{where}.container", data["container"]) if "container" in data else None
+    )
     read_roots = write_roots = None
     cache_mode = None
     if "filesystem" in data and data["filesystem"] is not None:
@@ -498,8 +692,11 @@ def _parse_section(
     network_mode = None
     hosts = None
     deny_hosts: tuple[str, ...] = ()
+    network_rules: dict[str, NetworkHostRule] = {}
     if "network" in data and data["network"] is not None:
-        net = _check_keys(f"{where}.network", data["network"], {"mode", "hosts", "deny_hosts"})
+        net = _check_keys(
+            f"{where}.network", data["network"], {"mode", "hosts", "deny_hosts", "rules"}
+        )
         if "mode" in net:
             network_mode = net["mode"]
             if network_mode not in NETWORK_MODES:
@@ -512,6 +709,8 @@ def _parse_section(
             deny_hosts = _validate_hosts(
                 f"{where}.network.deny_hosts", net["deny_hosts"], allow_wildcard=True
             )
+        if "rules" in net:
+            network_rules = _parse_network_rules(f"{where}.network.rules", net["rules"])
 
     github = huggingface = kubernetes = aws = None
     if "services" in data and data["services"] is not None:
@@ -557,12 +756,14 @@ def _parse_section(
     return _Layer(
         source=where,
         environment=environment,
+        container=container,
         read_roots=read_roots,
         write_roots=write_roots,
         cache_mode=cache_mode,
         network_mode=network_mode,
         hosts=hosts,
         deny_hosts=deny_hosts,
+        network_rules=network_rules,
         github=github,
         huggingface=huggingface,
         kubernetes=kubernetes,
@@ -620,6 +821,34 @@ def _intersect_patterns(allowed: tuple[str, ...], requested: tuple[str, ...]) ->
     return tuple(dict.fromkeys(out))
 
 
+def _merge_network_rules(
+    current: Mapping[str, NetworkHostRule],
+    layer: Mapping[str, NetworkHostRule],
+    *,
+    narrow: bool,
+) -> Mapping[str, NetworkHostRule]:
+    if not layer:
+        return current
+    merged = dict(current)
+    for host, rule in layer.items():
+        existing = current.get(host, NetworkHostRule())
+        methods = rule.methods if rule.methods is not None else existing.methods
+        paths = rule.paths if rule.paths is not None else existing.paths
+        if narrow and existing.methods is not None and rule.methods is not None:
+            methods = tuple(method for method in rule.methods if method in existing.methods)
+        if narrow and existing.paths is not None and rule.paths is not None:
+            paths = tuple(
+                dict.fromkeys(
+                    prefix
+                    for prefix in (*existing.paths, *rule.paths)
+                    if any(_within_path_prefix(prefix, old) for old in existing.paths)
+                    and any(_within_path_prefix(prefix, new) for new in rule.paths)
+                )
+            )
+        merged[host] = NetworkHostRule(methods=methods, paths=paths)
+    return merged
+
+
 def _override_repo_service(
     current: RepoServiceScope, layer: dict[str, Any] | None
 ) -> RepoServiceScope:
@@ -666,6 +895,74 @@ def _narrow_repo_service(
     )
 
 
+def _override_container(current: ContainerScope, config: dict[str, Any] | None) -> ContainerScope:
+    if config is None:
+        return current
+    settings = {key: value for key, value in config.items() if key != "limits"}
+    if any(key in settings for key in _CONTAINER_SELECTORS):
+        chosen = next(key for key in _CONTAINER_SELECTORS if key in settings)
+        if settings[chosen] != getattr(current, chosen):
+            settings.setdefault("service", None)
+        for key in _CONTAINER_SELECTORS:
+            if key != chosen:
+                settings[key] = None
+    return replace(current, **settings, limits=replace(current.limits, **config.get("limits", {})))
+
+
+def _memory_bytes(value: str) -> int:
+    if value[-1].isdigit():
+        return int(value)
+    shifts = {"b": 0, "k": 10, "m": 20, "g": 30}
+    return int(value[:-1]) << shifts[value[-1]]
+
+
+def _narrow_container(
+    current: ContainerScope, layer: _Layer, *, governance: bool
+) -> ContainerScope:
+    if layer.container is None:
+        return current
+    settings = {key: value for key, value in layer.container.items() if key != "limits"}
+    for key, value in settings.items():
+        existing = getattr(current, key)
+        if value == existing:
+            continue
+        if not governance:
+            raise ScopeError(
+                f"{layer.source}.container.{key}: workspace scope cannot select or change this setting"
+            )
+        if key == "runtime" and value == "auto":
+            continue
+        if existing is not None and (key, existing) != ("runtime", "auto") and key != "workdir":
+            raise ScopeError(
+                f"{layer.source}.container.{key}: conflicts with the configured container"
+            )
+        if key in _CONTAINER_SELECTORS and any(
+            getattr(current, other) is not None for other in _CONTAINER_SELECTORS if other != key
+        ):
+            raise ScopeError(
+                f"{layer.source}.container.{key}: conflicts with the configured container source"
+            )
+        current = replace(current, **{key: value})
+    raw_limits = layer.container.get("limits", {})
+    limits = {
+        key: min(
+            getattr(current.limits, key), value, key=_memory_bytes if key == "memory" else None
+        )
+        for key, value in raw_limits.items()
+    }
+    return replace(current, limits=replace(current.limits, **limits))
+
+
+def _validate_effective_scope(scope: Scope) -> None:
+    if scope.network.rules and scope.environment != "container":
+        raise ScopeError("network.rules requires environment: container")
+    config = scope.container
+    if config.service is not None and config.compose_file is None and config.devcontainer is None:
+        raise ScopeError(
+            "container.service requires container.compose_file or container.devcontainer"
+        )
+
+
 def _apply_override(scope: Scope, layer: _Layer) -> Scope:
     """Apply a trusted user layer (base or per-project) on top of `scope`."""
     environment = layer.environment if layer.environment is not None else scope.environment
@@ -691,6 +988,7 @@ def _apply_override(scope: Scope, layer: _Layer) -> Scope:
         hosts=hosts,
         deny_hosts=deny_hosts,
         governance_deny_hosts=scope.network.governance_deny_hosts,
+        rules=_merge_network_rules(scope.network.rules, layer.network_rules, narrow=False),
     )
 
     github = _override_repo_service(scope.services.github, layer.github)
@@ -729,6 +1027,7 @@ def _apply_override(scope: Scope, layer: _Layer) -> Scope:
         services=ServicesScope(github=github, huggingface=huggingface, kubernetes=k8s, aws=aws),
         sources=(*scope.sources, layer.source),
         governance_enforced=scope.governance_enforced,
+        container=_override_container(scope.container, layer.container),
     )
 
 
@@ -771,6 +1070,7 @@ def _apply_narrow(scope: Scope, layer: _Layer, *, governance: bool) -> Scope:
         hosts=hosts,
         deny_hosts=deny_hosts,
         governance_deny_hosts=gov_deny,
+        rules=_merge_network_rules(scope.network.rules, layer.network_rules, narrow=True),
     )
 
     github = _narrow_repo_service(scope.services.github, layer.github, governance=governance)
@@ -856,6 +1156,7 @@ def _apply_narrow(scope: Scope, layer: _Layer, *, governance: bool) -> Scope:
         services=ServicesScope(github=github, huggingface=huggingface, kubernetes=k8s, aws=aws),
         sources=(*scope.sources, layer.source),
         governance_enforced=scope.governance_enforced or governance,
+        container=_narrow_container(scope.container, layer, governance=governance),
     )
 
 
@@ -864,16 +1165,7 @@ def _stamp(scope: Scope) -> Scope:
         return EMPTY_SCOPE
     payload = json.dumps(scope.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()[:16]
-    return Scope(
-        configured=scope.configured,
-        environment=scope.environment,
-        filesystem=scope.filesystem,
-        network=scope.network,
-        services=scope.services,
-        sources=scope.sources,
-        hash=digest,
-        governance_enforced=scope.governance_enforced,
-    )
+    return replace(scope, hash=digest)
 
 
 def load_scope(
@@ -882,8 +1174,9 @@ def load_scope(
     user_file: Path | None = None,
     governance_file: Path | None = None,
     include_workspace_file: bool = True,
+    container_override: dict[str, Any] | None = None,
 ) -> Scope:
-    """Load and compose governance, user (plus matching project override), and workspace scopes."""
+    """Load the effective scope, applying CLI container settings at the trusted user layer."""
     ws = str(Path(workspace).expanduser())
     scope = EMPTY_SCOPE
 
@@ -898,6 +1191,15 @@ def load_scope(
                 _, proj_layer = matched
                 scope = _apply_override(scope, proj_layer)
 
+    if container_override is not None:
+        cli_layer = _parse_section(
+            "command line", {"environment": "container", "container": container_override}
+        )
+        scope = _apply_override(scope, cli_layer)
+
+    trusted_read_roots = scope.filesystem.read_roots
+    trusted_cache_mode = scope.filesystem.cache_mode
+    workspace_layer = None
     if include_workspace_file:
         ws_file = project_scope_file(ws)
         if ws_file.is_file():
@@ -905,22 +1207,47 @@ def load_scope(
             if "projects" in ws_data:
                 raise ScopeError(f"{ws_file}: workspace scope files cannot define 'projects'")
             if ws_data:
-                ws_layer = _parse_section(
+                workspace_layer = _parse_section(
                     f"workspace:{ws_file}", ws_data, base=Path(ws), allow_schema=True
                 )
-                scope = _apply_narrow(scope, ws_layer, governance=False)
+                scope = _apply_narrow(scope, workspace_layer, governance=False)
 
+    governance_layers = []
     gov_path = governance_file if governance_file is not None else governance_scope_file()
     if gov_path.is_file():
         gov_data = _read_yaml(gov_path)
         if gov_data:
-            gov_layer = _parse_section(f"governance:{gov_path}", gov_data, allow_schema=True)
-            scope = _apply_narrow(scope, gov_layer, governance=True)
+            governance_layers.append(
+                _parse_section(f"governance:{gov_path}", gov_data, allow_schema=True)
+            )
             matched = _select_project_layer(gov_path, gov_data, ws)
             if matched is not None:
-                _, gov_proj = matched
-                scope = _apply_narrow(scope, gov_proj, governance=True)
+                governance_layers.append(matched[1])
 
+    for layer in governance_layers:
+        scope = _apply_narrow(scope, layer, governance=True)
+        if layer.read_roots is not None:
+            trusted_read_roots = (
+                _intersect_roots(trusted_read_roots, layer.read_roots)
+                if trusted_read_roots
+                else layer.read_roots
+            )
+
+    if scope.environment == "container" and workspace_layer is not None:
+        # Container roots describe potential bind mounts. A repository file must never
+        # introduce a new host mount, including when governance enabled container mode.
+        fs = scope.filesystem
+        if workspace_layer.read_roots is not None:
+            fs = replace(
+                fs, read_roots=_intersect_roots(trusted_read_roots, workspace_layer.read_roots)
+            )
+        if workspace_layer.cache_mode == "workspace" and not any(
+            layer.cache_mode is not None for layer in governance_layers
+        ):
+            fs = replace(fs, cache_mode=trusted_cache_mode)
+        scope = replace(scope, filesystem=fs)
+
+    _validate_effective_scope(scope)
     return _stamp(scope)
 
 

@@ -2,10 +2,18 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
-from acp.schema import ClientCapabilities, SessionNotification, TextContentBlock
+from acp.schema import (
+    ClientCapabilities,
+    FileEditToolCallContent,
+    SessionNotification,
+    TextContentBlock,
+    ToolCallLocation,
+    ToolCallStart,
+)
 from fakes import FIXTURE_REPO, FakeClient, ScriptedModel, call
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
@@ -13,6 +21,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from agent_harness.acp.server import HarnessServer
 from agent_harness.bundle import load_bundle
+from agent_harness.permissions.scope import Scope
 from agent_harness.trace import TraceRecorder
 from agent_harness.trace.show import read_events, total_usage
 
@@ -253,3 +262,27 @@ async def test_cancel_stops_a_subagent_at_once_and_the_session_goes_on(tmp_path)
     response = await server.prompt(text("Never mind, just answer"), session_id)
     assert response.stop_reason == "end_turn"
     assert "In pkg/pricing.py." in client.text()
+
+
+async def test_the_client_gets_files_of_a_container_by_their_path_here(tmp_path):
+    server, client, session = await start(tmp_path, models(), subagents=False)
+    workspace = replace(server._workspace(str(FIXTURE_REPO)), scope=Scope(environment="container"))
+    server._session_workspaces[session] = workspace
+    path = "/workspace/pkg/pricing.py"
+    diff = FileEditToolCallContent(type="diff", path=path, new_text="a", old_text="b")
+    args = {"path": path, "content": diff}
+    update = ToolCallStart(
+        session_update="tool_call",
+        tool_call_id="1",
+        title="Edit",
+        content=[diff],
+        locations=[ToolCallLocation(path=path)],
+        raw_input=args,
+    )
+    client.updates.clear()
+    await server._conn.session_update(session_id=session, update=update)
+    ((_, wire),) = sent(client)
+    here = str(FIXTURE_REPO / "pkg/pricing.py")
+    assert wire["content"][0]["path"] == wire["locations"][0]["path"] == here
+    assert wire["rawInput"]["path"] == wire["rawInput"]["content"]["path"] == here
+    assert args["path"] == path

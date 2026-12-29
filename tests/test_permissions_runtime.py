@@ -126,14 +126,16 @@ async def test_named_file_operations_avoid_workspace_discovery(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    ("name", "args", "answers"),
+    ("name", "args", "answers", "expected_status"),
     [
-        ("execute", {"command": "ls"}, []),
-        ("grep", {"pattern": "TOKEN", "path": ".", "output_mode": "content"}, ["reject"]),
-        ("delete", {"file_path": "private"}, ["reject"]),
+        ("execute", {"command": "ls"}, [], "success"),
+        ("grep", {"pattern": "TOKEN", "path": ".", "output_mode": "content"}, [], "error"),
+        ("delete", {"file_path": "private"}, ["reject"], "error"),
     ],
 )
-async def test_workspace_operations_keep_full_discovery(tmp_path, monkeypatch, name, args, answers):
+async def test_workspace_operations_keep_full_discovery(
+    tmp_path, monkeypatch, name, args, answers, expected_status
+):
     private = tmp_path / "ws" / "private"
     private.mkdir(parents=True)
     (private / ".env").write_text("TOKEN=FixtureSecret2026\n")
@@ -153,11 +155,13 @@ async def test_workspace_operations_keep_full_discovery(tmp_path, monkeypatch, n
     assert scanned and all(str((private / ".env").resolve()) in paths for paths in scanned)
     if answers:
         assert len(client.requests) == 1
-        expected = "private/.env" if name == "grep" else "credentials"
-        assert expected in client.requests[0].title
-        assert tool_results(model)[0].status == "error"
+        assert "credentials" in client.requests[0].title
     else:
-        assert tool_results(model)[0].status == "success"
+        assert len(client.requests) == 0
+    result = tool_results(model)[0]
+    assert result.status == expected_status
+    if name == "grep":
+        assert "private/.env" in result.text
     assert (private / ".env").exists()
 
 
@@ -477,15 +481,39 @@ async def test_after_a_rejection_the_model_is_told_what_works(tmp_path):
     (tmp_path / "ws").mkdir()
     (tmp_path / "ws" / ".env").write_text("API_KEY=hunter2\n")
     replies = [
-        call("execute", command="grep -rn API ."),
+        call("execute", command="cat .env"),
         call("execute", call_id="c2", command="rm x"),
         AIMessage("done"),
     ]
     model, _, _, _ = await session(tmp_path, replies, answers=["reject", "reject"])
-    search, other = tool_results(model)
-    assert search.status == "error" and "Leave it out with `--exclude=.env`." in search.text
-    assert "do not repeat it as it is" in search.text
+    secret, other = tool_results(model)
+    assert secret.status == "error" and "`cut -d= -f1 .env`" in secret.text
+    assert "do not repeat it as it is" in secret.text
     assert "do not repeat it unless the user asks" in other.text
+
+
+async def test_broad_grep_and_env_are_auto_denied_with_guidance(tmp_path):
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / ".env").write_text("API_KEY=hunter2\n")
+    replies = [
+        call("execute", command="grep -rn API ."),
+        call("execute", call_id="c2", command="env"),
+        call("execute", call_id="c3", command="env | grep API"),
+        call("execute", call_id="c4", command="env | cut -d= -f1"),
+        call("execute", call_id="c5", command="grep -rn API . --exclude=.env"),
+        AIMessage("done"),
+    ]
+    model, client, _, _ = await session(tmp_path, replies, answers=[], mode="auto")
+    assert client.requests == []
+    search, env_cmd, env_grep, env_filtered, grep_filtered = tool_results(model)
+    assert search.status == "error"
+    assert "Leave it out with `--exclude=.env`." in search.text
+    assert "`cut -d= -f1`" in search.text
+    assert env_cmd.status == "error" and "`env | cut -d= -f1`" in env_cmd.text
+    assert env_grep.status == "error" and "`env | cut -d= -f1`" in env_grep.text
+    assert env_filtered.status == "success"
+    assert grep_filtered.status == "success"
+    assert "hunter2" not in str(model.seen)
 
 
 async def test_always_allow_holds_for_the_command_name_and_class(tmp_path):
@@ -603,12 +631,12 @@ async def test_file_tools_on_a_credential_are_asked_like_cat(tmp_path):
         call("read_file", call_id="c5", file_path=str(workspace / "a.py")),
         AIMessage("done"),
     ]
-    model, client, _, trace = await session(
-        tmp_path, replies, answers=["reject", "reject"], mode="auto"
-    )
-    assert client.asked_about([f"Read `{workspace / '.env'}`", "grep `.`"])
+    model, client, _, trace = await session(tmp_path, replies, answers=["reject"], mode="auto")
+    assert client.asked_about([f"Read `{workspace / '.env'}`"])
     assert "hunter2" not in str(model.seen)
-    assert [m.status for m in tool_results(model)] == ["error"] * 2 + ["success"] * 3
+    results = tool_results(model)
+    assert [m.status for m in results] == ["error"] * 2 + ["success"] * 3
+    assert "Narrow the search with `path` or `glob`" in results[1].text
     assert [e["tool"] for e in events_of(trace)] == ["read_file", "grep"]
 
 
@@ -622,8 +650,12 @@ async def test_the_shell_does_not_get_the_harness_keys(tmp_path, monkeypatch):
     (tmp_path / "config" / "agent-harness" / "env").write_text(
         "LANGSMITH_API_KEY=x\nPROJECT_NAME=y\n"
     )
+    cmd = (
+        'printf "PROJECT_NAME=%s\\nPATH=%s\\nKEYS=%s,%s,%s\\n" '
+        '"$PROJECT_NAME" "$PATH" "$OPENROUTER_API_KEY" "$ANTHROPIC_API_KEY" "$LANGSMITH_API_KEY"'
+    )
     model, _, _, _ = await session(
-        tmp_path, [call("execute", command="env"), AIMessage("done")], answers=["approve"]
+        tmp_path, [call("execute", command=cmd), AIMessage("done")], answers=["approve"]
     )
     output = tool_results(model)[0].text
     assert "PROJECT_NAME=from-file" in output and "PATH=" in output

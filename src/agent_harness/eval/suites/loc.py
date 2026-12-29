@@ -2,8 +2,7 @@
 
 Each task is a SWE-bench Verified issue. The explorer gets the issue text and the repository
 at the base commit and is asked where an edit should go. Its cited locations are compared
-with the files, functions and lines the reference patch touches. No tests are run, so a task
-takes seconds and needs no container.
+with the files, functions and lines the reference patch touches. A container is optional.
 """
 
 from __future__ import annotations
@@ -12,13 +11,15 @@ import asyncio
 import re
 import statistics
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 
 from agent_harness.contracts import ExplorerTask, SubagentResult
 from agent_harness.eval import swebench
 from agent_harness.eval.swebench import Gold, Instance
+from agent_harness.eval.workspace import task_resource
 from agent_harness.headless import run_explorer
 from agent_harness.runtime import HarnessContext
 from agent_harness.trace.show import read_events
@@ -122,7 +123,7 @@ class LocSuite:
         self,
         instances: dict[str, Instance] | None = None,
         checkout: Callable[[Instance], Path] = swebench.checkout,
-        release: Callable[[Instance], None] = swebench.release,
+        release: Callable[[Instance], None] | None = None,
     ) -> None:
         self._instances = instances
         self._checkout = checkout
@@ -142,30 +143,35 @@ class LocSuite:
             if line.strip() and not line.startswith("#")
         ]
 
+    @contextmanager
+    def checkout(self, instance: Instance) -> Iterator[Path]:
+        tree = self._checkout(instance)
+        try:
+            yield tree
+        finally:
+            if self._release is not None:
+                self._release(instance)
+            elif self._checkout is swebench.checkout:
+                swebench.release(instance, tree)
+
     async def run_task(
         self,
         task_id: str,
         repeat: int,
-        make_ctx: Callable[[Path], HarnessContext],
+        make_ctx: Callable[[Path], AbstractAsyncContextManager[HarnessContext]],
         directory: Path,
     ) -> dict[str, Any]:
         instance = self.instances[task_id]
         base: dict[str, Any] = {"task_id": task_id, "repeat": repeat, "repo": instance.repo}
         try:
-            tree = await asyncio.to_thread(self._checkout, instance)
-        except Exception as exc:  # noqa: BLE001 - one bad checkout must not stop the run
+            async with task_resource(self.checkout(instance)) as tree, make_ctx(tree) as ctx:
+                gold = await asyncio.to_thread(swebench.gold_locations, instance.patch, ctx.cwd)
+                ctx.handoff_dir = directory
+                result, _ = await run_explorer(
+                    ctx, issue_task(instance), directory=directory, task_id=task_id, repeat=repeat
+                )
+        except Exception as exc:  # noqa: BLE001 - one bad task must not stop the run
             return {**base, "category": "infrastructure", "error": repr(exc), "metrics": {}}
-        try:
-            gold = await asyncio.to_thread(swebench.gold_locations, instance.patch, tree)
-            ctx = make_ctx(tree)
-            ctx.handoff_dir = directory
-            result, _ = await run_explorer(
-                ctx, issue_task(instance), directory=directory, task_id=task_id, repeat=repeat
-            )
-        except Exception as exc:  # noqa: BLE001
-            return {**base, "category": "infrastructure", "error": repr(exc), "metrics": {}}
-        finally:
-            await asyncio.to_thread(self._release, instance)
 
         locations = (result.payload or {}).get("locations", [])
         metrics = score(gold, locations)

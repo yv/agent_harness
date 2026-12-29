@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import builtins
 import re
+import sys
 import warnings
 from collections.abc import Callable
 from typing import Any
@@ -65,6 +66,34 @@ _TEMPORARY_PATHS = frozenset({"mkdtemp", "mktemp", "TemporaryDirectory"})
 _ONLY_TESTS = frozenset({"len", "bool", "isinstance", "type"})
 _ONLY_NAMES = frozenset({"len", "bool", "list", "sorted", "set", "tuple", "enumerate"})
 MAX_DEPTH = 12
+# For `Script.client`. Modules of Python itself that talk to a server,
+_CLIENTS = frozenset(
+    {"socket", "ssl", "http", "urllib", "xmlrpc", "smtplib", "imaplib", "poplib", "ftplib"}
+)
+# and those that neither do that nor reach files or programs.
+_HARMLESS = frozenset(
+    {"asyncio", "collections", "concurrent", "contextlib", "dataclasses", "datetime", "enum"}
+    | {"functools", "inspect", "itertools", "logging", "select", "struct", "threading"}
+    | {"traceback", "types", "typing", "uuid", "warnings"}
+)
+_ASYNCHRONOUS = (ast.AsyncFunctionDef, ast.Await, ast.AsyncFor, ast.AsyncWith)
+# Libraries whose purpose is to run programs or to change files.
+_RUNS_PROGRAMS = frozenset(
+    {"sh", "plumbum", "invoke", "fabric", "pexpect", "ptyprocess", "psutil", "git", "docker"}
+    | {"pip", "setuptools", "send2trash", "click", "typer"}
+)
+# Members of any object that write a file or run a program, by their usual names. What a library
+# does on its own accord cannot be seen here.
+_TOUCHES_FILES = frozenset(
+    {"rename", "renames", "rmdir", "rmtree", "touch", "symlink_to", "hardlink_to", "chmod", "chown"}
+    | {"link_to", "symlink", "link", "move", "move_into", "copy_into", "copyfile", "copytree"}
+    | {"system", "popen", "Popen", "run_command", "create_subprocess_exec"}
+    | {"create_subprocess_shell", "subprocess_exec", "subprocess_shell", "subprocess"}
+    | {"FileHandler", "basicConfig", "handlers", "os", "sys", "shutil", "pathlib", "builtins"}
+    | {"save", "savez", "savetxt", "savefig", "tofile", "to_csv", "to_json", "to_parquet"}
+    | {"to_excel", "to_pickle", "to_feather", "to_hdf", "urlretrieve", "download_file"}
+    | {"extract", "extractall", "write_table"}
+)
 
 
 def analyse_python(
@@ -121,11 +150,15 @@ class _Python:
         # It goes through the names in the environment, and shows a variable by an unknown name.
         self.lists_names = self.shows_unknown = False
         self.project = False
+        # It imports something that may talk to a server.
+        self.client = False
         # Values that have been followed, by expression.
         self.followed: dict[ast.AST, list[Text]] = {}
 
-    def _reject(self, node: ast.AST, text: str, member: bool = False) -> None:
-        self.reasons.append(Reason(getattr(node, "lineno", 1), text, member))
+    def _reject(
+        self, node: ast.AST, text: str, member: bool = False, library: bool = False
+    ) -> None:
+        self.reasons.append(Reason(getattr(node, "lineno", 1), text, member, library))
 
     # --- names ---------------------------------------------------------------------------
 
@@ -196,9 +229,16 @@ class _Python:
 
     def _unlisted_import(self, node: ast.AST, module: str, text: str) -> None:
         if module and "*" not in text and self.is_project(module.split(".")[0]):
-            self.project = True
+            self.project = self.client = True
         else:
-            self._reject(node, text)
+            first = module.split(".")[0]
+            standard = first in sys.stdlib_module_names
+            library = bool(first) and "*" not in text
+            library = library and first not in _RUNS_PROGRAMS
+            library = library and (not standard or first in _CLIENTS | _HARMLESS)
+            library = library and text.split("`")[1] not in _TOUCHES_FILES
+            self.client |= library and first not in _HARMLESS
+            self._reject(node, text, library=library)
 
     def _member(self, node: ast.AST) -> tuple[str, str] | None:
         """The (module, name) that an expression stands for; module "" for a builtin."""
@@ -520,7 +560,8 @@ class _Python:
         self._collect()
         for node in self.nodes:
             if not isinstance(node, _NODES):
-                self._reject(node, f"it uses `{type(node).__name__}`")
+                asynchronous = isinstance(node, _ASYNCHRONOUS)
+                self._reject(node, f"it uses `{type(node).__name__}`", library=asynchronous)
             elif isinstance(node, ast.FunctionDef) and node.decorator_list:
                 self._reject(node, "it uses a decorator")
             elif isinstance(node, ast.Name):
@@ -532,7 +573,8 @@ class _Python:
             if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
                 self._look_for_harm(node)
         if self.queries and not self.databases:
-            self._reject(self.nodes[0], "it runs a query on a database that is not known")
+            text = "it runs a query on a database that is not known"
+            self._reject(self.nodes[0], text, library=True)
         reasons = [r for r in self.reasons if not (self.project and r.member)]
         modules = {*self.modules.values(), *(module for module, _ in self.members.values())}
         return Script(
@@ -546,6 +588,10 @@ class _Python:
             deletions=tuple(dict.fromkeys(self.deletions)),
             commands=tuple(dict.fromkeys(self.commands)),
             moves=self.moves,
+            client=self.client
+            and all(r.library for r in self.reasons)
+            and not (self.writes or self.deletions or self.commands or self.moves)
+            and not self.databases,  # files too
             variables=tuple(dict.fromkeys(self.variables)),
             environment=self.environment or (self.lists_names and self.shows_unknown),
         )
@@ -758,18 +804,22 @@ class _Python:
         if not isinstance(node.ctx, ast.Load):
             row = getattr(self.parent.get(node), "value", None)
             if node.attr != "row_factory" or self._member(row) != ("sqlite3", "Row"):
-                self._reject(node, f"it sets `{ast.unparse(node)}`", member=module is None)
+                plain = module is None and not node.attr.startswith("__")
+                text = f"it sets `{ast.unparse(node)}`"
+                self._reject(node, text, member=module is None, library=plain)
             return
         if module is not None:
             if node.attr not in self.rules["modules"][module]:
-                self._reject(node, f"it uses `{module}.{node.attr}`")
+                environment = module == "os" and node.attr in ("environ", "getenv")
+                self._reject(node, f"it uses `{module}.{node.attr}`", library=environment)
             else:
                 self._check_member(node, (module, node.attr))
         elif node.attr in _CALLED_ONLY:
             if not self._is_called(node):
                 self._reject(node, f"it uses `.{node.attr}` as a value", member=True)
         elif node.attr not in self.rules["members"]:
-            self._reject(node, f"it uses `.{node.attr}`", member=True)
+            plain = not node.attr.startswith("__") and node.attr not in _TOUCHES_FILES
+            self._reject(node, f"it uses `.{node.attr}`", member=True, library=plain)
 
     def _check_call(self, node: ast.Call) -> None:
         function = self._member(node.func)
@@ -837,7 +887,7 @@ class _Python:
         elif name == "execute":
             sql = node.args[0] if node.args else None
             if sql is None or isinstance(sql, ast.Starred):
-                self._reject(node, "it runs a query that is not known", member=True)
+                self._reject(node, "it runs a query that is not known", member=True, library=True)
             else:
                 self.queries += self._values(sql)
 

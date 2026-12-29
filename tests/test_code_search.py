@@ -105,11 +105,15 @@ def test_credential_files_are_left_out_of_content_searches(tmp_path):
     (tmp_path / "a.py").write_text("API_KEY = 1\n")
     (tmp_path / "server.key").write_text("API_KEY\n")
     (tmp_path / ".env").write_text("API_KEY=hunter2\n")
+    (tmp_path / ".webui_secret_key").write_text("API_KEY=webui-token\n")
+    (tmp_path / ".open-webui").mkdir()
+    (tmp_path / ".open-webui/conversation.json").write_text("API_KEY=private-conversation\n")
     for glob in ("", "*", ".env", "*.key"):
         text = cs.search_text(tmp_path, "API_KEY", glob=glob).text
         assert "hunter2" not in text and "server.key" not in text
+        assert "webui-token" not in text and "private-conversation" not in text
     assert cs.files_mentioning(tmp_path, "API_KEY") == ["a.py"]
-    for path in (".env", "server.key"):
+    for path in (".env", "server.key", ".webui_secret_key", ".open-webui/conversation.json"):
         with pytest.raises(cs.ToolInputError, match="credential file"):
             cs.read_span(tmp_path, path)
         with pytest.raises(cs.ToolInputError, match="credential file"):

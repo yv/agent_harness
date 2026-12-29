@@ -90,8 +90,14 @@ class _Shown:
 class SessionDisplay:
     """The `Observer` of the ACP server. One serves all sessions of a connection."""
 
-    def __init__(self, recorder: TraceRecorder | None) -> None:
+    def __init__(
+        self,
+        recorder: TraceRecorder | None,
+        local_path: Callable[[str, str], str] = lambda session_id, path: path,
+    ) -> None:
         self._recorder = recorder
+        # Where a file that a tool call names is on this machine, by session and path.
+        self._local_path = local_path
         self._conn: Any = None
         self.child_sessions = False
         # By handoff id, while the subagent runs.
@@ -103,10 +109,39 @@ class SessionDisplay:
 
     def connect(self, conn: Any) -> _Client:
         self._conn = conn
-        return _Client(conn, self._finish_call)
+        return _Client(conn, self._edit)
 
     async def _send(self, session_id: str, update: Any) -> None:
         await self._conn.session_update(session_id=session_id, update=update, source=_SOURCE)
+
+    def _edit(self, session_id: str, update: Any) -> Any:
+        if isinstance(update, ToolCallStart):
+            return self._localize(session_id, update)
+        return self._finish_call(session_id, update)
+
+    def _localize(self, session_id: str, update: ToolCallStart) -> ToolCallStart:
+        """The client opens files by the paths in tool calls, and it is not in the container."""
+
+        def local(item: Any) -> Any:
+            path = getattr(item, "path", None)
+            if not isinstance(path, str):
+                return item
+            return item.model_copy(update={"path": self._local_path(session_id, path)})
+
+        changed: dict[str, Any] = {}
+        if update.content:
+            changed["content"] = [local(item) for item in update.content]
+        if update.locations:
+            changed["locations"] = [local(item) for item in update.locations]
+        if isinstance(update.raw_input, dict):
+            # A copy: these are the arguments that the tool gets.
+            changed["raw_input"] = {
+                key: self._local_path(session_id, value)
+                if key in ("file_path", "path") and isinstance(value, str)
+                else local(value)
+                for key, value in update.raw_input.items()
+            }
+        return update.model_copy(update=changed)
 
     def _finish_call(self, session_id: str, update: Any) -> Any:
         """The stock server replaces a call's content by its result: put back what was shown."""

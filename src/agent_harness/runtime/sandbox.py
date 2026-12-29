@@ -861,8 +861,13 @@ class Bubblewrap:
 
 
 def shell_tmpdir(sandbox: Sandbox | None) -> str | None:
-    """The TMPDIR passed to commands by the local sandbox."""
-    return sandbox.tmpdir if isinstance(sandbox, (Seatbelt, Bubblewrap)) else None
+    """The TMPDIR that the sandbox passes to commands."""
+    return getattr(sandbox, "tmpdir", None)
+
+
+def companion_services(sandbox: Sandbox | None) -> tuple[str, ...]:
+    """The other containers that commands reach on the network of a container session."""
+    return getattr(sandbox, "services", ())
 
 
 def _works(kind: type[Seatbelt | Bubblewrap]) -> bool:

@@ -5,7 +5,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
+import signal
 import sys
+import threading
+from types import FrameType
 
 from dotenv import load_dotenv
 
@@ -18,6 +22,50 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--profile", help="model set from models.yaml: NAME for `models_NAME` (default: `models`)"
     )
+
+
+def _container_options(parser: argparse.ArgumentParser) -> None:
+    from agent_harness.permissions.scope import CONTAINER_RUNTIMES
+
+    parser.add_argument("--container", action="store_true", help="use the configured container")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--container-image", metavar="IMAGE", help="run in a container from IMAGE")
+    source.add_argument("--compose-file", metavar="PATH", help="use the workspace's Compose stack")
+    source.add_argument("--devcontainer", metavar="PATH", help="use the workspace's devcontainer")
+    parser.add_argument("--container-runtime", choices=CONTAINER_RUNTIMES, help="container runtime")
+    parser.add_argument("--container-service", metavar="NAME", help="Compose application service")
+
+
+def _container_override(args: argparse.Namespace) -> dict[str, str] | None:
+    options = {
+        "image": args.container_image,
+        "compose_file": args.compose_file,
+        "devcontainer": args.devcontainer,
+        "runtime": args.container_runtime,
+        "service": args.container_service,
+    }
+    configured = {key: value for key, value in options.items() if value is not None}
+    return configured if args.container or configured else None
+
+
+def _end(signum: int, frame: FrameType | None) -> None:
+    """Remove the containers, then end by the signal as if nobody had caught it."""
+    signal.signal(signum, signal.SIG_DFL)
+    # Without the module there is no container, and importing it would take a while.
+    container = sys.modules.get("agent_harness.runtime.container")
+    try:
+        if container is not None:
+            container.abandon_all()
+    finally:
+        os.kill(os.getpid(), signum)
+
+
+def _handle_signals() -> None:
+    # Python ends at these without `atexit` and `finally`, and containers would stay behind.
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:  # `nohup` ignores SIGHUP
+                signal.signal(signum, _end)
 
 
 def _role_models(values: list[str] | None) -> dict[str, str]:
@@ -36,12 +84,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     acp = commands.add_parser("acp", help="serve the agent to an ACP client over stdio")
     _common(acp)
+    _container_options(acp)
     acp.add_argument(
         "--scope", help="permission scope YAML file (default: ~/.config/agent-harness/scope.yaml)"
     )
 
     run = commands.add_parser("run", help="run one task without a client and print the result")
     _common(run)
+    _container_options(run)
     run.add_argument("task", help="the task text, or @FILE to read it from a file")
     run.add_argument("--cwd", default=".", help="workspace directory (default: current)")
     run.add_argument(
@@ -67,6 +117,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="run shell commands without a sandbox, under 'strict' permissions",
     )
     run.add_argument(
+        "--copy-workspace",
+        action="store_true",
+        help="use a disposable workspace copy for this container run",
+    )
+    run.add_argument(
         "--network",
         action="store_true",
         help="let sandboxed shell commands use the network (default: off)",
@@ -82,6 +137,12 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--tasks", help="comma-separated task ids to run instead of a split")
     evaluate.add_argument("--repeats", type=int, default=1)
     evaluate.add_argument("--parallel", type=int, default=4)
+    evaluate.add_argument(
+        "--container-image", metavar="IMAGE", help="run each task in a disposable container"
+    )
+    evaluate.add_argument(
+        "--container-runtime", choices=["auto", "docker", "podman"], help="container runtime"
+    )
     evaluate.add_argument("--role-model", action="append", metavar="ROLE=MODEL")
     evaluate.add_argument("--resume", metavar="RUN_DIR", help="continue an interrupted run")
     evaluate.add_argument("--experiments", default="experiments", help="experiment store root")
@@ -260,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"harness: {exc}", file=sys.stderr)
         return 2
 
+    _handle_signals()
     try:
         if args.command == "acp":
             from pathlib import Path
@@ -267,11 +329,18 @@ def main(argv: list[str] | None = None) -> int:
             from agent_harness.acp.server import serve
 
             scope_file = Path(args.scope).expanduser() if args.scope else None
-            asyncio.run(serve(bundle, args.profile, scope_file=scope_file))
+            container = _container_override(args)
+            if container is None:
+                asyncio.run(serve(bundle, args.profile, scope_file=scope_file))
+            else:
+                asyncio.run(
+                    serve(bundle, args.profile, scope_file=scope_file, container_override=container)
+                )
             return 0
         if args.command == "run":
             from agent_harness.headless import run_command
 
+            args.container_override = _container_override(args)
             return asyncio.run(run_command(bundle, args, _role_models(args.role_model)))
         if args.command == "trace":
             from agent_harness.headless import replay_command
