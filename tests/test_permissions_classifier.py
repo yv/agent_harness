@@ -242,8 +242,12 @@ def test_recommended_commands_are_accepted():
         "sed 's/=.*/=<redacted>/' .env",
         "ls -l conf/server.key",
         "env | cut -d= -f1",
+        "env | sed 's/=.*/=<redacted>/'",
         "echo ${API_KEY:+set}",
         "grep -rn KEY . --exclude=.env --exclude=server.key",
+        "grep -rn -l KEY .",
+        "grep -rn KEY . --exclude=server.key | cut -d= -f1",
+        "grep -rn KEY . --exclude=server.key | sed 's/=.*/=<redacted>/'",
         "rg --hidden KEY -g '!.env' -g '!server.key'",
         "git grep KEY -- ':!.env' ':!server.key'",
     ):

@@ -265,6 +265,10 @@ class ContainerLimits:
     wall_seconds: int = 3600
 
 
+# `~` for whoever runs commands in the container.
+CONTAINER_HOME = "/tmp/harness-home"
+
+
 @dataclass(frozen=True)
 class ContainerScope:
     runtime: str = "auto"
@@ -331,6 +335,24 @@ class Scope:
     hash: str = ""
     governance_enforced: bool = False
     container: ContainerScope = field(default_factory=ContainerScope)
+
+    def checkout_path(self, path: str) -> str:
+        """A path below the workspace's directory in the container, relative to the workspace.
+        Any other path, and every path of a local session, stays as it is."""
+        if self.environment != "container":
+            return path
+        workdir = os.path.normpath(self.container.workdir)
+        if path != workdir and not path.startswith(workdir + "/"):
+            return path
+        # With the dot, what follows is not taken for a home directory or an absolute path.
+        return "." + path[len(workdir) :]
+
+    def shown_path(self, path: str | Path, workspace: str | Path) -> str:
+        """How the agent is told a path on this machine: in a container session, one in the
+        workspace is named by where the container has it."""
+        if self.environment != "container" or not Path(path).is_relative_to(workspace):
+            return str(path)
+        return str(PurePosixPath(self.container.workdir, Path(path).relative_to(workspace)))
 
     def to_dict(self) -> dict[str, Any]:
         return {

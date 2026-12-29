@@ -13,10 +13,16 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
+from fakes import ScriptedModel, call
+from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.prebuilt.tool_node import ToolCallRequest
 
-from agent_harness.permissions.policy import default_policy
+from agent_harness.bundle import load_bundle
+from agent_harness.contracts import WorkerTask
+from agent_harness.models import ModelSet
+from agent_harness.permissions.policy import SEARCH_TOOLS, default_policy
 from agent_harness.permissions.scope import ContainerScope, NetworkScope, Scope
-from agent_harness.runtime import container
+from agent_harness.runtime import HarnessContext, build_orchestrator, container
 from agent_harness.runtime.container import (
     ContainerBackend,
     ContainerError,
@@ -24,7 +30,10 @@ from agent_harness.runtime.container import (
     _collect,
 )
 from agent_harness.runtime.container_compose import ComposeError, services
+from agent_harness.runtime.container_files import Captured, split_pattern
+from agent_harness.runtime.permissions import PermissionMiddleware
 from agent_harness.runtime.sandbox import Limits, ShellAccess, shell_access
+from agent_harness.subagents.worker import WorkerImpl
 
 
 def _backend(workspace: Path, **limits) -> ContainerBackend:
@@ -92,7 +101,7 @@ def test_worker_mount_exposes_only_existing_selected_writable_paths(tmp_path):
         backend._workspace_mounts((), read_only=False, only=(str(tmp_path / "missing"),))
 
 
-def test_native_view_rejects_host_paths_and_protects_mutations(tmp_path):
+def test_native_view_rejects_host_paths_and_protects_mutations(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "data").write_text("inside")
@@ -100,12 +109,23 @@ def test_native_view_rejects_host_paths_and_protects_mutations(tmp_path):
     outside.write_text("outside")
     (workspace / "link").symlink_to(outside)
     backend = _backend(workspace)
+    asked = []
+
+    def capture(script, *args, **kwargs):
+        asked.append(args[0])
+        return Captured(3, b"", "")
+
+    monkeypatch.setattr(backend, "capture", capture)
     shell = ContainerShellBackend(root_dir=str(workspace), sandbox=backend, virtual_mode=False)
     assert shell.read("/workspace/data").error is None
+    assert not asked
     assert shell.read(str(outside)).error
     assert shell.read("link").error
     assert shell.write(".git/config", "invalid").error
     assert shell.write(str(outside), "invalid").error
+    assert outside.read_text() == "outside"
+    # Only the container was asked what these are.
+    assert asked == [str(outside), "/workspace/link", str(outside)]
     with shell_access(ShellAccess(outside=True)):
         event = shell.execute("pwd")
     assert event.exit_code == 1 and "outside the container" in event.output
@@ -213,8 +233,8 @@ case "$1" in
     [ -e "$FAKE/$name" ] && ! grep -q false "$FAKE/$name" || { echo "not running" >&2; exit 125; }
     case "$3" in
       wait) touch "$FAKE/waiting"; while [ -e "$FAKE/$name" ]; do sleep 0.05; done; exit 137 ;;
-      *mkdir*) ;;
-      *) /bin/sh -c "$3" ;;
+      umask*) ;;
+      *) "$@" ;;
     esac ;;
 esac
 """
@@ -486,7 +506,7 @@ def test_psql_that_does_more_is_asked_for(tmp_path, command):
         "import inspect; print(inspect.stack())",
         "import socket, asyncio; asyncio.create_subprocess_exec('touch', 'x')",
         "import requests; print(open('.env').read())",
-        "import requests, os; print(os.environ)",
+        "import requests, os; print(os.environ['API_KEY'])",
         "import requests; (",
     ],
 )
@@ -494,6 +514,13 @@ def test_inline_python_that_does_more_is_asked_for(tmp_path, code):
     (tmp_path / ".env").write_text("SECRET=synthetic")
     command = "python3 -c " + shlex.quote(code)
     assert _container_gate(tmp_path).check(command).decision == "ask"
+
+
+def test_inline_python_dumping_environment_is_refused(tmp_path):
+    command = "python3 -c " + shlex.quote("import requests, os; print(os.environ)")
+    verdict = _container_gate(tmp_path).check(command)
+    assert verdict.decision == "refuse"
+    assert "env | cut -d= -f1" in verdict.refusal_text()
 
 
 def test_the_way_inline_python_is_started_can_make_it_unclear(tmp_path):
@@ -592,3 +619,257 @@ def test_the_workdir_of_the_container_is_the_workspace(tmp_path):
     assert gate.check(changes).decision == "refuse"
     here = replace(gate, scope=Scope())
     assert here.check("touch /workspace/new").decision == "ask"
+
+
+def _files(workspace):
+    (workspace / "src").mkdir()
+    (workspace / "src/app.py").write_text("x = 1\n")
+    (workspace / ".env").write_text("SECRET=synthetic")
+    (workspace / ".agent-harness").mkdir()
+    (workspace / ".agent-harness/scope.yaml").write_text("schema: 1")
+
+
+@pytest.mark.parametrize(
+    ("tool", "argument"),
+    [
+        ("read_file", "file_path"),
+        ("ls", "path"),
+        ("glob", "path"),
+        ("grep", "path"),
+        ("read_span", "path"),
+        ("outline", "path"),
+        ("search_text", "path"),
+        ("list_dir", "path"),
+    ],
+)
+def test_file_tools_take_paths_of_the_container(tmp_path, tool, argument):
+    _files(tmp_path)
+    gate = _container_gate(tmp_path)
+    for path in ("/workspace", "/workspace/src", "/workspace/src/app.py"):
+        assert gate.check_call(tool, {argument: path}) is None, path
+    for path in ("/opt", "/workspace/../opt/x", "/workspace2/x", "~/x"):
+        outside = gate.check_call(tool, {argument: path})
+        if tool in SEARCH_TOOLS:
+            assert outside.decision == "refuse" and "/workspace" in outside.reason, path
+        else:
+            assert outside is None, path  # as in the shell
+    if tool in ("read_file", "read_span", "outline"):
+        secret = {argument: "/workspace/.env"}
+        assert gate.check_call(tool, secret).decision == "ask"
+        assert gate.credential_scope(tool, secret)[0] == str(tmp_path / ".env")
+    if tool == "read_file":
+        for path in ("/opt/.env", "/proc/1/environ", "~/.netrc"):
+            assert gate.check_call(tool, {argument: path}).decision == "ask", path
+        here = replace(gate, scope=Scope())
+        assert here.check_call(tool, {argument: "/workspace/src/app.py"}) is not None
+
+
+def test_file_changes_take_paths_of_the_container(tmp_path):
+    _files(tmp_path)
+    gate = _container_gate(tmp_path, "accept_edits")
+    for tool in ("write_file", "edit_file"):
+        assert gate.mutation_path(tool, "/workspace/src/app.py") == os.path.realpath(
+            tmp_path / "src/app.py"
+        )
+        assert gate.check_mutation(tool, "/workspace/src/app.py") is None
+        for path in ("/workspace/.agent-harness/scope.yaml", "/workspace/../x", "/workspace2/x"):
+            assert gate.check_mutation(tool, path).decision == "refuse", path
+        assert gate.check_mutation(tool, "/workspace/.env").decision == "ask"
+    inside = gate.check_mutation("delete", "/workspace/src/app.py")
+    assert inside.decision == gate.check_mutation("delete", "src/app.py").decision
+    assert gate.check_mutation("delete", "/workspace/../x").decision == "refuse"
+    # Its /tmp is its own. This machine's is not looked at: on MacOS it is a link.
+    assert gate.mutation_path("write_file", "/tmp/x") == "/tmp/x"
+    for tool in ("write_file", "edit_file"):
+        assert gate.check_mutation(tool, "/tmp/x") is None
+        for path in ("/opt/x", "/history/x.md", str(tmp_path.parent / "x")):
+            assert gate.check_mutation(tool, path).decision == "refuse", path
+    assert gate.check_mutation("delete", "/tmp/x").decision == "allow"
+    worker = replace(gate, writable=(str(tmp_path / "src"),))
+    assert worker.check_mutation("write_file", "/tmp/x").decision == "refuse"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "expected"),
+    [
+        ("read_file", {"file_path": "/workspace/src/app.py"}, "/workspace/src/app.py"),
+        ("read_file", {"file_path": "src/app.py"}, "/workspace/src/app.py"),
+        ("read_file", {"file_path": "{root}/src/app.py"}, "/workspace/src/app.py"),
+        ("read_file", {"file_path": "~/x"}, "/tmp/harness-home/x"),
+        ("read_file", {"file_path": "/handoffs/h.json"}, "/handoffs/h.json"),
+        ("ls", {"path": "/opt"}, "/opt"),
+        ("ls", {"path": "."}, "/workspace"),
+        ("write_file", {"file_path": "/workspace/new", "content": ""}, "/workspace/new"),
+        ("write_file", {"file_path": "/tmp/new", "content": ""}, "/tmp/new"),
+        ("read_span", {"path": "/workspace/src/app.py"}, "src/app.py"),
+        ("list_dir", {"path": "/workspace"}, "."),
+    ],
+)
+def test_the_tool_gets_the_path_of_the_container(tmp_path, tool, args, expected):
+    root = tmp_path.resolve()
+    _files(root)
+    middleware = PermissionMiddleware(_container_gate(root, "accept_edits"), asked=True)
+    seen = []
+
+    def handler(request):
+        seen.append(request.tool_call["args"])
+        return ToolMessage(content="", tool_call_id="1")
+
+    args = {key: value.format(root=root) for key, value in args.items()}
+    call = {"name": tool, "args": args, "id": "1", "type": "tool_call"}
+    middleware.wrap_tool_call(ToolCallRequest(call, None, {}, None), handler)
+    (got,) = seen
+    assert (got.get("file_path") or got.get("path")) == expected
+
+
+@pytest.mark.parametrize("environment", ["container", "local"])
+async def test_the_prompt_names_the_repository_where_the_shell_has_it(tmp_path, environment):
+    workspace = tmp_path.resolve() / "repo"
+    workspace.mkdir()
+    (workspace / "AGENTS.md").write_text("Use tabs.")
+    model = ScriptedModel(replies=[AIMessage(content="ok")])
+    scope = replace(_container_gate(workspace).scope, environment=environment)
+    bundle = load_bundle()
+    ctx = HarnessContext(
+        bundle=bundle,
+        models=ModelSet(bundle, bundle.profile(None), instances={"orchestrator": model}),
+        cwd=workspace,
+        handoff_dir=tmp_path / "handoffs",
+        scope=scope,
+    )
+    await build_orchestrator(ctx).ainvoke({"messages": [("user", "hi")]})
+    prompt = model.seen[0][0].text
+    place = "/workspace" if environment == "container" else str(workspace)
+    assert f"repository at `{place}`" in prompt
+    assert f'path="{place}/AGENTS.md"' in prompt
+    assert (str(workspace) in prompt) == (environment == "local")
+
+
+def test_a_worker_takes_files_by_their_path_in_the_container(tmp_path):
+    _files(tmp_path)
+    scope = _container_gate(tmp_path).scope
+    ctx = SimpleNamespace(cwd=tmp_path, scope=scope)
+    task = WorkerTask(goal="Change the app", files=["/workspace/src/app.py", "src"])
+    root = os.path.realpath(tmp_path)
+    assert WorkerImpl().scope(ctx, task) == (f"{root}/src/app.py", f"{root}/src")
+    with pytest.raises(ValueError, match="outside"):
+        WorkerImpl().scope(ctx, task.model_copy(update={"files": ["/workspace/../x"]}))
+
+
+@pytest.fixture
+def files(tmp_path, fake_podman):
+    """The file tools of a session whose container is this machine, and a directory outside."""
+    workspace = tmp_path.resolve() / "ws"
+    (workspace / "app.py").write_text("needle = 1\n")
+    outside = tmp_path.resolve() / "opt"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "tool.py").write_text("one\nneedle: 2\n")
+    (outside / "sub/deep.py").write_text("Needle\n")
+    (outside / ".hidden").write_text("needle\n")
+    backend = _podman_backend(workspace)
+    yield (
+        ContainerShellBackend(root_dir=str(workspace), sandbox=backend, virtual_mode=False),
+        outside,
+    )
+    backend.close()
+
+
+def test_other_places_are_listed_and_searched_in_the_container(files):
+    shell, opt = files
+    listed = [entry["path"] for entry in shell.ls(str(opt)).entries]
+    assert listed == [f"{opt}/.hidden", f"{opt}/sub/", f"{opt}/tool.py"]
+    assert "path_not_found" in shell.ls(f"{opt}/none").error
+    assert "not_a_directory" in shell.ls(f"{opt}/tool.py").error
+    assert [m["path"] for m in shell.glob("*.py", str(opt)).matches] == [
+        f"{opt}/sub/deep.py",
+        f"{opt}/tool.py",
+    ]
+    assert [m["path"] for m in shell.glob(f"{opt}/*.py").matches] == [f"{opt}/tool.py"]
+    found = shell.grep("needle", str(opt), "*.py")
+    assert found.matches == [{"path": f"{opt}/tool.py", "line": 2, "text": "needle: 2"}]
+    assert len(shell.grep("needle", str(opt), ignore_case=True).matches) == 3
+    limited = shell.grep("needle", str(opt), ignore_case=True, max_count=1)
+    assert len(limited.matches) == 1 and limited.truncated
+    assert shell.grep("$(id)", str(opt)).matches == []
+
+
+def test_other_places_are_read_and_changed_in_the_container(files):
+    shell, opt = files
+    assert shell.read(f"{opt}/tool.py", 1, 1).file_data["content"].strip() == "needle: 2"
+    assert "directory" in shell.read(str(opt)).error
+    assert "no such file" in shell.read(f"{opt}/none").error
+    name = f"{opt}/new/it's $(id).txt"
+    assert shell.write(name, "a\nä\n").path == name
+    assert shell.edit(name, "ä", "b").occurrences == 1
+    assert Path(name).read_text() == "a\nb\n"
+    assert shell.edit(name, "none", "b").error
+    assert shell.delete(name).error is None and not Path(name).exists()
+
+
+def test_the_workspace_is_named_as_in_the_container(files, monkeypatch):
+    shell, opt = files
+    workspace = str(shell.sandbox.workspace)
+    for path in ("/workspace", ".", workspace):
+        assert [e["path"] for e in shell.ls(path).entries] == ["/workspace/app.py"]
+    assert [m["path"] for m in shell.glob("*.py").matches] == ["/workspace/app.py"]
+    assert [m["path"] for m in shell.glob("/workspace/*.py").matches] == ["/workspace/app.py"]
+    assert [m["path"] for m in shell.grep("needle").matches] == ["/workspace/app.py"]
+    assert shell.write("new", "x").path == "/workspace/new"
+    for error in (
+        shell.read("none").error,
+        shell.write(".git/x", "").error,
+        shell.edit("none", "a", "b").error,
+    ):
+        assert error and workspace not in error
+    # A link that leads out of the workspace is followed where it means something.
+    (shell.sandbox.workspace / "link").symlink_to(opt)
+    monkeypatch.setattr(
+        shell.sandbox,
+        "capture",
+        lambda script, path, *args, **kwargs: Captured(0, path.encode(), ""),
+    )
+    read = shell.read("link/tool.py").file_data["content"]
+    assert read.strip() == "/workspace/link/tool.py"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "expected"),
+    [
+        ("*.py", None, ("*.py", None)),
+        ("/opt/*/bin", None, ("/*/bin", "/opt")),
+        ("/opt/x.py", "/", ("/x.py", "/opt")),
+        ("/**/x.py", None, ("/**/x.py", "/")),
+        ("/workspace/src/*.py", "/workspace/src", ("/*.py", "/workspace/src")),
+        ("/*.py", "/workspace/src", ("/*.py", "/workspace/src")),
+    ],
+)
+def test_absolute_patterns_are_paths_of_the_container(pattern, path, expected):
+    assert split_pattern(pattern, path) == expected
+
+
+async def test_the_agent_reads_its_history_by_a_path_of_the_container(tmp_path):
+    workspace = tmp_path.resolve() / "repo"
+    workspace.mkdir()
+    history = tmp_path / "history"
+    history.mkdir()
+    (history / "t.md").write_text("### 1 user\nremember")
+    model = ScriptedModel(
+        replies=[
+            call("read_file", "1", file_path="/history/t.md"),
+            call("write_file", "2", file_path="/history/t.md", content="x"),
+            AIMessage(content="ok"),
+        ]
+    )
+    bundle = load_bundle()
+    ctx = HarnessContext(
+        bundle=bundle,
+        models=ModelSet(bundle, bundle.profile(None), instances={"orchestrator": model}),
+        cwd=workspace,
+        handoff_dir=tmp_path / "handoffs",
+        history_dir=history,
+        scope=_container_gate(workspace).scope,
+    )
+    await build_orchestrator(ctx).ainvoke({"messages": [("user", "hi")]})
+    assert "remember" in model.seen[1][-1].text
+    assert "read-only" in model.seen[2][-1].text
+    assert (history / "t.md").read_text().endswith("remember")

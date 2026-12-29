@@ -153,23 +153,32 @@ def build_orchestrator(
             writers=writers,
         )
     ctx.handoff_dir.mkdir(parents=True, exist_ok=True)
+    in_container = ctx.scope.environment == "container"
+    routes = {"/handoffs/": FilesystemBackend(root_dir=str(ctx.handoff_dir), virtual_mode=True)}
+    if in_container:
+        # The agent only knows paths of the container, and this directory has none there.
+        ctx.history_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        routes["/history/"] = FilesystemBackend(root_dir=str(ctx.history_dir), virtual_mode=True)
+    history = "/history" if in_container else str(ctx.history_dir)
     backend = CompositeBackend(
         default=shell_backend(ctx),
         # Full subagent results, readable by the orchestrator, kept out of the workspace.
-        routes={"/handoffs/": FilesystemBackend(root_dir=str(ctx.handoff_dir), virtual_mode=True)},
+        routes=routes,
         # Where deepagents stores what it takes out of a request. Its default is the root of
         # the file system.
-        artifacts_root=str(ctx.history_dir),
+        artifacts_root=history,
     )
     model = ctx.models.resolve(ORCHESTRATOR, lenient=True)
-    prompt = render(bundle.orchestrator_prompt, cwd=str(ctx.cwd))
+    prompt = render(bundle.orchestrator_prompt, cwd=ctx.scope.shown_path(ctx.cwd, ctx.cwd))
     rules = project_instructions(bundle.project_instructions, ctx.cwd, gate)
     compaction = ctx.models.compaction(ORCHESTRATOR, bundle.orchestrator_compaction, model)
     parts = [prompt, bundle.compaction_texts.policy if compaction.strategy != "off" else "", rules]
-    if ctx.scope.environment == "container":
+    if in_container:
         parts.append(
-            f"The shell starts in `{ctx.scope.container.workdir}` inside the container. "
-            "Use checkout-relative paths in shell commands and workspace tools."
+            f"The shell starts in `{ctx.scope.container.workdir}` inside the container, where the "
+            "repository is. Every path in the shell, the file tools and their results is one of the "
+            "container: `ls` of `/opt` lists the container's. Besides the repository only `/tmp` can "
+            "be written. Two directories exist for the file tools alone: `/handoffs` and `/history`."
         )
         if isinstance(ctx.sandbox, ContainerBackend):
             parts.append(ctx.sandbox.describe_environment())
@@ -199,6 +208,7 @@ def build_orchestrator(
             settings=compaction,
             texts=bundle.compaction_texts,
             history_dir=ctx.history_dir,
+            shown_dir=history,
             stopping=lambda: bool(tracker.stop_reason or tracker.over_budget(budget)),
             emit=emit,
             compacted=observer.compacted if observer else None,

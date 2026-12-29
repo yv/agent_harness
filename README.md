@@ -314,6 +314,13 @@ uv run harness run --container-image python:3.12-slim "Inspect the test setup"
 uv run harness acp --container-image python:3.12-slim
 ```
 
+In such a session every path is one of the container, in the shell, in the file tools and in their
+results: the checkout is `/workspace`, and `ls` of `/opt` lists the container's `/opt`. The file tools
+can read what the shell can, and write to the checkout and to the container's `/tmp`. The code search
+tools of the subagents only see the checkout. `/handoffs` and `/history` (results of subagents, and what
+a compaction removed) are served by the harness to the file tools and do not exist in the shell.
+The client still gets the paths of this machine, so that it can open the files.
+
 By default the container uses the live checkout and has no external route. For a disposable
 image-based run, pass `--copy-workspace`. The copy omits Git metadata, recognized credential
 files and links that escape the checkout. The harness discards it when the run ends.

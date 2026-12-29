@@ -93,6 +93,8 @@ credentials:
   files:
     - .env
     - ".env.*"
+    - .webui_secret_key
+    - "*/.open-webui/*"
     - "*.pem"
     - "*.key"
     - "id_rsa*"

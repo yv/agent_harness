@@ -97,7 +97,7 @@ class WorkerImpl:
 
     def scope(self, ctx: HarnessContext, task: BaseModel) -> tuple[str, ...]:
         assert isinstance(task, WorkerTask)
-        return scope(ctx.cwd, task.files)
+        return scope(ctx.cwd, [ctx.scope.checkout_path(name) for name in task.files])
 
     def tools(self, ctx: HarnessContext, spec: SubagentSpec, tracker: RunTracker) -> list[BaseTool]:
         files = [name for name in spec.tools if name in FILE_TOOLS]

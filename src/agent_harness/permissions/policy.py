@@ -72,6 +72,7 @@ from agent_harness.permissions.plugins import (
     read_plugin,
 )
 from agent_harness.permissions.scope import (
+    CONTAINER_HOME,
     EMPTY_SCOPE,
     Scope,
     evaluate_aws,
@@ -119,6 +120,10 @@ FILE_READ_TOOLS = {
     "search_rule": "path",
     "search_text": "path",
 }
+# The code search tools of the subagents. They run on this machine and only know the workspace.
+SEARCH_TOOLS = FILE_READ_TOOLS.keys() - {"read_file", "grep", "ls", "glob"} | {"list_dir"}
+# Directories that the harness itself serves to the file tools. A container has neither.
+_STORES = ("/handoffs", "/history")
 
 
 _MCP_REASONS = {
@@ -555,6 +560,13 @@ def shorten(text: str) -> str:
 
 def _included(exposure: Exposure) -> str:
     return f"This search includes `{exposure.what}`, so matching lines would show its values"
+
+
+def _auto_refuse_exposure(exposure: Exposure | None) -> bool:
+    """Broad recursive searches that sweep in a credential file, and whole-environment dumps
+    (`env`, `printenv`, `set`, `export -p`, ...), are auto-denied with filtering guidance instead
+    of interrupting the user."""
+    return exposure is not None and (exposure.included or exposure.environment)
 
 
 def describe_push(push: Push) -> str:
@@ -1163,11 +1175,16 @@ class Gate:
             return self._check_read_boundary(text("path") or ".", verb="listing")
         if tool == "glob":
             return self._check_read_boundary(text("path") or ".", verb="searching")
+        if tool in SEARCH_TOOLS and self._only_in_container(self._searched(text("path"))):
+            return Verdict(
+                Decision.REFUSE,
+                reason=f"`{text('path')}` is outside the repository at "
+                f"`{self.scope.container.workdir}`, which is all that `{tool}` can see",
+            )
         if tool in FILE_READ_TOOLS:
             path = text(FILE_READ_TOOLS[tool])
-            # The code search tools take every path as relative to the workspace.
-            if tool != "read_file" and path:
-                path = os.path.join(self.workspace, path.lstrip("/"))
+            if tool in SEARCH_TOOLS and path:
+                path = self._searched(path)
             return self._check_read(path)
         return None
 
@@ -1321,7 +1338,7 @@ class Gate:
 
     def _may_fill(self, path: str) -> bool:
         """Whether a command may write files of any name below `path`."""
-        target = os.path.realpath(self._absolute(path))
+        target = self._real(self._absolute(path))
         holds_policy = any(
             p.startswith(target.rstrip("/") + "/")
             for p in (*self.policy.protected, *self.policy.configuration)
@@ -1426,7 +1443,51 @@ class Gate:
         return self._container_egress and part.key in _CONTAINER_PACKAGE_WRITES
 
     def _absolute(self, path: str) -> str:
-        return os.path.normpath(os.path.join(self.workspace, os.path.expanduser(path)))
+        """The path that a file tool means. In a container session it is one of the container:
+        the workspace is where this machine has it, and see `_only_in_container` for the rest."""
+        if self.scope.environment != "container":
+            return os.path.normpath(os.path.join(self.workspace, os.path.expanduser(path)))
+        if path == "~" or path.startswith("~/"):
+            path = CONTAINER_HOME + path[1:]
+        path = os.path.normpath(os.path.join(self._mounted_as, path))
+        path = "/" + path.lstrip("/")
+        return os.path.normpath(os.path.join(self.workspace, self.scope.checkout_path(path)))
+
+    def _only_in_container(self, absolute: str) -> bool:
+        """Whether a path from `_absolute` names a place in the container that this machine does
+        not have. What is found here under that name is something else."""
+        if self.scope.environment != "container":
+            return False
+        roots = (os.path.normpath(self.workspace), os.path.realpath(self.workspace))
+        return not self._matches_paths((absolute,), roots)
+
+    def _real(self, absolute: str) -> str:
+        return absolute if self._only_in_container(absolute) else os.path.realpath(absolute)
+
+    def _searched(self, path: str) -> str:
+        """The place that a code search tool means. Without a container it takes every path as
+        relative to the workspace."""
+        if self.scope.environment != "container":
+            path = os.path.join(self.workspace, path.lstrip("/"))
+        return self._absolute(path or ".")
+
+    def tool_path(self, tool: str, path: str) -> str:
+        """The path of a call as the tool of a container session takes it."""
+        if tool in SEARCH_TOOLS:
+            return os.path.relpath(self._searched(path), os.path.normpath(self.workspace))
+        return self.shown_path(self._absolute(path))
+
+    def shown_path(self, path: str) -> str:
+        """A path from `_absolute`, or the real one behind it, as the agent knows it."""
+        for root in (os.path.normpath(self.workspace), os.path.realpath(self.workspace)):
+            if self._matches_paths((path,), (root,)):
+                return self.scope.shown_path(path, root)
+        return path
+
+    def is_store(self, path: str) -> bool:
+        """Whether the harness serves the path from its own files."""
+        stores = _STORES if self.scope.environment == "container" else _STORES[:1]
+        return self._matches_paths((path,), stores)
 
     @property
     def _exposure_rules(self) -> ExposureRules:
@@ -1437,28 +1498,28 @@ class Gate:
         part = Part(what, Effect.READ, "read", frozenset({SECRET}), exposure=exposure)
         if self.setting is None:
             return Verdict(Decision.REFUSE, part=part, reason=reason + ".")
-        decision = self.policy.orchestrator[self.setting][SECRET]
+        auto_refuse = _auto_refuse_exposure(exposure)
+        decision = (
+            Decision.REFUSE if auto_refuse else self.policy.orchestrator[self.setting][SECRET]
+        )
         if decision == Decision.ALLOW:
             return None
-        if decision == Decision.REFUSE:
+        if decision == Decision.REFUSE and not auto_refuse:
             reason += f", which is refused in a `{self.setting}` run."
-        return Verdict(decision, part=part, reason=reason, asked=(part,))
+        return Verdict(decision, part=part, reason=reason, asked=() if auto_refuse else (part,))
 
     def _check_read_boundary(self, path: str, *, verb: str = "reading") -> Verdict | None:
         raw = path or "."
         if "\x00" in raw:
             return Verdict(Decision.REFUSE, reason="A native read needs a valid path")
-        if raw.startswith("/"):
-            norm = os.path.normpath(raw)
-            if norm == "/handoffs" or norm.startswith("/handoffs/"):
-                return None
+        if raw.startswith("/") and self.is_store(os.path.normpath(raw)):
+            return None
+        if self.scope.environment == "container":
+            return None  # as in the shell, which has no more and no less
         absolute = self._absolute(raw)
         real = os.path.realpath(absolute)
-        container = self.scope.environment == "container"
-        roots = [self.workspace]
-        if not container:
-            roots.extend(self.scope.filesystem.read_roots)
-        if self.private_tmp and not container:
+        roots = [self.workspace, *self.scope.filesystem.read_roots]
+        if self.private_tmp:
             roots.append(self.private_tmp)
         roots.extend(r for r in self.internal_read_roots if r)
         allowed_roots = tuple(os.path.realpath(r) for r in roots)
@@ -1468,7 +1529,7 @@ class Gate:
             reason = f"{verb} `{real}` is outside the workspace and allowed `filesystem.read_roots`"
         else:
             reason = f"{verb} `{real}` is outside the workspace"
-        if self.can_ask and not container:
+        if self.can_ask:
             return Verdict(Decision.ASK, reason=reason, read_target=real)
         return Verdict(Decision.REFUSE, reason=reason)
 
@@ -1477,14 +1538,10 @@ class Gate:
             return None
         if "\x00" in path:
             return Verdict(Decision.REFUSE, reason="A native read needs a valid path")
-        if self.scope.environment == "container":
-            boundary = self._check_read_boundary(path, verb="reading")
-            if boundary is not None:
-                return boundary
         absolute = self._absolute(path)
         rules = self.policy.tables.credentials
         # The name as given, and the file behind a symbolic link.
-        names = (absolute, os.path.realpath(absolute))
+        names = (absolute, self._real(absolute))
         if any(rules.is_file(p) or p in self.credentials.paths for p in names):
             return self._exposed(f"reading `{path}`", self._exposure_rules.file(absolute, path))
         return self._check_read_boundary(path, verb="reading")
@@ -1500,7 +1557,10 @@ class Gate:
         if direct is not None:
             return direct
         # The sources are real paths.
-        base = os.path.realpath(self._absolute(path or "."))
+        absolute = self._absolute(path or ".")
+        if self._only_in_container(absolute):
+            return None  # the workspace's credentials are hidden there
+        base = os.path.realpath(absolute)
         found = self._exposure_rules.below(
             [base],
             lambda name: "Narrow the search with `path` or `glob`, or ask for file names only.",
@@ -1517,8 +1577,12 @@ class Gate:
 
     def _check_delete(self, path: str) -> Verdict:
         """The `delete` tool: the same decision as `rm`."""
-        full = os.path.join(self.workspace, os.path.expanduser(path)).rstrip("/")
-        absolute = self._zones.leads_to(full, itself=True)[0]
+        foreign = self._only_in_container(self._absolute(path))
+        if self.scope.environment == "container":
+            full = self._absolute(path)
+        else:
+            full = os.path.join(self.workspace, os.path.expanduser(path)).rstrip("/")
+        absolute = full if foreign else self._zones.leads_to(full, itself=True)[0]
         root = os.path.normpath(self.workspace)
         inside = absolute == root or absolute.startswith(root + "/")
         # A workspace may itself be below /tmp; what is in it is not temporary.
@@ -1526,7 +1590,7 @@ class Gate:
         temporary = not (inside or holds_workspace) and any(
             absolute.startswith(d + "/") for d in self.policy.tables.temp_dirs
         )
-        ephemeral = self._zones.is_ephemeral(absolute)
+        ephemeral = not foreign and self._zones.is_ephemeral(absolute)
         only_link = inside and os.path.islink(absolute)
         free = temporary or ephemeral or only_link
         effect = Effect.WRITE if free else Effect.DESTRUCTIVE
@@ -1562,8 +1626,10 @@ class Gate:
         if not isinstance(path, str) or not path or "\x00" in path:
             return ()
         if tool in ("read_span", "outline"):
-            path = os.path.join(self.workspace, path.lstrip("/"))
+            path = self._searched(path)
         absolute = self._absolute(path)
+        if self._only_in_container(absolute):
+            return None if tool == "delete" else ()
         target = self.mutation_path(tool, path)
         if tool == "delete":
             try:
@@ -1692,11 +1758,15 @@ class Gate:
 
     def _check_writable(self, target: str) -> Verdict | None:
         base_roots = self.writable if self.writable is not None else (self.workspace,)
-        if self.scope.environment == "container" and not self._matches_paths(
-            (target,), (os.path.realpath(self.workspace),)
-        ):
+        if self._only_in_container(target):
+            if self.writable is None and self._matches_paths((target,), ("/tmp",)):
+                return None  # its own, and gone with it
+            place = f"`{self._mounted_as}`"
             return Verdict(
-                Decision.REFUSE, reason="Native writes must stay in the container workspace"
+                Decision.REFUSE,
+                reason=f"`{target}` cannot be changed. In the container only {place} can be"
+                if self.writable is not None
+                else f"`{target}` cannot be changed. In the container only {place} and `/tmp` can be",
             )
         extra = self.scope.filesystem.write_roots if self.setting is not None else ()
         roots = (*base_roots, *extra)
@@ -1725,6 +1795,8 @@ class Gate:
     def _behind(self, path: str, itself: bool = False) -> str:
         """The real path; of a link `itself`, the real path of its directory and its name."""
         full = self._absolute(path).rstrip("/") or "/"
+        if self._only_in_container(full):
+            return full
         parent, last = os.path.split(full)
         if itself and last not in ("", ".", ".."):
             return os.path.join(os.path.realpath(parent), last)
@@ -1765,6 +1837,8 @@ class Gate:
             rows = candidate.rows if plain or candidate.remote else (effect.value,)
             for key in (*rows, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
+                if key == SECRET and _auto_refuse_exposure(candidate.exposure):
+                    found = Decision.REFUSE
                 if key in rows and self._stays_in_container(candidate):
                     found = Decision.ALLOW  # the isolated network is the boundary
                 uses_network = self.contained and not package and rules.uses_network(candidate)
@@ -1812,7 +1886,7 @@ class Gate:
             and (row[part.effect.value] != Decision.ASK)
         ):
             reason = f"`{shorten(part.text)}` uses the network"
-        if decision == Decision.REFUSE:
+        if decision == Decision.REFUSE and not _auto_refuse_exposure(part.exposure):
             reason += f", which is refused in a `{self.setting}` run."
         return Verdict(
             decision, part=part, reason=reason, classification=result, asked=tuple(asked)

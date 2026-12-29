@@ -1106,6 +1106,31 @@ class _Walker:
         if len(named) != 2:
             self._sequence(children, st, parts)
             return len(parts)
+        if operator == "&&":
+            # `a && b && c` parses left-associatively as `(a && b) && c`. Within the chain,
+            # each step only runs if every earlier step succeeded, so earlier assignments hold;
+            # after the chain, only assignments guaranteed before any short-circuit survive.
+            chain: list[SgNode] = []
+            cur = node
+            while cur.kind() == "list":
+                c_children = cur.children()
+                c_named = [c for c in c_children if c.is_named()]
+                c_op = next((c.kind() for c in c_children if c.kind() in ("&&", "||")), "&&")
+                if len(c_named) != 2 or c_op != "&&":
+                    break
+                chain.append(c_named[1])
+                cur = c_named[0]
+            chain.append(cur)
+            chain.reverse()
+            self._statement(chain[0], st, parts)
+            common = dict(st.vars)
+            last = len(parts)
+            for item in chain[1:]:
+                last = len(parts)
+                self._statement(item, st, parts)
+                common = {k: v for k, v in common.items() if st.vars.get(k) == v}
+            st.vars = common
+            return last
         before = st.dirs
         self._statement(named[0], st, parts)
         if operator == "||" and st.dirs != before:

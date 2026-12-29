@@ -224,10 +224,13 @@ def _rg_content(root: Path, base: Path, args: list[str]) -> list[str]:
     names = [p for p in default_tables().credentials.files if "/" not in p]
     excludes = [arg for name in names for arg in ("--iglob", f"!{name}")]
     separator = next(i for i, arg in enumerate(args) if arg in ("--", "-e"))
-    return _rg(
+    lines = _rg(
         root,
         [*args[:separator], *excludes, *args[separator:], _rel(root, base) or "."],
     )
+    if "-l" in args:
+        return [line for line in lines if not _is_credential(root / line)]
+    return [line for line in lines if not _is_credential(root / line.partition(":")[0])]
 
 
 def files_mentioning(root: Path, word: str, path: str = "") -> list[str]:

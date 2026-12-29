@@ -19,18 +19,33 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from deepagents.backends.filesystem import MAX_VIDEO_INPUT_BYTES, _get_backend_read_file_type
-from deepagents.backends.protocol import ExecuteResponse, FileData, ReadResult
-from deepagents.backends.utils import check_empty_content, slice_read_response
+from deepagents.backends.protocol import (
+    DeleteResult,
+    EditResult,
+    ExecuteResponse,
+    FileData,
+    GlobResult,
+    GrepResult,
+    LsResult,
+    ReadResult,
+    WriteResult,
+)
+from deepagents.backends.utils import (
+    check_empty_content,
+    perform_string_replacement,
+    slice_read_response,
+)
 
 from agent_harness.permissions.processes import KEEPALIVE
-from agent_harness.permissions.scope import Scope
+from agent_harness.permissions.scope import CONTAINER_HOME, Scope
+from agent_harness.runtime import container_files
 from agent_harness.runtime.container_compose import ComposeError, Service, read_project
-from agent_harness.runtime.native_files import NativeFiles, _parent
+from agent_harness.runtime.native_files import _RECURSIVE, NativeFiles, _parent
 from agent_harness.runtime.processes import MARK
 from agent_harness.runtime.sandbox import _ACCESS, Limits, _hardened
 from agent_harness.trace import state_dir
@@ -39,7 +54,7 @@ if TYPE_CHECKING:
     from agent_harness.permissions.credentials import WorkspaceDiscovery
     from agent_harness.runtime.container_egress import ContainerEgress
 
-_HOME = "/tmp/harness-home"
+_HOME = CONTAINER_HOME
 _EGRESS = "/mnt/harness-egress"
 _SHELL = "/bin/sh"
 _LABEL = "com.agent-harness.session"
@@ -1167,6 +1182,31 @@ class ContainerBackend:
         finally:
             self._lock.release()
 
+    def capture(
+        self, script: str, *args: str, credentials: tuple[str, ...] = (), body: bytes = b""
+    ) -> container_files.Captured:
+        """Run a script of the harness's own in the session's container, for the file tools.
+
+        `credentials` are those that a command would get, so that the container stays the same.
+        The scripts limit their output themselves.
+        """
+        with self._lock:
+            self._prepare(credentials)
+            prefix = self._exec_prefix(broker=False)
+            try:
+                done = subprocess.run(
+                    [*prefix, "-i", self._name, _SHELL, "-c", script, _SHELL, *args],
+                    input=body,
+                    capture_output=True,
+                    env=self._runtime_env,
+                    timeout=60,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ContainerError("The container did not answer in time.") from exc
+        errors = done.stderr.decode("utf-8", errors="replace")
+        return container_files.Captured(done.returncode, done.stdout, errors)
+
     def _run(
         self,
         name: str,
@@ -1268,7 +1308,9 @@ def _error(output: str, exit_code: int = 1) -> ExecuteResponse:
 
 
 class ContainerShellBackend(NativeFiles):
-    """Share the live bind mount with native workspace tools and run shell commands in the container."""
+    """The files and the shell of a container session, by the paths of the container.
+
+    The tools use the checkout, a live mount, on this machine. The rest is in the container."""
 
     def __init__(
         self,
@@ -1287,47 +1329,137 @@ class ContainerShellBackend(NativeFiles):
     def sandboxed(self) -> bool:
         return True
 
-    def _workspace_path(self, name: str) -> Path:
-        path = Path(name)
-        if path.is_absolute():
-            target = PurePosixPath(name)
-            if target.is_relative_to(self.sandbox.workdir):
-                path = self.sandbox.workspace / target.relative_to(self.sandbox.workdir)
-        else:
-            path = self.sandbox.workspace / path
-        lexical = Path(os.path.abspath(path))
-        if not lexical.is_relative_to(self.sandbox.workspace):
-            raise PermissionError("Container native file access is limited to the workspace.")
-        return lexical
+    # Every path that a tool gets or returns is one of the container. ---------------------
+
+    def _named(self, name: str) -> str:
+        """The absolute path in the container; one of the checkout below the working directory."""
+        path = os.path.normpath(os.path.join(self.sandbox.workdir, name))
+        path = "/" + path.lstrip("/")
+        return self._shown(path)
+
+    def _shown(self, path: str) -> str:
+        """The checkout has the path it has on this machine in the container too."""
+        found = PurePosixPath(path)
+        if not found.is_relative_to(self.sandbox.workspace):
+            return path
+        return str(self.sandbox.workdir / found.relative_to(self.sandbox.workspace))
+
+    def _local(self, path: str) -> Path | None:
+        """Where a path of the container is on this machine, or None if only the container can
+        tell: outside the checkout, or behind a link that leads out of it."""
+        found = PurePosixPath(path)
+        if not found.is_relative_to(self.sandbox.workdir):
+            return None
+        local = (self.sandbox.workspace / found.relative_to(self.sandbox.workdir)).resolve()
+        return local if local.is_relative_to(self.sandbox.workspace) else None
 
     def _resolve_path(self, key: str) -> Path:
-        path = self._workspace_path(key).resolve()
-        if not path.is_relative_to(self.sandbox.workspace):
-            raise PermissionError("A workspace link points outside the container workspace.")
+        path = self._local(self._named(key))
+        if path is None:
+            raise PermissionError("Container native file access is limited to the workspace.")
         limits = self.sandbox.limits
         if any(path.is_relative_to(Path(name)) for name in (*limits.unreadable, *limits.logins)):
             raise PermissionError("A protected workspace file cannot be read.")
         return path
 
-    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
-        # A check followed by reopening a pathname would let a background container process
-        # replace a host-side path ancestor. Open each parent without following symlinks.
+    def _capture(self, script: str, *args: str, body: bytes = b"") -> container_files.Captured:
+        # What a command gets, not the few names that were looked at for this call: with other
+        # credentials the container would be replaced.
+        discovery = self.discover() if self.discover is not None else None
+        if discovery is not None and not discovery.complete:
+            raise ContainerError("Workspace credential discovery was incomplete.")
+        credentials = discovery.credentials.paths if discovery is not None else ()
+        return self.sandbox.capture(script, *args, credentials=credentials, body=body)
+
+    def _translated(self, result: Any, items: str) -> Any:
+        """A result of the tools on this machine, with the paths that the container has."""
+        host, here = str(self.sandbox.workspace), str(self.sandbox.workdir)
+        listed = getattr(result, items)
+        if listed is not None:
+            listed = [{**item, "path": self._shown_entry(item["path"])} for item in listed]
+        error = result.error.replace(host, here) if result.error else result.error
+        return replace(result, **{items: listed, "error": error})
+
+    def _shown_entry(self, path: str) -> str:
+        return self._shown(path) + ("/" if path.endswith("/") else "")
+
+    def ls(self, path: str) -> LsResult:
+        path = self._named(path)
+        local = self._local(path)
+        if local is not None and not self._leads_out(local):
+            return self._translated(super().ls(path), "entries")
         try:
-            path = self._resolve_path(file_path)
-            with _parent(str(path)) as (parent, name):
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-            with os.fdopen(fd, "rb") as file:
-                info = os.fstat(file.fileno())
-                if not stat.S_ISREG(info.st_mode):
-                    raise OSError("Native reads require a regular workspace file.")
-                kind = _get_backend_read_file_type(file_path)
-                if kind == "video" and info.st_size > MAX_VIDEO_INPUT_BYTES:
-                    return ReadResult(
-                        error=f"Video file exceeds maximum input size of {MAX_VIDEO_INPUT_BYTES} bytes"
-                    )
-                raw = file.read()
+            return container_files.ls(self._capture, path)
+        except (OSError, ContainerError) as exc:
+            return LsResult(error=f"Cannot list '{path}': {exc}")
+
+    def _leads_out(self, directory: Path) -> bool:
+        """Whether a link in the directory can only be followed in the container."""
+        try:
+            links = [entry.name for entry in os.scandir(directory) if entry.is_symlink()]
+        except OSError:
+            return False
+        return any(self._local(self._shown(str(directory / name))) is None for name in links)
+
+    def glob(self, pattern: str, path: str | None = None) -> GlobResult:
+        pattern, path = container_files.split_pattern(pattern, path)
+        path = self._named(path or ".")
+        if self._local(path) is not None:
+            return self._translated(super().glob(pattern, path), "matches")
+        try:
+            other = str(self.sandbox.workspace)
+            return container_files.glob(self._capture, pattern, path, other=other)
+        except (OSError, ContainerError) as exc:
+            return GlobResult(error=f"Error globbing path '{path}': {exc}", matches=[])
+
+    def grep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+        context_lines: int = 0,
+        ignore_case: bool = False,
+    ) -> GrepResult:
+        path = self._named(path or ".")
+        if self._local(path) is not None:
+            found = super().grep(
+                pattern,
+                path,
+                glob,
+                max_count=max_count,
+                context_lines=context_lines,
+                ignore_case=ignore_case,
+            )
+            return self._translated(found, "matches")
+        try:
+            return container_files.grep(
+                self._capture,
+                pattern,
+                path,
+                glob,
+                other=str(self.sandbox.workspace),
+                max_count=max_count,
+                ignore_case=ignore_case,
+            )
+        except (OSError, ContainerError) as exc:
+            return GrepResult(error=f"Error searching path '{path}': {exc}", matches=[])
+
+    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        file_path = self._named(file_path)
+        kind = _get_backend_read_file_type(file_path)
+        try:
+            if self._local(file_path) is None:
+                raw = container_files.read(self._capture, file_path)
+            else:
+                raw = self._read_workspace(file_path, kind)
         except (OSError, RuntimeError) as exc:
-            return ReadResult(error=f"Error reading file '{file_path}': {exc}")
+            return ReadResult(error=f"Error reading file '{file_path}': {self._said(exc)}")
+        if kind == "video" and len(raw) > MAX_VIDEO_INPUT_BYTES:
+            return ReadResult(
+                error=f"Video file exceeds maximum input size of {MAX_VIDEO_INPUT_BYTES} bytes"
+            )
         if kind != "text":
             return ReadResult(
                 file_data=FileData(content=base64.b64encode(raw).decode("ascii"), encoding="base64")
@@ -1341,8 +1473,76 @@ class ContainerShellBackend(NativeFiles):
             return ReadResult(file_data=FileData(content=empty, encoding="utf-8"))
         return slice_read_response(FileData(content=content, encoding="utf-8"), offset, limit)
 
+    def _read_workspace(self, file_path: str, kind: str) -> bytes:
+        # A check followed by reopening a pathname would let a background container process
+        # replace a host-side path ancestor. Open each parent without following symlinks.
+        path = self._resolve_path(file_path)
+        with _parent(str(path)) as (parent, name):
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError("Native reads require a regular workspace file.")
+            # One byte more than allowed is enough to refuse it.
+            return file.read(MAX_VIDEO_INPUT_BYTES + 1 if kind == "video" else -1)
+
+    def _said(self, error: Exception | str) -> str:
+        return str(error).replace(str(self.sandbox.workspace), str(self.sandbox.workdir))
+
+    def write(self, file_path: str, content: str) -> WriteResult:
+        file_path = self._named(file_path)
+        if self._local(file_path) is not None:
+            done = super().write(file_path, content)
+            return replace(done, error=self._said(done.error)) if done.error else done
+        try:
+            self._changes_container()
+            container_files.write(self._capture, file_path, content)
+        except (OSError, RuntimeError, UnicodeError) as exc:
+            return WriteResult(error=f"Error writing file '{file_path}': {exc}")
+        return WriteResult(path=file_path)
+
+    def edit(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> EditResult:
+        file_path = self._named(file_path)
+        if self._local(file_path) is not None:
+            done = super().edit(file_path, old_string, new_string, replace_all)
+            return replace(done, error=self._said(done.error)) if done.error else done
+        try:
+            self._changes_container()
+            content = container_files.read(self._capture, file_path).decode("utf-8")
+            result = perform_string_replacement(content, old_string, new_string, replace_all)
+            if isinstance(result, str):
+                return EditResult(error=result)
+            content, occurrences = result
+            container_files.write(self._capture, file_path, content)
+        except (OSError, RuntimeError, UnicodeError) as exc:
+            return EditResult(error=f"Error editing file '{file_path}': {exc}")
+        return EditResult(path=file_path, occurrences=int(occurrences))
+
+    def delete(self, file_path: str) -> DeleteResult:
+        file_path = self._named(file_path)
+        # A link is deleted where it is, wherever it leads.
+        if PurePosixPath(file_path).is_relative_to(self.sandbox.workdir):
+            done = super().delete(file_path)
+            return replace(done, error=self._said(done.error)) if done.error else done
+        try:
+            self._changes_container()
+            container_files.delete(self._capture, file_path, recursive=_RECURSIVE.get())
+        except (OSError, RuntimeError) as exc:
+            return DeleteResult(error=f"Error deleting '{file_path}': {exc}")
+        return DeleteResult(path=file_path)
+
+    def _changes_container(self) -> None:
+        # The commands of such a session run in containers of their own, which do not see it.
+        if self.sandbox.limits.read_only_workspace or self.sandbox.limits.only is not None:
+            raise PermissionError("Only the files of this task can be changed.")
+
     def _mutation_path(self, file_path: str) -> str:
-        path = self._workspace_path(file_path)
+        found = PurePosixPath(self._named(file_path))
+        if not found.is_relative_to(self.sandbox.workdir):
+            raise PermissionError("Container native file access is limited to the workspace.")
+        path = self.sandbox.workspace / found.relative_to(self.sandbox.workdir)
         limits = self.sandbox.limits
         if limits.read_only_workspace:
             raise PermissionError("The container workspace is read-only.")
@@ -1352,7 +1552,9 @@ class ContainerShellBackend(NativeFiles):
             for protected in (*reserved, *(Path(name) for name in limits.read_only))
         ):
             raise PermissionError("A protected workspace path cannot be changed.")
-        self._resolve_path(file_path)
+        protected = (*limits.unreadable, *limits.logins)
+        if any(path.is_relative_to(Path(name)) for name in protected):
+            raise PermissionError("A protected workspace file cannot be changed.")
         return str(path)
 
     def _execute(self, command: str, **kwargs: Any) -> ExecuteResponse:

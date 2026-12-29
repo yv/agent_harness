@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -146,7 +147,7 @@ class HarnessServer(AgentServerACP):
     ) -> None:
         self._bundle = bundle
         self._exa_key = exa_key
-        self._display = SessionDisplay(recorder)
+        self._display = SessionDisplay(recorder, self._local_path)
         # The turn that runs in each session, so that it can be cancelled at once.
         self._turns: dict[str, asyncio.Future[PromptResponse]] = {}
         self._policy = policy or default_policy()
@@ -335,6 +336,17 @@ class HarnessServer(AgentServerACP):
 
     def _session_workspace(self, session_id: str, cwd: str) -> _Workspace:
         return self._session_workspaces.get(session_id) or self._workspace(cwd)
+
+    def _local_path(self, session_id: str, path: str) -> str:
+        """Where the client finds a file that the agent names by its path in the container."""
+        workspace = self._session_workspaces.get(session_id)
+        if workspace is None:
+            return path
+        inside = workspace.scope.checkout_path(path)
+        if inside == path:
+            return path
+        cwd = self._session_cwds.get(session_id) or self._cwd
+        return os.path.normpath(os.path.join(cwd, inside))
 
     def _reset_agent(self, session_id: str) -> None:
         workspace = self._session_workspaces.get(session_id) or _BUILD_WORKSPACE.get()

@@ -204,7 +204,7 @@ async def run_subagent(
             middleware.insert(1, CredentialMiddleware(ctx.secrets))
         if observer is not None:
             middleware.insert(0, ObserverMiddleware(observer, run))
-        prompt = render(spec.prompt, cwd=str(ctx.cwd))
+        prompt = render(spec.prompt, cwd=ctx.scope.shown_path(ctx.cwd, ctx.cwd))
         if spec.project_instructions:
             rules = project_instructions(spec.project_instructions, ctx.cwd, gate)
             prompt = "\n\n".join(part for part in (prompt, rules) if part)
