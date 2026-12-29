@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import os
 import shlex
+import signal
 import stat
 import subprocess
+import sys
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -189,6 +192,122 @@ def test_owned_container_applies_runtime_isolation_before_image_exec(tmp_path, m
     finally:
         backend.close()
     assert calls[-1] == ["rm", "--force", "--volumes", name]
+
+
+# A container is a file in `$FAKE`. `exec` runs the command here, as long as the file is there.
+_FAKE_RUNTIME = """#!/bin/sh
+[ "$1" = --remote=false ] && shift
+last() { for x; do :; done; echo "$x"; }
+case "$1" in
+  info) echo true ;;
+  run)
+    while [ "$1" != --name ]; do shift; done
+    touch "$FAKE/starting"; sleep "${START:-0}"; touch "$FAKE/$2" ;;
+  container)
+    [ -e "$FAKE/$(last "$@")" ] || { echo "Error: no such container" >&2; exit 125; }
+    cat "$FAKE/$(last "$@")" | grep . || echo true ;;
+  ps) name=$(last "$@"); [ ! -e "$FAKE/${name#name=}" ] || echo "${name#name=}" ;;
+  rm) rm -f "$FAKE/$(last "$@")" ;;
+  exec)
+    while [ "$1" != /bin/sh ]; do name=$1; shift; done
+    [ -e "$FAKE/$name" ] && ! grep -q false "$FAKE/$name" || { echo "not running" >&2; exit 125; }
+    case "$3" in
+      wait) touch "$FAKE/waiting"; while [ -e "$FAKE/$name" ]; do sleep 0.05; done; exit 137 ;;
+      *mkdir*) ;;
+      *) /bin/sh -c "$3" ;;
+    esac ;;
+esac
+"""
+
+
+@pytest.fixture
+def fake_podman(tmp_path, monkeypatch):
+    """The directory with the containers of a stand-in for podman."""
+    (tmp_path / "bin").mkdir()
+    program = tmp_path / "bin/podman"
+    program.write_text(_FAKE_RUNTIME)
+    program.chmod(0o755)
+    containers = tmp_path / "containers"
+    containers.mkdir()
+    (tmp_path / "ws").mkdir()
+    monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE", str(containers))
+    return containers
+
+
+def _podman_backend(workspace: Path) -> ContainerBackend:
+    config = ContainerScope(image="python:3.13-slim", runtime="podman")
+    scope = Scope(environment="container", container=config)
+    return ContainerBackend(scope, Limits(workspace=str(workspace), tmp="/tmp"))
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_container_that_died_is_replaced(tmp_path, fake_podman, gone):
+    backend = _podman_backend(tmp_path / "ws")
+    try:
+        assert backend.execute("echo one").output == "one\n"
+        first = backend._name
+        assert backend.execute("echo two").output == "two\n" and backend._name == first
+        if gone:
+            (fake_podman / first).unlink()
+        else:
+            (fake_podman / first).write_text("false\n")
+        assert backend.execute("echo three").output == "three\n"
+        assert backend._name != first and not (fake_podman / first).exists()
+    finally:
+        backend.close()
+    assert not list(fake_podman.glob("harness-*"))
+
+
+def test_a_problem_of_the_runtime_is_not_taken_for_a_dead_container(tmp_path, monkeypatch):
+    backend = _backend(tmp_path)
+
+    def control(args, **kwargs):
+        raise ContainerError("The container runtime could not complete container.")
+
+    monkeypatch.setattr(backend, "_control", control)
+    with pytest.raises(ContainerError, match="could not complete"):
+        backend._running("harness-x")
+
+
+_SESSION = """
+import sys, threading, time
+from pathlib import Path
+from agent_harness import cli
+from agent_harness.permissions.scope import ContainerScope, Scope
+from agent_harness.runtime.container import ContainerBackend
+from agent_harness.runtime.sandbox import Limits
+
+cli._handle_signals()
+config = ContainerScope(image="python:3.13-slim", runtime="podman")
+scope = Scope(environment="container", container=config)
+backend = ContainerBackend(scope, Limits(workspace=sys.argv[1], tmp="/tmp"))
+backend.start()
+threading.Thread(target=backend.execute, args=("wait",)).start()
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("moment", ["waiting", "starting"])
+def test_a_signal_removes_the_container_and_ends_the_process(
+    tmp_path, fake_podman, monkeypatch, signum, moment
+):
+    # While a command holds the lock, and while the client still makes the container.
+    monkeypatch.setenv("START", "1" if moment == "starting" else "0")
+    process = subprocess.Popen([sys.executable, "-c", _SESSION, str(tmp_path / "ws")])
+    try:
+        end = time.monotonic() + 30
+        while not (fake_podman / moment).exists() and time.monotonic() < end:
+            assert process.poll() is None
+            time.sleep(0.02)
+        process.send_signal(signum)
+        assert process.wait(20) == -signum
+    finally:
+        process.kill()
+        process.wait()
+    time.sleep(0.2)
+    assert not list(fake_podman.glob("harness-*"))
 
 
 def test_devcontainer_uses_configuration_only_and_keeps_standalone_network_closed(
@@ -419,6 +538,8 @@ def test_process_control_and_json_tool_are_allowed_in_the_container(tmp_path, se
         "pkill -f relay.py",
         "pkill -if RELAY",
         "pkill -x sh",
+        "pkill podman",
+        "pkill -x podman-init",
         "pkill -f sleep",
         "pkill -v -f app.py",
         "pkill -u 501",

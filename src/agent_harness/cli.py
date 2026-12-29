@@ -5,7 +5,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
+import signal
 import sys
+import threading
+from types import FrameType
 
 from dotenv import load_dotenv
 
@@ -42,6 +46,26 @@ def _container_override(args: argparse.Namespace) -> dict[str, str] | None:
     }
     configured = {key: value for key, value in options.items() if value is not None}
     return configured if args.container or configured else None
+
+
+def _end(signum: int, frame: FrameType | None) -> None:
+    """Remove the containers, then end by the signal as if nobody had caught it."""
+    signal.signal(signum, signal.SIG_DFL)
+    # Without the module there is no container, and importing it would take a while.
+    container = sys.modules.get("agent_harness.runtime.container")
+    try:
+        if container is not None:
+            container.abandon_all()
+    finally:
+        os.kill(os.getpid(), signum)
+
+
+def _handle_signals() -> None:
+    # Python ends at these without `atexit` and `finally`, and containers would stay behind.
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(signum) is signal.SIG_DFL:  # `nohup` ignores SIGHUP
+                signal.signal(signum, _end)
 
 
 def _role_models(values: list[str] | None) -> dict[str, str]:
@@ -297,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"harness: {exc}", file=sys.stderr)
         return 2
 
+    _handle_signals()
     try:
         if args.command == "acp":
             from pathlib import Path

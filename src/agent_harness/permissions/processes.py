@@ -16,6 +16,7 @@ KEEPALIVE = "while :; do sleep 3600; done"
 # Name and command line, which `runtime/container.py` and `runtime/container_egress.py` determine.
 _HARNESS = (
     ("docker-init", f"/sbin/docker-init -- /bin/sh -c {KEEPALIVE}"),
+    ("podman-init", f"/run/podman-init -- /bin/sh -c {KEEPALIVE}"),
     ("catatonit", f"/run/podman-init -- /bin/sh -c {KEEPALIVE}"),
     ("sh", f"/bin/sh -c {KEEPALIVE}"),
     ("sleep", "sleep 3600"),

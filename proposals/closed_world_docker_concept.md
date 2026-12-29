@@ -8,7 +8,7 @@ related: [workspace_containment_concept.md, local_sandbox_allowlist_concept.md, 
 ---
 # Closed world in Docker and allowlisted egress
 
-Status: Active. Local container execution and the session egress broker are ready for review. The localization suite can use a disposable read-only container workspace. Rootless Podman verification, storage quotas for writable evals, and the SWE-bench and Terminal-Bench suite integrations remain open.
+Status: Active. Local container execution and the session egress broker are ready for review. The localization suite can use a disposable read-only container workspace. Local image sessions, egress and the localization suite were validated under rootless Podman on Linux and Docker on MacOS (see Validation). The three defects found there are fixed and wait for review. Storage quotas for writable evals and the SWE-bench and Terminal-Bench suite integrations remain open.
 
 ## Problem
 
@@ -173,6 +173,37 @@ an unlisted host. Direct DNS and direct external TCP failed in the standalone co
 - [ ] Add disposable workspace lifecycle and explicit artifact export for end-to-end eval suites (`swe`, `tb2`) on rootless Podman on Linux
 - [ ] Enforce storage quotas for writable evaluations and verify resource caps under rootless Podman on Linux
 - [ ] [review] Preserve the recorded container config across `loc` resume and clean up disposable workspaces on cancellation
+
+## Validation on 2026-12-29
+
+Live checks with real containers: rootless Podman 5.7 on Linux, Docker Desktop on MacOS. State tags are unchanged; they
+wait for the user's review.
+
+Confirmed on both systems: no capabilities, `no_new_privs`, read-only image root, memory, CPU and PID limits, no direct
+TCP or DNS, no host home or daemon socket; shared view of shell, native tools and code search; protected `.git` and
+`.agent-harness`, masked credentials (also files created during the session), worker file limits; removal of the
+process tree on timeout and on ACP cancel; host, method, path and redirect rules, stripping of login headers, pip
+through the broker; `harness eval loc` with four parallel containers, equal scores with and without a container, resume
+and cancellation. Only on MacOS, since these require Docker: Compose with companions, a named project shared by two
+sessions, and devcontainers through the reference CLI.
+
+Defects found, fixed on the same day with regression tests, and checked again live on both systems:
+
+- **Logins of private registries were not sent (Phase 2).** A private registry of the user's settings that was also in
+  `network.hosts` counted as a general host, without its login and open to `PUT`. It now stays a registry: it gets its
+  login and can only be read from. The same holds for a local session with an allowlist.
+- **A container that had died was not replaced (Phase 1).** The backend now asks the runtime before each command
+  whether the container still runs. The `pkill` rule also knows `podman-init`, the name of the init process under Podman.
+- **SIGTERM left containers behind (Phase 1).** On SIGTERM and SIGHUP the harness removes its containers, unnamed
+  Compose companions and networks, also while a command runs or a container starts, and then ends by the signal.
+  SIGKILL still leaves them, and nothing removes what earlier sessions left. Disposable workspace copies in the
+  temporary directory also stay after a signal.
+
+Smaller points: `--copy-workspace` can end in a `PermissionError` on MacOS when the copy has an `.agent-harness`
+directory, since removing it fails for a moment after the container is gone. Ctrl-C does not end `harness run` while a
+command runs, with or without a container. On Linux eight unit tests fail when pytest's directory is below `/tmp`, and one in
+`test_local.py` always does. On MacOS another test in `test_local.py` fails now and then. All of these are older, except
+`test_the_workdir_of_the_container_is_the_workspace`, one of the eight.
 
 ## Acceptance
 

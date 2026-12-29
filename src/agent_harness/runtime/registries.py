@@ -292,8 +292,15 @@ class Registries:
             if self.scope.network.mode == "allowlist"
             else frozenset()
         )
+        # `network.hosts` says what may be reached. A registry of the user that is listed there is
+        # still a registry: it gets its login, and commands can only read from it.
+        fixed = frozenset(self.rules.downloads)
+        named = settings.home_hosts | {r.host for r in approved}
+        registries = frozenset(
+            h for h in frozenset(self.rules.registries) | (named - fixed) if not match_host(h, deny)
+        )
         downloads = frozenset(
-            h for h in (frozenset(self.rules.downloads) | scoped_hosts) if not match_host(h, deny)
+            h for h in fixed | (scoped_hosts - registries) if not match_host(h, deny)
         )
         logins, pending = [], {}
         for login in settings.logins:
@@ -304,12 +311,6 @@ class Registries:
                 logins.append(login)
             elif login.host not in downloads:
                 pending.setdefault(login.host, wanted)
-        named = settings.home_hosts | {r.host for r in approved}
-        registries = frozenset(
-            h
-            for h in (frozenset(self.rules.registries) | (named - downloads))
-            if not match_host(h, deny)
-        )
         return Route(
             registries=registries,
             downloads=downloads,

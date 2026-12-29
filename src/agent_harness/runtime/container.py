@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -70,6 +71,10 @@ _RESERVED = tuple(
     )
 )
 _IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:@-]*\Z")
+
+
+# The sessions of this process that may have containers, for `abandon_all`.
+_ACTIVE: set[ContainerBackend] = set()
 
 
 class ContainerError(RuntimeError):
@@ -178,6 +183,8 @@ class ContainerBackend:
         self._runtime_env.pop("CONTAINER_HOST", None)
         self._runtime_env.pop("CONTAINER_CONNECTION", None)
         self._containers: set[str] = set()
+        # Those whose `run` has not returned yet.
+        self._starting: set[str] = set()
         self._atexit = False
         self._validate()
 
@@ -432,6 +439,8 @@ class ContainerBackend:
         return prefix
 
     def _new_container(self, mounts: tuple[_Mount, ...], *, broker: bool) -> str:
+        if self._closed:
+            raise ContainerError("The container session has closed.")
         image, network = self._image_and_network()
         if broker:
             self._network_id = network
@@ -507,10 +516,8 @@ class ContainerBackend:
                 KEEPALIVE,
             )
         )
-        # Retain the name before submitting `run`: a timed-out client may have created it.
-        self._containers.add(name)
         try:
-            self._control(args)
+            self._launch(name, args)
             self._control(
                 [
                     *self._exec_prefix()[1:],
@@ -524,6 +531,15 @@ class ContainerBackend:
             self._remove(name)
             raise
         return name
+
+    def _launch(self, name: str, args: list[str]) -> None:
+        # Retain the name before submitting `run`: a timed-out client may have created it.
+        self._containers.add(name)
+        self._starting.add(name)
+        try:
+            self._control(args)
+        finally:
+            self._starting.discard(name)
 
     def _image_and_network(self) -> tuple[str, str]:
         if self.config.image:
@@ -693,7 +709,6 @@ class ContainerBackend:
                     self._managed_app = definition.image, definition.name, definition.environment
                     continue
                 name = f"harness-{uuid.uuid4().hex}"
-                self._containers.add(name)
                 self._managed_services.add(name)
                 args = [
                     "run",
@@ -722,7 +737,7 @@ class ContainerBackend:
                 if definition.entrypoint:
                     args.extend(("--entrypoint", definition.entrypoint[0]))
                 args.extend((definition.image, *definition.entrypoint[1:], *definition.command))
-                self._control(args)
+                self._launch(name, args)
             self._validate_network(network_id)
         except BaseException:
             self._close_compose()
@@ -963,6 +978,18 @@ class ContainerBackend:
                 raise
         self._containers.discard(name)
 
+    def _running(self, name: str) -> bool:
+        try:
+            return (
+                self._control(["container", "inspect", "--format", "{{.State.Running}}", name])
+                == "true"
+            )
+        except ContainerError as exc:
+            # Only a missing container is replaced. Another problem of the runtime is reported.
+            if "no such" in str(exc).lower():
+                return False
+            raise
+
     def _mount_snapshot(
         self, mounts: tuple[_Mount, ...]
     ) -> tuple[tuple[_Mount, tuple[int, int, int] | None], ...]:
@@ -989,6 +1016,7 @@ class ContainerBackend:
         if not self._atexit:
             atexit.register(self.close)
             self._atexit = True
+            _ACTIVE.add(self)
         try:
             mounts = self._workspace_mounts(
                 credentials,
@@ -996,7 +1024,7 @@ class ContainerBackend:
                 only=self.limits.only,
             )
             snapshot = self._mount_snapshot(mounts)
-            if self._name and snapshot == self._mount_state:
+            if self._name and snapshot == self._mount_state and self._running(self._name):
                 if self._network_id not in {"", "none"}:
                     self._validate_network(self._network_id)
                 if self.egress is not None:
@@ -1046,6 +1074,32 @@ class ContainerBackend:
             if self._atexit:
                 atexit.unregister(self.close)
                 self._atexit = False
+            _ACTIVE.discard(self)
+
+    def abandon(self) -> None:
+        """Remove what the session left on the machine, before a signal ends the process.
+
+        A running command holds the lock, so this works without it. It goes on after an error:
+        nothing can be done about one any more.
+        """
+        self._closed = True
+        end = time.monotonic() + 10
+        for name in tuple(self._containers):
+            with contextlib.suppress(Exception):
+                # The client of a `run` goes on without us and may still make the container.
+                while name in self._starting and time.monotonic() < end:
+                    if self._control(["ps", "--all", "--quiet", "--filter", f"name={name}"]):
+                        break
+                    time.sleep(0.1)
+                self._remove(name)
+        for step in (
+            self._close_compose,
+            self.egress.close if self.egress is not None else None,
+            self._masks.cleanup if self._masks is not None else None,
+        ):
+            if step is not None:
+                with contextlib.suppress(Exception):
+                    step()
 
     def wrap(self, command: str, *args: Any, **kwargs: Any) -> str:
         raise ContainerError("Use the container executor for commands in a container session.")
@@ -1162,6 +1216,15 @@ class ContainerBackend:
             return ExecuteResponse(
                 output=f"{output}\n{reason}".lstrip(), exit_code=interrupted, truncated=truncated
             )
+
+
+def abandon_all() -> None:
+    """Remove the containers of all sessions of this process (`ContainerBackend.abandon`)."""
+    threads = [threading.Thread(target=session.abandon) for session in tuple(_ACTIVE)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 def _collect(

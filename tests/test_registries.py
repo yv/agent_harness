@@ -47,7 +47,7 @@ from agent_harness.permissions.registries import (
     read_settings,
     read_variables,
 )
-from agent_harness.permissions.scope import NetworkHostRule
+from agent_harness.permissions.scope import NetworkHostRule, NetworkScope, Scope
 from agent_harness.runtime import forwarder
 from agent_harness.runtime import gateway as gateway_module
 from agent_harness.runtime.gateway import Gateway, Route
@@ -383,6 +383,47 @@ def test_container_egress_separates_api_writes_from_registry_reads(registry):
     assert "authorization" not in {key.lower() for key in asked[0][2]}
     assert "x-http-method-override" not in {key.lower() for key in asked[0][2]}
     gateway.close()
+
+
+@pytest.mark.parametrize("home", [True, False])
+def test_a_private_registry_in_the_scope_keeps_its_login(tmp_path, registry, home):
+    make, asked = registry
+    for name in ("home", "ws", "client"):
+        (tmp_path / name).mkdir()
+    settings = tmp_path / ("home" if home else "ws") / ".npmrc"
+    settings.write_text(f"{SCOPED}{TOKEN if home else '${CORP_TOKEN}'}\n")
+    store = LoginStore(tmp_path / "logins.json")
+    network = NetworkScope(
+        mode="allowlist", hosts=(HOST, "api.test", "github.com"), deny_hosts=("denied.test",)
+    )
+    registries = Registries(
+        tmp_path / "ws",
+        default_policy().access,
+        env={"CORP_TOKEN": TOKEN},
+        store=store,
+        home=tmp_path / "home",
+        gateway=make(),
+        scope=Scope(configured=True, environment="container", network=network),
+    )
+    if not home:
+        # A login that a project asks for is only used after the user allowed it.
+        assert not registries.container_route(tmp_path / "client", "/m", "http://x")[0].logins
+        store.allow(registries.workspace, [Reach(HOST, "CORP_TOKEN")])
+    allowed, _ = registries.container_route(tmp_path / "client", "/m", "http://x")
+    assert (allowed.registries, allowed.downloads) == ({HOST}, {"github.com"})
+    assert allowed.general == {"api.test"}
+    with registries.gateway.open(allowed) as address:
+        opener = client(registries.gateway, address)
+        forged = {"Authorization": "Bearer forged"}
+        assert fetch(opener, f"https://{HOST}/x", headers=forged) == (200, b"granted")
+        assert fetch(opener, f"https://{HOST}/x", method="PUT")[0] == 403
+        assert fetch(opener, "https://api.test/x")[0] in (401, 502)
+    assert ("PUT", "/x") not in [item[:2] for item in asked]
+    assert [TOKEN in str(item[2]) for item in asked] == [True] + [False] * (len(asked) - 1)
+    # The same holds for a local session.
+    local = registries._route(registries._find().settings, frozenset())
+    assert HOST in local.registries and local.login(HOST, "/x") is not None
+    registries.gateway.close()
 
 
 def test_container_egress_restricts_paths_and_methods_after_connect(registry):
