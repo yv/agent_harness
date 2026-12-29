@@ -1,0 +1,473 @@
+from __future__ import annotations
+
+import os
+import shlex
+import stat
+import subprocess
+import threading
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+
+import pytest
+
+from agent_harness.permissions.policy import default_policy
+from agent_harness.permissions.scope import ContainerScope, NetworkScope, Scope
+from agent_harness.runtime import container
+from agent_harness.runtime.container import (
+    ContainerBackend,
+    ContainerError,
+    ContainerShellBackend,
+    _collect,
+)
+from agent_harness.runtime.container_compose import ComposeError, services
+from agent_harness.runtime.sandbox import Limits, ShellAccess, shell_access
+
+
+def _backend(workspace: Path, **limits) -> ContainerBackend:
+    scope = Scope(environment="container", container=ContainerScope(image="python:3.13-slim"))
+    return ContainerBackend(scope, Limits(workspace=str(workspace), tmp="/tmp", **limits))
+
+
+def test_workspace_mounts_hide_credentials_and_protect_control_files(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git/config").write_text("[core]\n")
+    (tmp_path / ".agent-harness").mkdir()
+    secret = tmp_path / ".env"
+    secret.write_text("SECRET=synthetic")
+    with_secret = _backend(tmp_path, unreadable=(str(secret),))
+    try:
+        mounts = with_secret._workspace_mounts((), read_only=False, only=None)
+        by_target = {str(mount.target): mount for mount in mounts}
+        assert not by_target["/workspace"].readonly
+        assert by_target["/workspace/.git"].readonly
+        assert by_target["/workspace/.agent-harness"].readonly
+        masked = by_target["/workspace/.env"]
+        assert masked.readonly and masked.source != secret
+        assert masked.source.stat().st_size == 0
+        before = with_secret._mount_snapshot(mounts)
+        (tmp_path / ".env.new").write_text("SECRET=replacement")
+        (tmp_path / ".env.new").replace(secret)
+        assert with_secret._mount_snapshot(mounts) != before
+    finally:
+        with_secret.close()
+
+
+def test_host_socket_and_protected_hard_link_fail_before_runtime(tmp_path, monkeypatch):
+    socket_path = tmp_path / "s"
+    socket_path.touch()
+    backend = _backend(tmp_path)
+    original_stat = container._stat
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            container,
+            "_stat",
+            lambda path: (
+                SimpleNamespace(st_mode=stat.S_IFSOCK)
+                if path == socket_path
+                else original_stat(path)
+            ),
+        )
+        with pytest.raises(ContainerError, match="host socket"):
+            backend._workspace_mounts((), read_only=False, only=None)
+    secret = tmp_path / ".env"
+    secret.touch()
+    os.link(secret, tmp_path / "alias")
+    with pytest.raises(ContainerError, match="hard links"):
+        backend._workspace_mounts((str(secret),), read_only=False, only=None)
+
+
+def test_worker_mount_exposes_only_existing_selected_writable_paths(tmp_path):
+    subtree = tmp_path / "allowed"
+    subtree.mkdir()
+    backend = _backend(tmp_path)
+    mounts = backend._workspace_mounts((), read_only=False, only=(str(subtree),))
+    by_target = {mount.target: mount for mount in mounts}
+    assert by_target[PurePosixPath("/workspace")].readonly
+    assert not by_target[PurePosixPath("/workspace/allowed")].readonly
+    with pytest.raises(ContainerError, match="must exist"):
+        backend._workspace_mounts((), read_only=False, only=(str(tmp_path / "missing"),))
+
+
+def test_native_view_rejects_host_paths_and_protects_mutations(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "data").write_text("inside")
+    outside = tmp_path / "outside"
+    outside.write_text("outside")
+    (workspace / "link").symlink_to(outside)
+    backend = _backend(workspace)
+    shell = ContainerShellBackend(root_dir=str(workspace), sandbox=backend, virtual_mode=False)
+    assert shell.read("/workspace/data").error is None
+    assert shell.read(str(outside)).error
+    assert shell.read("link").error
+    assert shell.write(".git/config", "invalid").error
+    assert shell.write(str(outside), "invalid").error
+    with shell_access(ShellAccess(outside=True)):
+        event = shell.execute("pwd")
+    assert event.exit_code == 1 and "outside the container" in event.output
+
+
+def test_output_collection_bounds_bytes_and_reports_cancellation():
+    with subprocess.Popen(
+        ["/bin/sh", "-c", "printf 'hello'; printf 'warning' >&2"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        output, truncated, interrupted = _collect(process, 3, None)
+    assert output == "hello\n[stderr] warning"
+    assert not truncated and not interrupted
+    event = threading.Event()
+    event.set()
+    with subprocess.Popen(
+        ["/bin/sh", "-c", "exec sleep 5"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        assert _collect(process, 3, event)[2] == 130
+        process.kill()
+
+
+def test_managed_compose_rejects_features_that_can_escape_container(tmp_path):
+    path = tmp_path / "compose.yml"
+    good = """
+services:
+  app:
+    image: python:3.13-slim
+    volumes: [.:/workspace]
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: local-dev
+"""
+    path.write_text(good)
+    app, db = services(path, "app", tmp_path, "/workspace")
+    assert app.image == "python:3.13-slim" and db.environment == {"POSTGRES_PASSWORD": "local-dev"}
+    for unsafe in (
+        good.replace("local-dev", "${HOME}"),
+        good.replace(".:/workspace", "/var/run/docker.sock:/var/run/docker.sock"),
+        good.replace("image: postgres:17", "image: postgres:17\n    privileged: true"),
+    ):
+        path.write_text(unsafe)
+        with pytest.raises(ComposeError):
+            services(path, "app", tmp_path, "/workspace")
+
+
+def test_resource_limits_have_closed_default(tmp_path):
+    backend = _backend(tmp_path)
+    assert backend._image_and_network() == ("python:3.13-slim", "none")
+    empty = replace(backend.scope.network, mode="allowlist")
+    empty_backend = ContainerBackend(replace(backend.scope, network=empty), backend.limits)
+    assert not empty_backend.routes
+    allowlist = replace(empty, hosts=("registry.example.org",))
+    with pytest.raises(ContainerError, match="requires an egress broker"):
+        ContainerBackend(replace(backend.scope, network=allowlist), backend.limits)
+
+
+def test_owned_container_applies_runtime_isolation_before_image_exec(tmp_path, monkeypatch):
+    backend = _backend(tmp_path)
+    backend._runtime = "docker"
+    backend._executable = "docker"
+    calls = []
+    monkeypatch.setattr(backend, "_control", lambda args, **kwargs: calls.append(args) or "")
+    mounts = backend._workspace_mounts((), read_only=False, only=None)
+    name = backend._new_container(mounts, broker=True)
+    try:
+        run = calls[0]
+        for flag, value in (
+            ("--network", "none"),
+            ("--pids-limit", "512"),
+            ("--cpus", "2.0"),
+            ("--memory", "4g"),
+        ):
+            assert run[run.index(flag) + 1] == value
+        assert "--cap-drop=ALL" in run and "--security-opt=no-new-privileges" in run
+        assert "--read-only" in run and "--pull=never" in run
+        assert "exec,nosuid,nodev" in run[run.index("--tmpfs") + 1]
+        assert int(run[run.index("--user") + 1].split(":")[0]) > 0
+        assert calls[1][0] == "exec" and name in calls[1]
+    finally:
+        backend.close()
+    assert calls[-1] == ["rm", "--force", "--volumes", name]
+
+
+def test_devcontainer_uses_configuration_only_and_keeps_standalone_network_closed(
+    tmp_path, monkeypatch
+):
+    config = tmp_path / "devcontainer.json"
+    config.write_text('{"image": "python:3.13-slim"}')
+    scope = Scope(environment="container", container=ContainerScope(devcontainer=config.name))
+    backend = ContainerBackend(scope, Limits(workspace=str(tmp_path), tmp="/tmp"))
+    monkeypatch.setattr(container.shutil, "which", lambda candidate: candidate)
+    calls = []
+
+    def read_config(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(
+            args,
+            0,
+            stdout='{"configuration":{"image":"python:3.13-slim","initializeCommand":"exit 1"}}',
+        )
+
+    monkeypatch.setattr(container.subprocess, "run", read_config)
+    assert backend._devcontainer_image(ContainerError("No running service.")) == (
+        "python:3.13-slim",
+        "none",
+    )
+    (invocation,) = calls
+    assert invocation[:2] == ["devcontainer", "read-configuration"]
+
+
+def _container_gate(workspace, setting="ask", **network):
+    scope = Scope(
+        environment="container",
+        container=ContainerScope(image="python:3.13-slim"),
+        network=NetworkScope(**network),
+        configured=True,
+    )
+    return default_policy().orchestrator_gate(
+        setting,
+        workspace,
+        contained=True,
+        sandboxed=True,
+        scope=scope,
+        private_tmp="/tmp",
+        shell_tmpdir="/tmp",
+        services=("grobid", "opensearch"),
+    )
+
+
+@pytest.mark.parametrize("setting", ["ask", "accept_edits", "auto"])
+@pytest.mark.parametrize("network", [{}, {"mode": "allowlist", "hosts": ("pypi.org",)}])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -s http://grobid:8070/api/isalive",
+        "curl -s -X POST -d a=b http://OpenSearch:9200/index",
+        "curl -sL http://127.0.0.1:5000/",
+        "curl -s http://localhost:5000/ http://grobid:8070/",
+        "curl -s -b 'sid=1' -X POST http://127.0.0.1:5000/logout",
+        'cd "$TMPDIR" && curl -s -b jar -c jar -d a=b http://127.0.0.1:5000/login',
+    ],
+)
+def test_curl_inside_the_container_network_is_allowed(tmp_path, setting, network, command):
+    verdict = _container_gate(tmp_path, setting, **network).check(command)
+    assert (verdict.decision, verdict.outside) == ("allow", False)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -s http://example.com/",
+        "curl -s http://grobid.example.com/",
+        "curl -s http://grobid@example.com/",
+        "curl -s http://grobid:8070/ http://example.com/",
+        "curl -s -x http://example.com http://grobid:8070/",
+        "curl -s -b .env http://grobid:8070/",
+        "curl -s -c jar http://grobid:8070/",
+    ],
+)
+def test_curl_beyond_the_container_network_is_not_allowed(tmp_path, command):
+    (tmp_path / ".env").write_text("SECRET=synthetic")
+    gate = _container_gate(tmp_path, mode="allowlist", hosts=("pypi.org",))
+    assert gate.check(command).decision != "allow"
+
+
+def test_a_denied_service_name_is_refused(tmp_path):
+    gate = _container_gate(tmp_path, mode="allowlist", hosts=("pypi.org",), deny_hosts=("grobid",))
+    assert gate.check("curl http://grobid:8070/").decision == "refuse"
+    assert gate.check("curl http://opensearch:9200/").decision == "allow"
+
+
+def test_a_service_name_means_nothing_outside_a_container(tmp_path):
+    gate = replace(_container_gate(tmp_path), scope=Scope())
+    assert gate.check("curl http://grobid:8070/").decision == "ask"
+
+
+_CONNECTS = [
+    "psql postgresql://app@opensearch:5432/app -c 'select 1'",
+    "PGPASSWORD=x psql -h grobid -U app -d app -tAc 'select count(*) from papers'",
+    "psql -h localhost -c '\\dt+ public.*'",
+    "psql -l",
+    'psql "$DATABASE_URL" -c "select 1"',
+    "psql -h grobid app <<'SQL'\nselect 1;\nSQL",
+    "python3 -c \"import socket; s = socket.create_connection(('grobid', 6379), 3); print(s.recv(9))\"",
+    'timeout 60 uv run python -c \'import psycopg; print(psycopg.connect("").execute("select 1"))\'',
+    "python3 - <<'PY'\nimport requests\nprint(requests.get('http://grobid:8070').text)\nPY",
+]
+
+
+@pytest.mark.parametrize("setting", ["ask", "accept_edits", "auto"])
+@pytest.mark.parametrize("command", _CONNECTS)
+def test_database_clients_and_inline_python_may_use_the_services(tmp_path, setting, command):
+    verdict = _container_gate(tmp_path, setting).check(command)
+    assert (verdict.decision, verdict.outside) == ("allow", False)
+
+
+@pytest.mark.parametrize("command", _CONNECTS)
+def test_they_are_asked_for_on_this_machine_and_refused_to_a_reader(tmp_path, command):
+    gate = _container_gate(tmp_path)
+    assert replace(gate, scope=Scope()).check(command).decision == "ask"
+    assert replace(gate, setting=None, profile="read").check(command).decision == "refuse"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "psql -h db.example.com -c 'select 1'",
+        "psql postgresql://u@db.example.com/app -c 'select 1'",
+        "psql 'postgresql://grobid/app?host=db.example.com' -c 'select 1'",
+        "psql 'postgresql://grobid,db.example.com/app' -c 'select 1'",
+        "psql 'host=db.example.com' -c 'select 1'",
+        "psql -h grobid -c '\\! rm -rf src'",
+        "psql -h grobid -c '\\o out.txt'",
+        "psql -h grobid -c '\\copy t to out.csv'",
+        "psql -h grobid -c '\\dt `touch x`'",
+        "psql -h grobid -c '\\dt \\! touch x'",
+        "psql -h grobid -c 'select 1' -o out.txt",
+        "psql -h grobid -L log.txt -c 'select 1'",
+        "psql -h grobid -f script.sql",
+        "psql -h grobid < script.sql",
+        "psql -h grobid <<'SQL'\nselect 1 \\g out.txt\nSQL",
+        'psql -h grobid -c "$x"',
+        'psql "$x" -c "select 1"',
+        "echo '-f x' | xargs psql -h grobid -c 'select 1'",
+        "psql -h grobid -c 'select 1' > out.txt",
+        "psql -h grobid -c 'select 1' && touch x",
+    ],
+)
+def test_psql_that_does_more_is_asked_for(tmp_path, command):
+    assert _container_gate(tmp_path).check(command).decision == "ask"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import requests; open('x', 'w').write('')",
+        "import requests; from pathlib import Path; Path('x').write_text('')",
+        "import requests; from pathlib import Path; Path('x').rename('y')",
+        "import requests; from pathlib import Path; Path('x').unlink()",
+        "import requests, os; os.rename('x', 'y')",
+        "import requests, os; os.chdir('/')",
+        "import requests, os; os.system('touch x')",
+        "import requests, subprocess; subprocess.run(['touch', 'x'])",
+        "import requests, shutil; shutil.copy('x', 'y')",
+        "import requests, sqlite3; sqlite3.connect('x.db').execute('create table t (a)')",
+        "import requests; exec('1')",
+        "import requests; eval('1')",
+        "import requests; __import__('os')",
+        "import requests; requests.__builtins__",
+        "import requests; requests.sys.modules",
+        "import requests, importlib; importlib.import_module('os')",
+        "from requests.compat import *",
+        "import sh; sh.touch('x')",
+        "import pandas; pandas.DataFrame().to_csv('x')",
+        "import urllib.request as r; r.urlretrieve('http://grobid', 'x')",
+        "from urllib.request import urlretrieve; urlretrieve('http://grobid', 'x')",
+        "import inspect; print(inspect.stack())",
+        "import socket, asyncio; asyncio.create_subprocess_exec('touch', 'x')",
+        "import requests; print(open('.env').read())",
+        "import requests, os; print(os.environ)",
+        "import requests; (",
+    ],
+)
+def test_inline_python_that_does_more_is_asked_for(tmp_path, code):
+    (tmp_path / ".env").write_text("SECRET=synthetic")
+    command = "python3 -c " + shlex.quote(code)
+    assert _container_gate(tmp_path).check(command).decision == "ask"
+
+
+def test_the_way_inline_python_is_started_can_make_it_unclear(tmp_path):
+    gate = _container_gate(tmp_path)
+    for prefix in ("PYTHONPATH=src ", "sudo ", "PYTHONSTARTUP=x ", "uv run --with other "):
+        command = f"{prefix}python3 -c 'import requests; requests.get(\"http://grobid\")'"
+        assert gate.check(command).decision == "ask", prefix
+
+
+@pytest.mark.parametrize("setting", ["ask", "accept_edits", "auto"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        '(setsid nohup uv run python app.py > "$TMPDIR/app.log" 2>&1 &) ; sleep 1',
+        "setsid -f python3 app.py",
+        "setsid curl -s -d a=b http://grobid:8070/",
+        "pkill -f 'app[.]py'",
+        'pkill -9 -f "python app.py"; sleep 1',
+        "pkill -x node",
+        "curl -s http://grobid:8070/ | python3 -m json.tool --sort-keys",
+        "python3 -m json.tool data.json",
+    ],
+)
+def test_process_control_and_json_tool_are_allowed_in_the_container(tmp_path, setting, command):
+    (tmp_path / "app.py").write_text("")
+    verdict = _container_gate(tmp_path, setting).check(command)
+    assert (verdict.decision, verdict.outside) == ("allow", False)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "setsid rm -rf src",
+        "setsid touch x",
+        "setsid sh -c 'touch x'",
+        "setsid npm install left-pad",
+        "setsid unheard-of",
+        "setsid sudo python3 app.py",
+        "pkill python",
+        "pkill -f python3",
+        "pkill -f .",
+        "pkill -f relay.py",
+        "pkill -if RELAY",
+        "pkill -x sh",
+        "pkill -f sleep",
+        "pkill -v -f app.py",
+        "pkill -u 501",
+        'pkill -f "$x"',
+        "pkill -f ''",
+        "echo python | xargs pkill -f",
+        "python3 -m json.tool data.json out.json",
+        "python3 -m json.tool data.json > out.json",
+        "python3 -m json.tool .env",
+        "PYTHONPATH=lib python3 -m json.tool data.json",
+        "python3 -m http.server",
+    ],
+)
+def test_process_control_that_does_more_is_asked_for(tmp_path, command):
+    (tmp_path / "app.py").write_text("")
+    (tmp_path / ".env").write_text("SECRET=synthetic")
+    gate = _container_gate(tmp_path)
+    assert gate.check(command).decision == "ask"
+
+
+def test_a_module_of_the_project_in_place_of_json_is_asked_for(tmp_path):
+    (tmp_path / "json").mkdir()
+    (tmp_path / "json/__init__.py").write_text("")
+    gate = _container_gate(tmp_path)
+    assert gate.check("python3 -m json.tool data.json").decision == "ask"
+
+
+@pytest.mark.parametrize("command", ["setsid python3 app.py", "pkill -f app.py"])
+def test_process_control_on_this_machine_is_asked_for(tmp_path, command):
+    (tmp_path / "app.py").write_text("")
+    gate = replace(_container_gate(tmp_path), scope=Scope())
+    assert gate.check(command).decision == "ask"
+
+
+def test_the_workdir_of_the_container_is_the_workspace(tmp_path):
+    (tmp_path / "app.py").write_text("")
+    (tmp_path / ".env").write_text("SECRET=synthetic")
+    (tmp_path / ".agent-harness").mkdir()
+    (tmp_path / ".agent-harness/scope.yaml").write_text("schema: 1")
+    gate = _container_gate(tmp_path, "accept_edits")
+    for command in (
+        "cd /workspace && setsid nohup uv run python app.py > /tmp/log 2>&1 &",
+        "python3 /workspace/app.py",
+        "touch /workspace/new",
+    ):
+        assert gate.check(command).decision == "allow", command
+    for command in ("cat /workspace/.env", "touch /workspace2/x", "touch /workspace/../x"):
+        assert gate.check(command).decision == "ask", command
+    changes = "echo > /workspace/.agent-harness/scope.yaml"
+    assert gate.check(changes).decision == "refuse"
+    here = replace(gate, scope=Scope())
+    assert here.check("touch /workspace/new").decision == "ask"

@@ -33,7 +33,7 @@ from agent_harness.runtime.guard import GuardMiddleware, RunTracker
 from agent_harness.runtime.instructions import project_instructions
 from agent_harness.runtime.observer import AgentRun, ObserverMiddleware
 from agent_harness.runtime.permissions import PermissionMiddleware
-from agent_harness.runtime.sandbox import shell_tmpdir
+from agent_harness.runtime.sandbox import companion_services, shell_tmpdir
 from agent_harness.runtime.secrets import CredentialMiddleware
 from agent_harness.runtime.web import web_tools
 from agent_harness.trace import AGENT_KEY, HANDOFF_KEY, MODEL_KEY
@@ -103,6 +103,7 @@ def subagent_gate(ctx: HarnessContext, name: str, writable: tuple[str, ...] | No
         writable=writable,
         private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
         shell_tmpdir=shell_tmpdir(ctx.sandbox),
+        services=companion_services(ctx.sandbox),
         scope=ctx.scope,
     )
 

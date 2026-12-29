@@ -303,6 +303,73 @@ uv run harness scope check "kubectl --context staging -n payments logs deploy/ap
 Sessions are stored, so a chat can be reopened after a restart from
 the folder it was started in.
 
+### Container sessions
+
+Use a local Docker image or a rootless Podman image to run shell commands in an isolated
+container. The image must already be present in the selected runtime and provide `/bin/sh`
+and `sleep`. Container egress also requires `python3` in the image.
+
+```sh
+uv run harness run --container-image python:3.12-slim "Inspect the test setup"
+uv run harness acp --container-image python:3.12-slim
+```
+
+By default the container uses the live checkout and has no external route. For a disposable
+image-based run, pass `--copy-workspace`. The copy omits Git metadata, recognized credential
+files and links that escape the checkout. The harness discards it when the run ends.
+
+Choose the container and any permitted egress hosts in your user scope file. The workspace's
+scope can narrow those permissions.
+
+```yaml
+schema: 1
+environment: container
+container:
+  runtime: auto
+  image: python:3.12-slim
+  workdir: /workspace
+  limits:
+    memory: 4g
+    cpus: 2
+    pids: 512
+    wall_seconds: 3600
+network:
+  mode: allowlist
+  hosts: [pypi.org, files.pythonhosted.org]
+  rules:
+    pypi.org:
+      methods: [GET, HEAD]
+      paths: [/simple]
+```
+
+The broker gives eligible commands HTTPS access to those exact hosts for the session, including
+package installs whose workspace changes the current mode permits. Include the package index
+and any artifact or redirect hosts. The broker keeps private registry credentials on the host
+and checks each redirect. The shell can reach companion services on an approved internal Compose
+network. `curl` to localhost or to one of those services by its name runs without a question in
+every mode, also when it sends something. `network.hosts` is for hosts beyond that network, and a
+service named in `network.deny_hosts` stays refused. Read-only subagents can only get something.
+The same holds for `psql` to such a server, and with companion services for inline Python (`python -c`,
+here-documents) that uses a library which may connect. They still ask if the line shows that they do
+more: `psql` with `\!`, `\o`, `\copy` or `-f`, or Python that writes a file or starts a program. The
+container also allows `pkill`, unless its pattern matches the harness's own processes there (`pkill python`
+matches the relay to the egress broker); `setsid` for a command that needs no question, or to start code of the
+project; `python -m json.tool` that writes no file; and redirects into the container's own `/tmp`. What
+an imported library or module of the project does by itself is not checked, and a statement such as
+`DROP TABLE` is not asked about.
+The `--network` and `--no-sandbox` flags apply to local execution.
+
+To select an app service, use `--compose-file compose.yml --container-service app` or
+`--devcontainer .devcontainer/devcontainer.json`. The runtime checks the image, the network,
+and companion services before using them. The harness creates its own execution container so
+it can enforce resource limits and remove the entire shell process tree on cancellation.
+
+An isolated Compose file with a top-level `name` starts one named Docker Compose project for
+its companion services. Sessions share those services and use individual app containers
+under the same project name. The companions stay up between sessions. After closing the
+sessions, use `docker compose -f PATH down` when you want to stop the stack. Choose a distinct
+project name if your editor already uses the checkout's regular Compose project.
+
 ## Long conversations
 
 A conversation is compacted when it reaches 400K tokens, or 80% of the model's context window if that is less. `context` in
@@ -448,7 +515,10 @@ uv run harness eval loc --resume experiments/<hash>/<run>
 
 Each task is a SWE-bench Verified issue. The explorer is asked where the fix should go, and its
 cited locations are scored against the files, functions and lines the reference patch changes.
-No tests run, so there is no Docker. The first run downloads the dataset and clones the
+The localization suite searches code without running project tests. It uses local execution
+by default. Pass `--container-image IMAGE` to give each task a closed container and a private
+read-only checkout copy. For rootless Podman, also pass `--container-runtime podman`.
+The first run downloads the dataset and clones the
 repositories it needs into `~/.cache/agent-harness/`.
 
 Results go to `experiments/<bundle-hash>/<run>/`: `scores.json`, `summary.md` with failures

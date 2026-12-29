@@ -47,6 +47,7 @@ from agent_harness.permissions.registries import (
     read_settings,
     read_variables,
 )
+from agent_harness.permissions.scope import NetworkHostRule
 from agent_harness.runtime import forwarder
 from agent_harness.runtime import gateway as gateway_module
 from agent_harness.runtime.gateway import Gateway, Route
@@ -354,6 +355,52 @@ def test_the_gateway_only_reads(registry):
         assert fetch(opener, f"https://{HOST}/audits", data=b"{}") == (200, b"granted")
     assert [(method, path) for method, path, _ in asked] == [("POST", "/audits")]
     assert asks.denied == {f"PUT to {HOST}", f"POST to {HOST}"}
+    gateway.close()
+
+
+def test_container_egress_separates_api_writes_from_registry_reads(registry):
+    make, asked = registry
+    gateway = make()
+    general = Route(registries=frozenset(), general=frozenset({HOST}), container=True)
+    with gateway.open(general) as address:
+        opener = client(gateway, address)
+        assert (
+            fetch(
+                opener,
+                f"https://{HOST}/x",
+                method="PUT",
+                headers={"Authorization": "Bearer synthetic", "X-HTTP-Method-Override": "DELETE"},
+            )[0]
+            == 401
+        )
+        assert fetch(opener, f"https://{HOST}/moved")[0] == 403
+    registry_only = route(container=True)
+    with gateway.open(registry_only) as address:
+        opener = client(gateway, address)
+        assert fetch(opener, f"https://{HOST}/x", method="PUT")[0] == 403
+        assert fetch(opener, f"https://{HOST}/x") == (200, b"granted")
+    assert [item[:2] for item in asked] == [("PUT", "/x"), ("GET", "/moved"), ("GET", "/x")]
+    assert "authorization" not in {key.lower() for key in asked[0][2]}
+    assert "x-http-method-override" not in {key.lower() for key in asked[0][2]}
+    gateway.close()
+
+
+def test_container_egress_restricts_paths_and_methods_after_connect(registry):
+    make, asked = registry
+    gateway = make()
+    policy = Route(
+        registries=frozenset(),
+        general=frozenset({HOST}),
+        container=True,
+        rules={HOST: NetworkHostRule(methods=("PUT",), paths=("/allowed",))},
+    )
+    with gateway.open(policy) as address:
+        opener = client(gateway, address)
+        assert fetch(opener, f"https://{HOST}/allowed/x", method="PUT")[0] == 401
+        assert fetch(opener, f"https://{HOST}/allowed/x")[0] == 403
+        assert fetch(opener, f"https://{HOST}/allowed-elsewhere", method="PUT")[0] == 403
+        assert fetch(opener, f"https://{HOST}/allowed/%2e%2e/refused", method="PUT")[0] == 403
+    assert [item[:2] for item in asked] == [("PUT", "/allowed/x")]
     gateway.close()
 
 

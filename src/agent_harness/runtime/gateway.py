@@ -36,7 +36,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from agent_harness.permissions.registries import Login, Reach
-from agent_harness.permissions.scope import match_host
+from agent_harness.permissions.scope import NetworkHostRule, match_host
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,10 @@ class Route:
     denied: set[str] = field(default_factory=set)
     # `(method, host, status)` of every request.
     requests: list[tuple[str, str, int]] = field(default_factory=list)
+    # General HTTPS destinations explicitly granted to a container session.
+    general: frozenset[str] = frozenset()
+    container: bool = False
+    rules: Mapping[str, NetworkHostRule] = field(default_factory=dict)
 
     def login(self, host: str, path: str) -> Login | None:
         if host not in self.registries:
@@ -105,23 +109,49 @@ class Route:
         # The most exact one, and among equals one that is meant for the registry.
         return max(found, key=lambda e: (len(e.path), not e.general), default=None)
 
+    def host_problem(self, host: str) -> str | None:
+        if self.blocked_hosts and match_host(host, self.blocked_hosts):
+            if not self.container:
+                self.denied.add(f"{host} (forbidden by scope)")
+            return f"{host} is forbidden by network.deny_hosts"
+        if not self.allows_host(host):
+            if not self.container:
+                self.refused.add(self.pending.get(host, Reach(host)))
+            return f"{host} is not a host that this command may reach"
+        return None
+
     def problem(self, method: str, host: str, path: str) -> str | None:
         """Why a request is not sent, if so."""
-        if self.blocked_hosts and match_host(host, self.blocked_hosts):
-            self.denied.add(f"{host} (forbidden by scope)")
-            return f"{host} is forbidden by network.deny_hosts"
-        if host not in self.registries and host not in self.downloads:
-            self.refused.add(self.pending.get(host, Reach(host)))
-            return f"{host} is not a host that this command may reach"
-        plain = unquote(unquote(path.split("?")[0])).replace("\\", "/")
+        if forbidden := self.host_problem(host):
+            return forbidden
+        if self.container and (not path.startswith("/") or path.startswith("//")):
+            return "the request target must be an origin path"
+        raw_path = path.split("?", 1)[0]
+        plain = unquote(unquote(raw_path)).replace("\\", "/")
         if ".." in plain.split("/"):
             return "a path with `..`"
-        if method in ("GET", "HEAD") or (
-            method == "POST" and any(p.search(plain) for p in self.posts)
+        rule = self.rules.get(host)
+        if rule is not None:
+            ambiguous = rule.paths is not None and (
+                re.search(r"%(?:2f|5c|25)|\\", raw_path, re.IGNORECASE)
+                or re.search(r"[;\x00-\x1f\x7f]", plain)
+                or "." in plain.split("/")
+                or "//" in plain
+            )
+            if ambiguous or not rule.permits(method, plain):
+                return f"{method} to this path is forbidden by network.rules"
+        if (
+            host in self.general
+            or method in ("GET", "HEAD")
+            or (method == "POST" and any(p.search(plain) for p in self.posts))
         ):
             return None
-        self.denied.add(f"{method} to {host}")
+        if not self.container:
+            self.denied.add(f"{method} to {host}")
         return f"{method} is not allowed: this route only reads"
+
+    def allows_host(self, host: str) -> bool:
+        return host in self.registries or host in self.downloads or host in self.general
 
 
 class _Authority:
@@ -262,6 +292,23 @@ class Gateway:
             server.shutdown()
             server.server_close()
 
+    @contextmanager
+    def open_socket(self, route: Route, path: str) -> Iterator[None]:
+        """Serve a route on a private host socket for the container relay."""
+        self._start()
+        handler = type("Handler", (_Handler,), {"gateway": self, "only": route})
+        with _SocketServer(path, handler) as server:
+            with self._lock:
+                self._routes[route.password] = route
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            try:
+                yield
+            finally:
+                with self._lock:
+                    self._routes.pop(route.password, None)
+                server.shutdown()
+
     def close(self) -> None:
         with self._lock:
             server, self._server = self._server, None
@@ -393,7 +440,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _find_route(self) -> Route | None:
         route = self.only or self.gateway.route(self.headers.get("Proxy-Authorization"))
-        if route is None:
+        if route is None or not self.gateway.is_open(route):
             self._answer(
                 407, "no route for this program", Proxy_Authenticate='Basic realm="harness"'
             )
@@ -407,7 +454,7 @@ class _Handler(BaseHTTPRequestHandler):
         if route is None:
             return
         host = self.path.lower().removesuffix(":443")
-        if problem := route.problem("GET", host, "/"):
+        if problem := route.host_problem(host):
             self._answer(403, problem)
             return
         self.send_response(200)
@@ -451,6 +498,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._answer(411, "a body without a length")
             return
         length = int(given) if (given := self.headers.get("Content-Length") or "0").isdigit() else 0
+        if route.container and length > _MAX_DRAINED:
+            self._answer(413, "the request body is too large for the egress broker")
+            return
         body = self.rfile.read(length) if length else None
         named = {n.strip().lower() for n in (self.headers.get("Connection") or "").split(",")}
         headers = {
@@ -458,22 +508,45 @@ class _Handler(BaseHTTPRequestHandler):
             for name, value in self.headers.items()
             if name.lower() not in _NOT_SENT | named and not name.lower().startswith("proxy-")
         }
+        if route.container:
+            for name in tuple(headers):
+                if name.lower() in {"x-http-method", "x-http-method-override", "x-method-override"}:
+                    del headers[name]
         login = route.login(host, path)
         if login is not None:
             headers["Authorization"] = login.header
         try:
-            response = self._send(host, tls, path, body, headers)
+            retry = not route.container or self.command in ("GET", "HEAD")
+            response = self._send(host, tls, path, body, headers, retry=retry)
         except (OSError, http.client.HTTPException) as error:
-            route.requests.append((self.command, host, 502))
+            if not route.container:
+                route.requests.append((self.command, host, 502))
             self._answer(502, f"{host} cannot be reached: {type(error).__name__}: {error}")
             return
-        route.requests.append((self.command, host, response.status))
+        if not route.container:
+            route.requests.append((self.command, host, response.status))
         if login is None and response.status in (401, 403, 404) and host in route.pending:
             route.refused.add(route.pending[host])
+        if route.container and response.status in (301, 302, 303, 307, 308):
+            try:
+                location = urlsplit(response.getheader("Location") or "")
+                target = location.netloc.lower().removesuffix(":443")
+            except ValueError:
+                target = "@invalid"
+                location = urlsplit("")
+            if (location.scheme and location.scheme != "https") or (
+                target
+                and (not route.allows_host(target) or match_host(target, route.blocked_hosts))
+            ):
+                assert self.upstream is not None
+                self.upstream.close()
+                self.upstream = None
+                self._answer(403, "the redirect target is forbidden by the egress policy")
+                return
         self._return(response)
 
-    def _send(self, host, tls, path, body, headers) -> http.client.HTTPResponse:
-        for fresh in (self.upstream is None, True):
+    def _send(self, host, tls, path, body, headers, *, retry=True) -> http.client.HTTPResponse:
+        for fresh in (self.upstream is None or not retry, True):
             if self.upstream is None:
                 self.upstream = self.gateway.connect(host, tls=tls)
             try:

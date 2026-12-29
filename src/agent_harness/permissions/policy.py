@@ -24,6 +24,7 @@ import yaml
 
 from agent_harness.permissions.access import (
     ACCESS,
+    CREDENTIALS,
     NETWORK,
     OUTSIDE,
     REGISTRIES,
@@ -78,6 +79,7 @@ from agent_harness.permissions.scope import (
     evaluate_kubernetes,
     evaluate_remote_service,
     git_origin_repo,
+    match_host,
     project_scope_file,
     service_for_program,
     user_scope_file,
@@ -212,6 +214,7 @@ class Policy:
         private_tmp: str = "",
         shell_tmpdir: str | None = None,
         internal_read_roots: tuple[str, ...] = (),
+        services: tuple[str, ...] = (),
     ) -> Gate:
         if setting not in self.orchestrator:
             raise PolicyError(f"no orchestrator column '{setting}' in the policy")
@@ -234,6 +237,7 @@ class Policy:
             private_tmp=private_tmp,
             shell_tmpdir=shell_tmpdir,
             internal_read_roots=internal_read_roots,
+            services=services,
         )
 
     def subagent_gate(
@@ -249,6 +253,7 @@ class Policy:
         private_tmp: str = "",
         shell_tmpdir: str | None = None,
         internal_read_roots: tuple[str, ...] = (),
+        services: tuple[str, ...] = (),
         scope: Scope = EMPTY_SCOPE,
     ) -> Gate:
         profile = self.profile(subagent, scratch_workspace=scratch_workspace)
@@ -263,6 +268,7 @@ class Policy:
             private_tmp=private_tmp,
             shell_tmpdir=shell_tmpdir,
             internal_read_roots=internal_read_roots,
+            services=services,
             scope=scope,
         )
 
@@ -521,6 +527,25 @@ _INSTALLED_REASON = (
     "changes installed packages by hand, and not through the package manager (`npm ci`, `uv sync`)"
 )
 _GIT_REASON = "changes git hooks or configuration, which can run programs outside the sandbox"
+_CONTAINER_PACKAGE_WRITES = frozenset(
+    {
+        "npm install",
+        "npm i",
+        "npm add",
+        "npm update",
+        "pnpm install",
+        "pnpm add",
+        "yarn install",
+        "yarn add",
+        "uv add",
+        "uv sync",
+        "uv pip install",
+        "uv pip sync",
+        "pip install",
+        "pip3 install",
+        "cargo install",
+    }
+)
 
 
 def shorten(text: str) -> str:
@@ -630,6 +655,8 @@ class Gate:
     shell_tmpdir: str | None = None
     # Harness-internal read-only directories such as handoff_dir and history_dir.
     internal_read_roots: tuple[str, ...] = ()
+    # The other containers on the validated, isolated network of a container session, by name.
+    services: tuple[str, ...] = ()
     # Optional override for the workspace's GitHub `owner/repo` origin (resolved lazily if None).
     origin_repo: str | None = None
 
@@ -678,6 +705,8 @@ class Gate:
             hides_credentials=hides_credentials,
             zones=zones,
             tmpdir=tmpdir,
+            services=self._reachable_services,
+            mounted_as=self._mounted_as,
         )
         return classify(command, cwd or self.workspace, config)
 
@@ -688,6 +717,17 @@ class Gate:
 
     def check(self, command: str, requested: frozenset[str] = frozenset()) -> Verdict:
         """The decision for a shell command. `requested` is the access the agent asks for."""
+        container = self.scope.environment == "container"
+        if container and requested & {OUTSIDE, CREDENTIALS}:
+            return Verdict(
+                Decision.REFUSE, reason="This container session cannot grant host access"
+            )
+        if container and NETWORK in requested:
+            if self.scope.network.mode != "allowlist" or not self.scope.network.hosts:
+                return Verdict(
+                    Decision.REFUSE, reason="The container session has no egress allowlist"
+                )
+            requested = requested - {NETWORK}
         escape = OUTSIDE in requested
         inside = requested - {OUTSIDE}
         if self.require_sandbox and not self.sandboxed and not escape:
@@ -711,6 +751,13 @@ class Gate:
         ):
             result = self.classify(command)
             verdict = self._decide(result, inside)
+        if container and verdict.outside:
+            return Verdict(
+                Decision.REFUSE,
+                part=verdict.part,
+                classification=result,
+                reason="This command requires host access outside the container session",
+            )
         if escape:
             if not self.can_ask:
                 return Verdict(
@@ -903,15 +950,23 @@ class Gate:
         curl_reasons: list[str] = []
         service_allowed: list[Part] = []
         service_reasons: list[str] = []
+        brokered_services: list[Part] = []
 
         for part in result.parts:
             if part.hosts:
+                if self.scope.environment == "container" and not self._container_egress:
+                    return Verdict(
+                        Decision.REFUSE,
+                        part=part,
+                        reason="The container session has no egress allowlist",
+                        classification=result,
+                    )
                 match = evaluate_curl_hosts(
                     self.scope,
                     part.text,
                     part.hosts,
                     in_gateway_read=part.gateway_read,
-                    can_ask=self.can_ask,
+                    can_ask=self.can_ask and self.scope.environment != "container",
                 )
                 if match is not None:
                     if match.outcome == "refuse":
@@ -942,12 +997,19 @@ class Gate:
                 if service_name is None:
                     continue
                 programs = {part.remote.program, *re.findall(r"^timeout\b", part.text)}
+                public_download = (
+                    self._container_egress
+                    and service_name == "huggingface"
+                    and part.remote.command == "download"
+                    and part.remote.effect == Effect.READ
+                    and "huggingface.co" in self.scope.network.hosts
+                )
                 direct_safe = (
                     line_clean
                     and self.contained
                     and calls_directly(part)
                     and not (part.remote.paths and any(p.rule == "cd" for p in result.parts))
-                    and all(map(self._is_installed, programs))
+                    and (public_download or all(map(self._is_installed, programs)))
                     and all(map(self._may_fill, part.remote.paths))
                 )
                 match = evaluate_remote_service(
@@ -980,6 +1042,19 @@ class Gate:
                     if match.outcome == "allow":
                         service_allowed.append(part)
                         service_reasons.append(match.reason)
+                        if public_download:
+                            brokered_services.append(part)
+                elif (
+                    public_download
+                    and direct_safe
+                    and mode_allows_write
+                    and not (self.scope.services.huggingface.configured)
+                ):
+                    service_allowed.append(part)
+                    brokered_services.append(part)
+                    service_reasons.append(
+                        "The anonymous download uses the container egress allowlist"
+                    )
                 continue
 
             # Scoped Kubernetes / AWS commands (not backed by a plugin yet).
@@ -1051,7 +1126,7 @@ class Gate:
                     part=service_allowed[0],
                     reason=service_reasons[0],
                     classification=result,
-                    outside=True,
+                    outside=brokered_services != service_allowed,
                     scoped=True,
                 )
 
@@ -1296,7 +1371,10 @@ class Gate:
                 wants -= {NETWORK}
             elif NETWORK not in wants:
                 wants |= {REGISTRIES}
-        if any(p.installs for p in code) and NETWORK not in wants:
+        if (
+            any(p.installs and not self._container_package(p) for p in code)
+            and NETWORK not in wants
+        ):
             wants |= {REGISTRIES}
         if NETWORK in wants and self.policy.access.is_given_registries(result):
             verdict = replace(verdict, access=verdict.access | {REGISTRIES})
@@ -1305,6 +1383,47 @@ class Gate:
             wants = wants - {NETWORK} | {REGISTRIES}
         wants -= verdict.access
         return verdict.wanting(wants) if wants else verdict
+
+    @property
+    def _mounted_as(self) -> str:
+        if self.scope.environment != "container":
+            return ""
+        return os.path.normpath(self.scope.container.workdir)
+
+    @property
+    def _reachable_services(self) -> frozenset[str] | None:
+        """What `curl` reaches in a container session without leaving it. A name that the scope
+        denies stays an ordinary host, and is refused as one."""
+        if self.scope.environment != "container":
+            return None
+        net = self.scope.network
+        return frozenset(
+            name.lower()
+            for name in self.services
+            if not match_host(name, net.deny_hosts)
+            and not match_host(name, net.governance_deny_hosts)
+        )
+
+    def _stays_in_container(self, part: Part) -> bool:
+        """Whether the part only concerns the container itself and its companions."""
+        if self.scope.environment != "container":
+            return False
+        if part.enclosed and not part.installs:
+            return part.effect in (Effect.WRITE, Effect.UNKNOWN)
+        # Its /tmp is its own, and goes away with it.
+        contained = part.key == LOCAL_CURL or part.rule == TO_TEMPORARY
+        return contained and part.effect == Effect.WRITE
+
+    @property
+    def _container_egress(self) -> bool:
+        return (
+            self.scope.environment == "container"
+            and self.scope.network.mode == "allowlist"
+            and bool(self.scope.network.hosts)
+        )
+
+    def _container_package(self, part: Part) -> bool:
+        return self._container_egress and part.key in _CONTAINER_PACKAGE_WRITES
 
     def _absolute(self, path: str) -> str:
         return os.path.normpath(os.path.join(self.workspace, os.path.expanduser(path)))
@@ -1335,8 +1454,11 @@ class Gate:
                 return None
         absolute = self._absolute(raw)
         real = os.path.realpath(absolute)
-        roots = [self.workspace, *self.scope.filesystem.read_roots]
-        if self.private_tmp:
+        container = self.scope.environment == "container"
+        roots = [self.workspace]
+        if not container:
+            roots.extend(self.scope.filesystem.read_roots)
+        if self.private_tmp and not container:
             roots.append(self.private_tmp)
         roots.extend(r for r in self.internal_read_roots if r)
         allowed_roots = tuple(os.path.realpath(r) for r in roots)
@@ -1346,7 +1468,7 @@ class Gate:
             reason = f"{verb} `{real}` is outside the workspace and allowed `filesystem.read_roots`"
         else:
             reason = f"{verb} `{real}` is outside the workspace"
-        if self.can_ask:
+        if self.can_ask and not container:
             return Verdict(Decision.ASK, reason=reason, read_target=real)
         return Verdict(Decision.REFUSE, reason=reason)
 
@@ -1355,6 +1477,10 @@ class Gate:
             return None
         if "\x00" in path:
             return Verdict(Decision.REFUSE, reason="A native read needs a valid path")
+        if self.scope.environment == "container":
+            boundary = self._check_read_boundary(path, verb="reading")
+            if boundary is not None:
+                return boundary
         absolute = self._absolute(path)
         rules = self.policy.tables.credentials
         # The name as given, and the file behind a symbolic link.
@@ -1566,6 +1692,12 @@ class Gate:
 
     def _check_writable(self, target: str) -> Verdict | None:
         base_roots = self.writable if self.writable is not None else (self.workspace,)
+        if self.scope.environment == "container" and not self._matches_paths(
+            (target,), (os.path.realpath(self.workspace),)
+        ):
+            return Verdict(
+                Decision.REFUSE, reason="Native writes must stay in the container workspace"
+            )
         extra = self.scope.filesystem.write_roots if self.setting is not None else ()
         roots = (*base_roots, *extra)
         if self._matches_paths((target,), tuple(os.path.realpath(root) for root in roots)):
@@ -1620,10 +1752,11 @@ class Gate:
         rules = self.policy.access
         for candidate in result.parts:
             effect = candidate.effect
+            package = self._container_package(candidate)
             if (
                 self.contained
                 and effect == Effect.UNKNOWN
-                and (candidate.held or rules.is_installer(candidate))
+                and (candidate.held or rules.is_installer(candidate) or package)
             ):
                 effect = Effect.WRITE  # like a project's own commands, since the sandbox holds it
             if candidate in held:
@@ -1632,7 +1765,9 @@ class Gate:
             rows = candidate.rows if plain or candidate.remote else (effect.value,)
             for key in (*rows, *sorted(candidate.flags)):
                 found = row.get(key, Decision.REFUSE)
-                uses_network = self.contained and rules.uses_network(candidate)
+                if key in rows and self._stays_in_container(candidate):
+                    found = Decision.ALLOW  # the isolated network is the boundary
+                uses_network = self.contained and not package and rules.uses_network(candidate)
                 if found == Decision.ALLOW and (uses_network or self._is_replaced(candidate)):
                     found = Decision.ASK
                 # Among parts with the same decision, name the one with the worst class:

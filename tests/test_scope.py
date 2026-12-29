@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from agent_harness.cli import main
+from agent_harness.cli import build_parser, main
 from agent_harness.permissions import (
     REGISTRIES,
     Decision,
@@ -69,8 +69,25 @@ def test_schema_validation_rejects_unknown_keys_and_bad_values(tmp_path):
         {"network": {"mode": "open"}},
         {"network": {"hosts": ["*.example.com"]}},
         {"network": {"deny_hosts": ["https://example.com"]}},
+        {"network": {"rules": {"*.example.com": {"methods": ["GET"]}}}},
+        {"network": {"rules": {"api.example.com": {"methods": ["GET /"]}}}},
+        {"network": {"rules": {"api.example.com": {"paths": ["/api/../admin"]}}}},
+        {"network": {"rules": {"api.example.com": {"paths": ["/api?token=1"]}}}},
+        {"network": {"rules": {"api.example.com": {"paths": None}}}},
         {"services": {"github": {"repos": ["not-a-repo"]}}},
         {"services": {"aws": {"role_arn": "not-an-arn"}}},
+        {"container": {"runtime": "runc"}},
+        {"container": {"image": "-untrusted"}},
+        {"container": {"image": "example/dev:1", "compose_file": "compose.yml"}},
+        {"container": {"image": "example/dev:1", "service": "app"}},
+        {"container": {"devcontainer": "../.devcontainer/devcontainer.json"}},
+        {"container": {"workdir": "workspace"}},
+        {"container": {"mounts": ["/tmp"]}},
+        {"container": {"limits": {"cpus": True}}},
+        {"container": {"limits": {"cpus": float("inf")}}},
+        {"container": {"limits": {"pids": 0}}},
+        {"container": {"limits": {"memory": "-4g"}}},
+        {"container": {"limits": {"wall_seconds": 0}}},
     ]
     for idx, payload in enumerate(cases):
         file = _write_yaml(tmp_path / f"bad-{idx}.yaml", payload)
@@ -165,6 +182,81 @@ def test_workspace_scope_can_only_narrow_never_widen(tmp_path):
     assert scope.services.github.repos == ("org/app",)
     assert scope.services.github.allow_write is False
     assert scope.services.github.allow_public is False
+
+
+def test_network_host_rules_intersect_at_component_boundaries(tmp_path):
+    ws = tmp_path / "ws"
+    host = "api.example.org"
+    user = _write_yaml(
+        tmp_path / "user.yaml",
+        {
+            "environment": "container",
+            "network": {
+                "hosts": [host, "packages.example.org"],
+                "rules": {
+                    host.upper(): {"methods": ["get", "POST"], "paths": ["/api/", "/health"]},
+                    "packages.example.org": {"methods": []},
+                },
+            },
+        },
+    )
+    _write_yaml(
+        project_scope_file(ws),
+        {
+            "network": {
+                "rules": {
+                    host: {"methods": ["GET", "DELETE"], "paths": ["/api/v2", "/healthz"]},
+                    "packages.example.org": {"methods": ["GET"]},
+                    "other.example.org": {"methods": ["GET"]},
+                }
+            }
+        },
+    )
+    governance = _write_yaml(
+        tmp_path / "gov.yaml",
+        {"network": {"rules": {host: {"paths": ["/api/v2/items", "/health"]}}}},
+    )
+    scope = load_scope(ws, user_file=user, governance_file=governance)
+    rules = scope.network.rules
+    assert scope.network.hosts == (host, "packages.example.org")
+    assert rules[host].permits("GET", "/api/v2/items")
+    assert rules[host].permits("GET", "/api/v2/items/42")
+    assert not rules[host].permits("GET", "/api/v2/itemsX")
+    assert not rules[host].permits("POST", "/api/v2/items")
+    assert not rules[host].permits("GET", "/health")
+    assert not rules["packages.example.org"].permits("GET", "/")
+    assert scope.to_dict()["network"]["rules"][host] == {
+        "methods": ["GET"],
+        "paths": ["/api/v2/items"],
+    }
+    assert scope.to_dict()["network"]["rules"]["packages.example.org"] == {"methods": []}
+
+
+def test_network_host_rules_empty_or_disjoint_paths_deny_all(tmp_path):
+    host = "api.example.org"
+    user = _write_yaml(
+        tmp_path / "user.yaml",
+        {
+            "environment": "container",
+            "network": {"hosts": [host], "rules": {host: {"paths": ["/items"]}}},
+        },
+    )
+    governance = tmp_path / "gov.yaml"
+    for paths in (["/itemsets"], []):
+        _write_yaml(governance, {"network": {"rules": {host: {"paths": paths}}}})
+        scope = load_scope(tmp_path, user_file=user, governance_file=governance)
+        assert scope.network.rules[host].paths == ()
+        assert not scope.network.rules[host].permits("GET", "/items")
+        assert scope.to_dict()["network"]["rules"][host] == {"paths": []}
+
+
+def test_network_host_rules_fail_closed_for_local_sessions(tmp_path):
+    user = _write_yaml(
+        tmp_path / "user.yaml",
+        {"network": {"hosts": ["api.example.org"], "rules": {"api.example.org": {"methods": []}}}},
+    )
+    with pytest.raises(ScopeError, match="network.rules requires environment: container"):
+        load_scope(tmp_path, user_file=user, governance_file=tmp_path / "none.yaml")
 
 
 def test_governance_clamps_user_scope_and_forces_hard_refusals(tmp_path):
@@ -291,7 +383,7 @@ def test_filesystem_write_and_read_roots_and_scope_file_protection(tmp_path):
     assert gate.check_mutation("write_file", str(user_scope_file())).decision == Decision.REFUSE
 
 
-def test_container_environment_fails_closed_until_backend_exists(tmp_path):
+def test_container_environment_fails_closed_without_a_container_source(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
     user = _write_yaml(tmp_path / "scope.yaml", {"schema": 1, "environment": "container"})
@@ -306,6 +398,128 @@ def test_container_environment_fails_closed_until_backend_exists(tmp_path):
             interactive=True,
             scope=scope,
         )
+
+
+def test_container_scope_limits_clamp_and_workspace_can_select_environment(tmp_path):
+    ws = tmp_path / "ws"
+    user = _write_yaml(
+        tmp_path / "user.yaml",
+        {
+            "container": {"limits": {"memory": "6G", "cpus": 4}},
+            "projects": {str(ws): {"container": {"image": "example/dev:1", "workdir": "/src"}}},
+            "network": {"mode": "allowlist", "hosts": ["packages.example.org"]},
+        },
+    )
+    _write_yaml(
+        project_scope_file(ws),
+        {
+            "environment": "container",
+            "container": {"limits": {"memory": "3584m", "cpus": 8, "pids": 180}},
+            "filesystem": {"read_roots": ["/external"], "cache_mode": "workspace"},
+            "network": {"hosts": ["packages.example.org", "untrusted.example.org"]},
+        },
+    )
+    governance = _write_yaml(
+        tmp_path / "gov.yaml",
+        {
+            "container": {
+                "runtime": "podman",
+                "limits": {"memory": "4g", "cpus": 1.5, "wall_seconds": 120},
+            }
+        },
+    )
+    scope = load_scope(ws, user_file=user, governance_file=governance)
+    assert scope.environment == "container"
+    assert scope.filesystem.read_roots == ()
+    assert scope.filesystem.cache_mode == "session"
+    assert scope.network.hosts == ("packages.example.org",)
+    assert scope.to_dict()["container"] == {
+        "runtime": "podman",
+        "image": "example/dev:1",
+        "compose_file": None,
+        "devcontainer": None,
+        "service": None,
+        "workdir": "/src",
+        "limits": {"memory": "3584m", "cpus": 1.5, "pids": 180, "wall_seconds": 120},
+    }
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"image": "example/untrusted:1"},
+        {"compose_file": "compose.yml"},
+        {"devcontainer": ".devcontainer/devcontainer.json"},
+        {"runtime": "docker"},
+        {"workdir": "/src"},
+    ],
+)
+def test_workspace_cannot_replace_the_trusted_container_configuration(tmp_path, config):
+    ws = tmp_path / "ws"
+    user = _write_yaml(tmp_path / "user.yaml", {"container": {"image": "example/dev:1"}})
+    _write_yaml(project_scope_file(ws), {"environment": "container", "container": config})
+    with pytest.raises(ScopeError, match="workspace scope cannot select or change"):
+        load_scope(ws, user_file=user, governance_file=tmp_path / "missing.yaml")
+
+
+def test_cli_container_selection_respects_governance(tmp_path):
+    governance = _write_yaml(tmp_path / "gov.yaml", {"container": {"runtime": "podman"}})
+    scope = load_scope(
+        tmp_path, container_override={"image": "example/dev:1"}, governance_file=governance
+    )
+    assert scope.environment == "container"
+    assert scope.container.image == "example/dev:1"
+    assert scope.container.runtime == "podman"
+    with pytest.raises(ScopeError, match="container.runtime: conflicts"):
+        load_scope(
+            tmp_path,
+            container_override={"image": "example/dev:1", "runtime": "docker"},
+            governance_file=governance,
+        )
+
+
+def test_container_flags_are_available_in_run_and_acp():
+    parser = build_parser()
+    run = parser.parse_args(
+        ["run", "task", "--container-image", "example/dev:1", "--copy-workspace"]
+    )
+    acp = parser.parse_args(["acp", "--compose-file", "compose.yml", "--container-service", "app"])
+    assert run.container_image == "example/dev:1"
+    assert run.copy_workspace
+    assert acp.compose_file == "compose.yml"
+    assert acp.container_service == "app"
+
+
+def test_container_gate_reuses_egress_for_installers_and_refuses_host_overrides(tmp_path):
+    user = _write_yaml(
+        tmp_path / "user.yaml",
+        {
+            "environment": "container",
+            "container": {"image": "example/dev:1"},
+            "network": {
+                "mode": "allowlist",
+                "hosts": ["huggingface.co", "pypi.org", "registry.npmjs.org"],
+            },
+        },
+    )
+    scope = load_scope(tmp_path, user_file=user, governance_file=tmp_path / "missing.yaml")
+    gate = default_policy().orchestrator_gate(
+        "accept_edits", tmp_path, contained=True, sandboxed=True, scope=scope
+    )
+    for command in (
+        "npm install color-name",
+        "pip install idna",
+        "uv pip install idna",
+        "hf download org/model",
+    ):
+        verdict = gate.check(command)
+        assert verdict.decision == Decision.ALLOW and not verdict.wants and not verdict.outside
+    assert gate.check("curl https://unlisted.example.org").decision == Decision.REFUSE
+    assert gate.check("pwd", frozenset({"outside"})).decision == Decision.REFUSE
+    ask = default_policy().orchestrator_gate(
+        "ask", tmp_path, contained=True, sandboxed=True, scope=scope
+    )
+    assert ask.check("pip install idna").decision == Decision.ASK
 
 
 def test_workspace_cache_mode_sets_persistent_cache_env(tmp_path, monkeypatch):

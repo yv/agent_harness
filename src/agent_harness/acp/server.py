@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -66,12 +67,13 @@ from agent_harness.runtime import (
     session_toolchains,
     workspace_credentials,
 )
+from agent_harness.runtime.container import ContainerBackend
 from agent_harness.runtime.context import current_thread_id
 from agent_harness.runtime.orchestrator import ORCHESTRATOR
 from agent_harness.runtime.permissions import leaves_sandbox
 from agent_harness.runtime.processes import OwnProcesses
 from agent_harness.runtime.registries import Registries
-from agent_harness.runtime.sandbox import Sandbox, shell_tmpdir
+from agent_harness.runtime.sandbox import Sandbox, companion_services, shell_tmpdir
 from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.runtime.subagent import IMPLS
 from agent_harness.runtime.terminal import terminal_path
@@ -121,6 +123,9 @@ class _Workspace:
     scope: Scope
 
 
+_BUILD_WORKSPACE: ContextVar[_Workspace | None] = ContextVar("build_workspace", default=None)
+
+
 class HarnessServer(AgentServerACP):
     """The deepagents ACP server, with model profiles, tracing and a missing-key message."""
 
@@ -137,6 +142,7 @@ class HarnessServer(AgentServerACP):
         policy: Policy | None = None,
         scope_file: Path | None = None,
         exa_key: str | None = None,
+        container_override: dict[str, Any] | None = None,
     ) -> None:
         self._bundle = bundle
         self._exa_key = exa_key
@@ -145,6 +151,7 @@ class HarnessServer(AgentServerACP):
         self._turns: dict[str, asyncio.Future[PromptResponse]] = {}
         self._policy = policy or default_policy()
         self._scope_file = scope_file
+        self._container_override = container_override
         self._default_profile = bundle.profile(profile).name
         self._recorder = recorder
         self._secrets = CredentialFilter(self._policy.tables.credentials)
@@ -155,6 +162,8 @@ class HarnessServer(AgentServerACP):
         self._history_dir = history_dir
         self._client: dict[str, Any] = {}
         self._workspaces: dict[str, _Workspace] = {}
+        self._session_workspaces: dict[str, _Workspace] = {}
+        self._containers: set[ContainerBackend] = set()
         self._mcp = McpConnections()
         self._capabilities: dict[str, Capabilities] = {}
         # Per session: what the user is told at the first prompt.
@@ -209,15 +218,20 @@ class HarnessServer(AgentServerACP):
     def _workspace(self, cwd: str) -> _Workspace:
         if cwd not in self._workspaces:
             try:
-                scope = load_scope(cwd, user_file=self._scope_file)
+                scope = load_scope(
+                    cwd, user_file=self._scope_file, container_override=self._container_override
+                )
             except ScopeError as exc:
                 raise PolicyError(str(exc)) from exc
             credentials = workspace_credentials(self._policy, cwd)
             learn_credentials(self._secrets, self._policy, credentials)
             env = shell_env()
-            raw_path = terminal_path(cwd, env) or env.get("PATH", "")
-            toolchains = session_toolchains(self._policy, cwd, path=raw_path, scope=scope)
-            path = toolchains.filtered_path_str or raw_path
+            path = ""
+            toolchains = None
+            if scope.environment != "container":
+                raw_path = terminal_path(cwd, env) or env.get("PATH", "")
+                toolchains = session_toolchains(self._policy, cwd, path=raw_path, scope=scope)
+                path = toolchains.filtered_path_str or raw_path
             sandbox = session_sandbox(
                 self._policy,
                 cwd,
@@ -233,16 +247,18 @@ class HarnessServer(AgentServerACP):
                     if scope.configured
                     else session_registries(self._policy, cwd, env)
                 )
-                if sandbox
+                if sandbox and not isinstance(sandbox, ContainerBackend)
                 else None
             )
+            if isinstance(sandbox, ContainerBackend):
+                self._containers.add(sandbox)
             self._workspaces[cwd] = _Workspace(
                 credentials, sandbox, path, OwnProcesses(), registries, scope
             )
         return self._workspaces[cwd]
 
     def _build(self, context: AgentSessionContext) -> CompiledStateGraph:
-        workspace = self._workspace(context.cwd)
+        workspace = _BUILD_WORKSPACE.get() or self._workspace(context.cwd)
         ctx = HarnessContext(
             bundle=self._bundle,
             models=self._model_set(context.model),
@@ -277,7 +293,7 @@ class HarnessServer(AgentServerACP):
         if self._recorder is None:
             return
         models = self._model_set(self._session_models.get(session_id))
-        workspace = self._workspace(cwd)
+        workspace = self._session_workspace(session_id, cwd)
         sandbox = workspace.sandbox
         self._recorder.open_session(
             session_id,
@@ -317,28 +333,63 @@ class HarnessServer(AgentServerACP):
             protocol_version, client_capabilities, client_info, **kwargs
         )
 
-    async def _look_again(self, cwd: str) -> None:
+    def _session_workspace(self, session_id: str, cwd: str) -> _Workspace:
+        return self._session_workspaces.get(session_id) or self._workspace(cwd)
+
+    def _reset_agent(self, session_id: str) -> None:
+        workspace = self._session_workspaces.get(session_id) or _BUILD_WORKSPACE.get()
+        token = _BUILD_WORKSPACE.set(workspace)
+        try:
+            super()._reset_agent(session_id)
+        finally:
+            _BUILD_WORKSPACE.reset(token)
+
+    async def _look_again(self, cwd: str) -> _Workspace:
         """Find out about the directory anew: files and settings may have changed since."""
         # The gateway of the one before stays: an open session may still use it.
         self._workspaces.pop(cwd, None)
+        workspace = self._workspace(cwd)
         self._capabilities[cwd] = await load_capabilities(
-            self._bundle, self._mcp, cwd, path=self._workspace(cwd).path
+            self._bundle, self._mcp, cwd, path=workspace.path
         )
+        return workspace
 
     async def close(self) -> None:
-        """Stop the MCP servers."""
-        await self._mcp.close()
+        """Stop the MCP servers and remove this server's containers."""
+        try:
+            await self._mcp.close()
+        finally:
+            containers, self._containers = self._containers, set()
+            results = await asyncio.gather(
+                *(asyncio.to_thread(container.close) for container in containers),
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
 
     async def new_session(self, cwd, *args, **kwargs):
-        await self._look_again(cwd)
-        response = await super().new_session(cwd, *args, **kwargs)
+        workspace = await self._look_again(cwd)
+        token = _BUILD_WORKSPACE.set(workspace)
+        try:
+            response = await super().new_session(cwd, *args, **kwargs)
+        finally:
+            _BUILD_WORKSPACE.reset(token)
+        if isinstance(workspace.sandbox, ContainerBackend):
+            self._session_workspaces[response.session_id] = workspace
         self._open_trace(response.session_id, cwd)
         self._notices[response.session_id] = self._capabilities[cwd].problems
         return response
 
     async def load_session(self, cwd, session_id, *args, **kwargs):
-        await self._look_again(cwd)
-        response = await super().load_session(cwd, session_id, *args, **kwargs)
+        workspace = await self._look_again(cwd)
+        if isinstance(workspace.sandbox, ContainerBackend):
+            self._session_workspaces[session_id] = workspace
+        token = _BUILD_WORKSPACE.set(workspace)
+        try:
+            response = await super().load_session(cwd, session_id, *args, **kwargs)
+        finally:
+            _BUILD_WORKSPACE.reset(token)
         self._open_trace(session_id, cwd)
         self._emit(session_id, "session_loaded")
         state = await self._checkpointed_agent(session_id).aget_state(
@@ -462,7 +513,7 @@ class HarnessServer(AgentServerACP):
     def _gate(self, session_id: str) -> Gate:
         """The policy as the session's agent applies it to the calls that wait."""
         cwd = self._session_cwds.get(session_id) or self._cwd
-        workspace = self._workspace(cwd)
+        workspace = self._session_workspace(session_id, cwd)
         handoff_dir = self._handoff_dir or (state_dir() / "handoffs")
         history_dir = self._history_dir or (state_dir() / "history")
         return self._policy.orchestrator_gate(
@@ -478,6 +529,7 @@ class HarnessServer(AgentServerACP):
             scope=workspace.scope,
             private_tmp=workspace.sandbox.limits.tmp if workspace.sandbox else "",
             shell_tmpdir=shell_tmpdir(workspace.sandbox),
+            services=companion_services(workspace.sandbox),
             internal_read_roots=(str(handoff_dir), str(history_dir)),
             mcp=self._capabilities.get(cwd, NO_CAPABILITIES).mcp_effects(
                 self._bundle.orchestrator_uses
@@ -717,7 +769,9 @@ class HarnessServer(AgentServerACP):
                 if chosen != "approve_always":
                     continue
                 self._reachable[session_id] = self.reachable() | {reach}
-                registries = self._workspace(self._session_cwds.get(session_id) or self._cwd)
+                registries = self._session_workspace(
+                    session_id, self._session_cwds.get(session_id) or self._cwd
+                )
                 if reach.variable and registries.registries is not None:
                     store = registries.registries.store
                     store.allow(registries.registries.workspace, [reach])
@@ -838,7 +892,13 @@ def base_meta(bundle: Bundle) -> dict[str, Any]:
     }
 
 
-async def serve(bundle: Bundle, profile: str | None = None, scope_file: Path | None = None) -> None:
+async def serve(
+    bundle: Bundle,
+    profile: str | None = None,
+    scope_file: Path | None = None,
+    *,
+    container_override: dict[str, Any] | None = None,
+) -> None:
     active = bundle.profile(profile)
     # Interactive sessions use the packaged policy plus the user's own file.
     policy = load_policy(user_policy_file())
@@ -854,6 +914,7 @@ async def serve(bundle: Bundle, profile: str | None = None, scope_file: Path | N
                 checkpointer=checkpointer,
                 policy=policy,
                 scope_file=scope_file if scope_file is not None else user_scope_file(),
+                container_override=container_override,
                 exa_key=exa_key(),
             )
             try:

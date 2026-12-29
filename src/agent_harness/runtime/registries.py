@@ -377,6 +377,34 @@ class Registries:
         file.write_text(text, encoding="utf-8")
         return f"{self.env.get('BUN_OPTIONS', '')} --config={file}".strip()
 
+    def container_route(
+        self, directory: Path, shown_as: str, address: str
+    ) -> tuple[Route, dict[str, str]]:
+        """Prepare registry settings and restrict them to the session's explicit hosts."""
+        found = self._find()
+        route = self._route(found.settings, frozenset())
+        hosts = frozenset(self.scope.network.hosts)
+        # Known package hosts retain the registry method restrictions. User-approved
+        # login destinations do too. Only other explicitly named hosts are general.
+        registry_hosts = route.registries & hosts
+        download_hosts = (frozenset(self.rules.downloads) - registry_hosts) & hosts
+        route.registries = registry_hosts
+        route.downloads = download_hosts
+        route.general = hosts - registry_hosts - download_hosts
+        route.container = True
+        route.rules = self.scope.network.rules
+        route.logins = tuple(login for login in route.logins if login.host in registry_hosts)
+        route.pending = {}
+
+        variables = self._proxy_variables(address, shown_as, found.settings, True)
+        for kind, content in found.copies.items():
+            variable, filename = _COPIES[kind]
+            (directory / filename).write_text(content, encoding="utf-8")
+            variables[variable] = f"{shown_as}/{filename}"
+        for cafile in found.authorities:
+            self.gateway.trust(os.path.expanduser(cafile))
+        return route, variables
+
     @contextmanager
     def prepare(
         self,

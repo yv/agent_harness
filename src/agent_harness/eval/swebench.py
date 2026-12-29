@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import urllib.parse
 import urllib.request
@@ -92,7 +94,6 @@ def checkout(instance: Instance) -> Path:
     with _locks_guard:
         lock = _repo_locks.setdefault(instance.repo, threading.Lock())
     mirror = cache_dir() / "repos" / instance.repo.replace("/", "__")
-    tree = cache_dir() / "worktrees" / instance.instance_id
     with lock:
         if not (mirror / "HEAD").is_file() and not (mirror / ".git").exists():
             mirror.parent.mkdir(parents=True, exist_ok=True)
@@ -105,35 +106,27 @@ def checkout(instance: Instance) -> Path:
                     str(mirror),
                 ]
             )
-        if tree.exists():
-            head = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=tree, capture_output=True, text=True, check=False
-            ).stdout.strip()
-            if head == instance.base_commit:
-                return tree
-            release(instance)
         try:
             _git(["cat-file", "-e", f"{instance.base_commit}^{{commit}}"], cwd=mirror)
         except RuntimeError:
             _git(["fetch", "--filter=blob:none", "origin", instance.base_commit], cwd=mirror)
-        tree.parent.mkdir(parents=True, exist_ok=True)
-        _git(
-            ["worktree", "add", "--detach", "--force", str(tree), instance.base_commit], cwd=mirror
-        )
+        worktrees = cache_dir() / "worktrees"
+        worktrees.mkdir(parents=True, exist_ok=True)
+        tree = Path(tempfile.mkdtemp(dir=worktrees, prefix="task-"))
+        try:
+            _git(["worktree", "add", "--detach", str(tree), instance.base_commit], cwd=mirror)
+        except BaseException:
+            if tree.exists():
+                shutil.rmtree(tree)
+            raise
     return tree
 
 
-def release(instance: Instance) -> None:
+def release(instance: Instance, tree: Path) -> None:
     """Remove an instance's working tree. The cloned repository stays cached."""
     mirror = cache_dir() / "repos" / instance.repo.replace("/", "__")
-    tree = cache_dir() / "worktrees" / instance.instance_id
-    if tree.exists() and mirror.exists():
-        subprocess.run(
-            ["git", "worktree", "remove", "--force", str(tree)],
-            cwd=mirror,
-            capture_output=True,
-            check=False,
-        )
+    if tree.exists():
+        _git(["worktree", "remove", "--force", str(tree)], cwd=mirror, timeout=30)
 
 
 # Gold locations ---------------------------------------------------------------------------

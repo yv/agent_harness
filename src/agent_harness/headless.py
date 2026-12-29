@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +22,11 @@ from agent_harness.models import ModelSet, exa_key
 from agent_harness.permissions import (
     CredentialSources,
     PolicyError,
+    Scope,
     ScopeError,
     default_policy,
     load_scope,
+    user_scope_file,
 )
 from agent_harness.permissions.secrets import CredentialFilter
 from agent_harness.runtime import (
@@ -34,6 +38,7 @@ from agent_harness.runtime import (
     session_sandbox,
     workspace_credentials,
 )
+from agent_harness.runtime.container import ContainerBackend
 from agent_harness.runtime.context import session_toolchains
 from agent_harness.runtime.secrets import learn_credentials
 from agent_harness.runtime.subagent import IMPLS
@@ -217,21 +222,53 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
 
     scope_arg = getattr(args, "scope", None)
     try:
-        scope = load_scope(cwd, user_file=Path(scope_arg).expanduser() if scope_arg else None)
+        scope = load_scope(
+            cwd,
+            user_file=Path(scope_arg).expanduser() if scope_arg else user_scope_file(),
+            container_override=getattr(args, "container_override", None),
+        )
     except ScopeError as exc:
         raise PolicyError(str(exc)) from exc
 
+    if scope.environment == "container" and args.no_sandbox:
+        raise PolicyError("container scope requires a sandbox")
+    with ExitStack() as resources:
+        if getattr(args, "copy_workspace", False):
+            if scope.environment != "container" or not scope.container.image:
+                raise PolicyError("--copy-workspace requires an explicit container image")
+            from agent_harness.eval.workspace import copy_workspace
+
+            temporary = Path(
+                resources.enter_context(tempfile.TemporaryDirectory(prefix="harness-workspace-"))
+            )
+            copied = temporary / "workspace"
+            copy_workspace(cwd, copied)
+            cwd = copied
+        return await _run_workspace(bundle, args, text, models, cwd, scope, resources)
+
+
+async def _run_workspace(
+    bundle: Bundle,
+    args: Any,
+    text: str,
+    models: ModelSet,
+    cwd: Path,
+    scope: Scope,
+    resources: ExitStack,
+) -> int:
     permissions = None
     credentials = workspace_credentials(default_policy(), cwd)
     sandbox = None
     registries = None
     filtered_path = ""
-    if not args.subagent:
-        toolchains = session_toolchains(
-            default_policy(), cwd, path=os.environ.get("PATH", ""), scope=scope
-        )
-        filtered_path = toolchains.filtered_path_str
-        # Only the orchestrator has a shell; a subagent run needs no setting.
+    if not args.subagent or scope.environment == "container":
+        if scope.environment != "container":
+            toolchains = session_toolchains(
+                default_policy(), cwd, path=os.environ.get("PATH", ""), scope=scope
+            )
+            filtered_path = toolchains.filtered_path_str
+        else:
+            toolchains = None
         if not args.no_sandbox:
             sandbox = session_sandbox(
                 default_policy(),
@@ -243,8 +280,18 @@ async def run_command(bundle: Bundle, args: Any, role_models: dict[str, str]) ->
                 scope=scope,
                 toolchains=toolchains,
             )
-            if sandbox is not None and scope.network.mode == "allowlist" and scope.network.hosts:
+            if isinstance(sandbox, ContainerBackend):
+                resources.callback(sandbox.close)
+                workspace_view = (
+                    "a disposable checkout copy"
+                    if getattr(args, "copy_workspace", False)
+                    else "the live checkout"
+                )
+                print(f"harness: running in a container with {workspace_view}", file=sys.stderr)
+            elif sandbox is not None and scope.network.mode == "allowlist" and scope.network.hosts:
                 registries = session_registries(default_policy(), cwd, os.environ, scope=scope)
+                resources.callback(registries.gateway.close)
+    if not args.subagent:
         permissions, problem = headless_permissions(
             args.permissions, sandboxed=sandbox is not None, no_sandbox=args.no_sandbox
         )

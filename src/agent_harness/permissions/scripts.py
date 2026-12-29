@@ -74,6 +74,8 @@ class Reason:
     text: str
     # About a member of a value, which says nothing if the value comes from project code.
     member: bool = False
+    # It is about a library, or a value from one, and shows no use of files or programs.
+    library: bool = False
 
     def __str__(self) -> str:
         return f"line {self.line}: {self.text}"
@@ -120,6 +122,9 @@ class Script:
     environment: bool = False
     # It changes its directory, so that a relative path can be anywhere.
     moves: bool = False
+    # It uses a library that may talk to a server, and otherwise only does what is understood:
+    # its own text writes no file and runs no program. The library itself is not looked at.
+    client: bool = False
 
 
 @dataclass(frozen=True)
