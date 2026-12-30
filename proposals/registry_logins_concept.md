@@ -3,14 +3,12 @@ title: Private registries and their logins
 kind: concept
 status: active
 created: 2026-12-27
-updated: 2026-12-27
-related: [infrastructure_plugins_concept.md, shell_permissions_concept.md]
+updated: 2026-12-28
+related: [infrastructure_plugins_concept.md, shell_permissions_concept.md, closed_world_docker_concept.md, local_sandbox_allowlist_concept.md, registry_toolchain_isolation_concept.md]
 ---
 # Private registries and their logins
 
-Status: agreed on 2026-12-27 (Q1 to Q4 decided). Phases 1 and 2, the uv part of phase 3 and the gateway on Linux are done: closed on 2026-12-27 after tests
-with the real tools on macOS and Linux (section "Acceptance"). Bun (phase 5) and models for Python code (phase 6) are built and wait for review. pip is not done; `hf download` stays outside the sandbox. Where pnpm's
-store goes on Linux is open. Cargo (phase 7) is built and waits for review; it was tried on Linux and macOS.
+Status: agreed on 2026-12-27 (Q1 to Q4 decided). Phases 1 and 2, the uv part of phase 3 and the gateway on Linux are done. Bun (phase 5), model cache (phase 6), and Cargo (phase 7) shipped in PRs #25 and #34. pip is not done; pnpm's store on Linux is open. **Updated/superseded parts (2026-12-28):** (1) hardcoded package-registry-only gateway host lists are now extended by user/governance `scope.yaml` (`network.hosts` / `network.deny_hosts`, PR #41) and generalized into the container egress broker in [closed_world_docker_concept.md](closed_world_docker_concept.md); (2) unscoped `hf download` outside the sandbox is superseded by `scope.yaml` (`services.huggingface`, PR #41); (3) toolchain preparation moves out of sandbox core per [registry_toolchain_isolation_concept.md](registry_toolchain_isolation_concept.md).
 
 ## The problem
 
@@ -212,11 +210,11 @@ Tried with the test suite and with npm and uv: Ubuntu 26.04 (kernel 7.0, `bwrap`
 npm 8.5.1) and 24.04 (0.9.0, npm 9.2.0) on the same kernel. Yarn 1, and pnpm with another store, on 26.04. Not tried: the kernels
 of 22.04 (5.15) and 24.04 (6.8). Nothing used here is newer than those.
 
-### Phase 5: bun [review]
+### Phase 5: bun [done]
 
-- [ ] [review] `bunfig.toml` and `~/.bunfig.toml` on the credential list, while a login is written out in them; their logins, and `BUN_CONFIG_TOKEN`, in the gateway
-- [ ] [review] bun gets its settings without the logins
-- [ ] [review] `bun install`, `ci`, `audit`, `outdated`, `info` with access `registries`; `bun test`, `bun run`, `bunx` as for npm
+- [x] `bunfig.toml` and `~/.bunfig.toml` on the credential list, while a login is written out in them; their logins, and `BUN_CONFIG_TOKEN`, in the gateway
+- [x] bun gets its settings without the logins
+- [x] `bun install`, `ci`, `audit`, `outdated`, `info` with access `registries`; `bun test`, `bun run`, `bunx` as for npm
 
 Before this, with a login in `.npmrc`, `bun install` asked the public registry for `@corp/x`, silently, and a token in `bunfig.toml` could be read in the sandbox.
 As built (2026-12-27), tried with bun 1.3.12 and 1.5.0; what the documentation does not say was found by trying:
@@ -235,9 +233,9 @@ As built (2026-12-27), tried with bun 1.3.12 and 1.5.0; what the documentation d
 - **Other settings in a hidden `.npmrc`** (`save-exact`) do not reach 1.3.12.
 - **`bun run`** takes files and code as well as scripts: `-e`, standard input, an address, and paths outside the project are asked for.
 
-### Phase 6: Python code that uses models and datasets [review]
+### Phase 6: Python code that uses models and datasets [done]
 
-- [ ] [review] code in the sandbox finds what `hf download` got outside
+- [x] code in the sandbox finds what `hf download` got outside
 
 Raised by the user on 2026-12-27. Unlike `hf download` this is any code, also from the model (`trust_remote_code`), so it stays in the sandbox, and without the login.
 As built (2026-12-27, `_model_cache` in `runtime/sandbox.py`), for commands without the network:
@@ -256,7 +254,7 @@ Tried with `transformers` and `datasets` on macOS and Ubuntu 26.04, with a tiny 
 scripted model, in `accept_edits`: `hf download` of SmolLM2-135M-Instruct (1.8 GB with all its files) outside, then `pytest` in the sandbox, which generated text with it.
 There was no question, and the tests could not write to the cache.
 
-### Phase 7: Cargo [review]
+### Phase 7: Cargo [done]
 
 A `cargo build` that needed a new package failed in the sandbox, and the user was asked for the whole network. A yes would not have helped: Cargo
 unpacks what it downloads in `~/.cargo`, which cannot be written.

@@ -3,17 +3,12 @@ title: Plugins for infrastructure CLIs
 kind: concept
 status: active
 created: 2026-12-25
-updated: 2026-12-27
-related: [shell_permissions_concept.md, skills_mcp_concept.md, zones_concept.md]
+updated: 2026-12-28
+related: [shell_permissions_concept.md, skills_mcp_concept.md, zones_concept.md, local_sandbox_allowlist_concept.md]
 ---
 # Plugins for infrastructure CLIs
 
-Status: agreed on 2026-12-25. Phase 1, the format with `gh` and `hf` as the first plugins, is built and waits for review; phases 2 to 4 are not started. The findings about today's behaviour and about `kubectl`, `aws` and `gh`
-were tried on 2026-12-25 (section "What was tried"), and so was a throwaway prototype of the plugin format. Decided the same day: how careful to be
-depends on the environment (Q2), first reads of an unknown target (Q3), who signs in (Q4), the order of the plugins (Q5), and that the
-fault in "always allow" is fixed first (phase 0, done). Plugins are written as
-declarations in Python and built into data (Q1). All five questions are decided. On 2026-12-27 the environments moved to `zones_concept.md`, which
-waits for review.
+Status: agreed on 2026-12-25. Phase 0 is done (PR #8); Phase 1 (the plugin format and the `gh` and `hf` plugins) is complete (PR #10); phases 2 to 4 are not started. **Deprecated/invalidated parts (2026-12-28):** Q3's exception letting unscoped `gh` reads run silently on github.com is invalidated by PR #41 (`scope.yaml` `services.github.repos` is now required for automatic allow, and public publishing is guarded by `allow_public: false`); `zones.yaml` and `harness env check` in Phase 2 are superseded by `scope.yaml` and `harness scope show | check`.
 
 ## What was asked for
 
@@ -348,6 +343,8 @@ touched. These were the levels `throwaway`, `work` and `look`, now the statuses 
 
 Decided 2026-12-25: asked once per target and session, then reads run. For `gh` on github.com nothing changes: reads run at once.
 
+*Invalidated on 2026-12-28 (PR #41):* Unscoped `gh` reads on github.com no longer run silently without a declared scope, and out-of-scope remote targets do not fall back to session-wide allow. Explicit `services.github.repos` (and `services.huggingface.repos`, `services.kubernetes`, `services.aws`) in `scope.yaml` govern automatic execution; anything outside scope triggers a single direct one-time approval prompt naming the target (or a hard refusal under governance).
+
 ### Q4: Who starts the sign-in [done]
 
 Decided 2026-12-25: at first the harness only shows the command, for the user to run in a terminal. Later it could start it after a click, outside the
@@ -396,13 +393,13 @@ tools that are not in the small table and take options before their words.
 - [x] the rule for unknown programs, and the table for `kubectl`, `aws` and `gh`, which phases 1, 2 and 4 replace with the plugins
 - [x] tests: each row of the table above in a session, with and without a sandbox; what `auto` asks for is unchanged
 
-### Phase 1: the format, with `gh` and `hf` [review]
+### Phase 1: the format, with `gh` and `hf` [done]
 
-- [ ] [review] declarations, `harness plugin build` in the sandbox, loader, validation, compile step into `Tables`, `AccessRules` and `CredentialRules`; examples checked at load
-- [ ] [review] place of an effect, remote rows in `policy.yaml`, options before the subcommand, the kinds `sends`, `server`, `login`, `http`
-- [ ] [review] `gh` and `hf` moved out of `commands.yaml`; comparison of all decisions before and after
-- [ ] [review] tests for order, ownership, and the generated hostile variants
-- [ ] [review] `harness plugin list | check | show`
+- [x] declarations, `harness plugin build` in the sandbox, loader, validation, compile step into `Tables`, `AccessRules` and `CredentialRules`; examples checked at load
+- [x] place of an effect, remote rows in `policy.yaml`, options before the subcommand, the kinds `sends`, `server`, `login`, `http`
+- [x] `gh` and `hf` moved out of `commands.yaml`; comparison of all decisions before and after
+- [x] tests for order, ownership, and the generated hostile variants
+- [x] `harness plugin list | check | show`
 
 As built (2026-12-25): `plugins/__init__.py` (what declarations are written with), `plugins/build.py`, `plugins/command.py`, `plugins/gh`, `plugins/hf`;
 in the permission system `remote.py` (the kinds of arguments, and what a command does), `plugins.py` (loading and merging) and `examples.py`
@@ -452,9 +449,9 @@ Not done: `GUIDE.md` waits for phase 2, where something reads it.
 
 ### Phase 2: `kubectl` and environments [todo]
 
-- [ ] [todo] remote zones from `zones.yaml` (phase 4 of `zones_concept.md`), target in questions, keys and trace; pinning per session
+- [ ] [todo] integrate `kubectl` plugin with `scope.yaml` (`services.kubernetes`, superseding `zones.yaml`), target in questions, keys and trace; pinning per session
 - [ ] [todo] `runs: remote`, `transfer`, `tunnel`; files moved by variables
-- [ ] [todo] guide through `read_skill`, with notes; `harness env check`
+- [ ] [todo] guide through `read_skill`, with notes (use `harness scope check` in place of the superseded `harness env check`)
 - [ ] [todo] tried against a local cluster (`kind`), with a context that may only read
 
 ### Phase 3: expired logins [todo]

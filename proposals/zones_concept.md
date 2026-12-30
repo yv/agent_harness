@@ -3,14 +3,12 @@ title: Zones for permission decisions
 kind: concept
 status: active
 created: 2026-12-27
-updated: 2026-12-27
-related: [shell_permissions_concept.md, infrastructure_plugins_concept.md, worker_subagent_concept.md, workaround_classifier_concept.md]
+updated: 2026-12-28
+related: [shell_permissions_concept.md, infrastructure_plugins_concept.md, local_sandbox_allowlist_concept.md, worker_subagent_concept.md, archive/workaround_classifier_concept.md]
 ---
 # Zones for permission decisions
 
-Status: written on 2026-12-27. The user decided Q1, Q2, Q4 and Q5 the same day; Q3 (one file for zones and environments) waits for review. Phase 1, the local
-zones without configuration, and phase 2, tests and linters in `ask`, are built, pass their tests on Linux and macOS, are merged (#27), and wait for use in a session on macOS. The other phases are not started: Kubernetes is put off until there is a
-cluster to try it on, and AWS gets a proposal of its own that also covers Terraform and CDK. That a change through a symbolic link counts by where the link leads is built and waits for review. "What was tried" describes the policy before phase 1.
+Status: written on 2026-12-27. The installed-directory protection shipped in PR #32. Phase 1 (built-in local ephemeral zones without configuration) and Phase 2 (checks in `ask`) are merged (PR #27) and await hands-on use on MacOS. **Deprecated on 2026-12-28:** `zones.yaml` as a separate configuration file (Q3 and Phase 3) is dropped and superseded by declarative `scope.yaml` (PR #41, with `harness scope show | check`) and [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md). Phase 4 (Kubernetes remote zones) stays parked and its configuration belongs in `scope.yaml`.
 
 ## Problem
 
@@ -254,7 +252,7 @@ distinguishes files that may be deleted from files that may be changed.
 
 Decided 2026-12-27: yes, where the sandbox lets them write only ephemeral zones. The code they run is the project's, and every edit to it was approved.
 
-### Q2: Do `node_modules` and `.venv` count as ephemeral? [review]
+### Q2: Do `node_modules` and `.venv` count as ephemeral? [done]
 
 **Decided by the user on 2026-12-27: no.** Every change there is asked for that does not go through a regular package manager (option a).
 
@@ -286,9 +284,9 @@ bare `rm -rf` does not.
 | b. free in `accept_edits` and `auto` if a lockfile is committed and unchanged | no question | things installed by hand, and a failing install |
 | c. ephemeral like `build/` | no question, also in `ask` | all of the above |
 
-### Q3: One file for zones and environments? [review]
+### Q3: One file for zones and environments? [dropped]
 
-The user asked on 2026-12-27 for a proposal that removes the overlap. It is the section "One file, and environments as named zones", and the infrastructure proposal is shortened to match.
+*Superseded on 2026-12-28 by PR #41 (`scope.yaml`):* filesystem roots, network allowlists/denylists, and remote service scopes (`github`, `huggingface`, `kubernetes`, `aws`) are unified in `~/.config/agent-harness/scope.yaml` (with optional governance ceiling and workspace narrowing `.agent-harness/scope.yaml`) rather than introducing a separate `zones.yaml` file.
 
 ### Q4: Does `ask` also ask in an ephemeral namespace? [done]
 
@@ -345,10 +343,12 @@ As built (2026-12-27), `runtime/checks.py`:
 Tried with `bwrap` 0.11.0 on this repository: `uv run pytest`, `uv run ruff check`, `uv run ruff format` with nothing to change, and `compileall` ran without a question; `uv build` was stopped, since this repository
 does not ignore `dist/`.
 
-### Phase 3: `zones.yaml` for local paths [todo]
+### Phase 3: `zones.yaml` for local paths [dropped]
 
-- [ ] declarations, validation, `readonly` in the sandbox and the file tools, notes in refusals
-- [ ] `harness zones explain PATH`
+*Superseded on 2026-12-28 by PR #41 (`scope.yaml` + `harness scope show | check`) and [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md).* Local read/write roots and CLI inspection live in `scope.yaml` rather than a separate `zones.yaml` file.
+
+- [ ] [dropped] declarations, validation, `readonly` in the sandbox and the file tools, notes in refusals
+- [ ] [dropped] `harness zones explain PATH`
 
 ### Phase 4: Kubernetes [parked]
 

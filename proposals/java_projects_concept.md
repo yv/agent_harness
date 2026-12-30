@@ -1,14 +1,14 @@
 ---
 title: Java projects in the sandbox
 kind: concept
-status: active
+status: done
 created: 2026-12-27
-updated: 2026-12-27
-related: [shell_permissions_concept.md, registry_logins_concept.md]
+updated: 2026-12-28
+related: [shell_permissions_concept.md, registry_logins_concept.md, local_sandbox_allowlist_concept.md, closed_world_docker_concept.md]
 ---
 # Java projects in the sandbox
 
-Status: all five phases are built and wait for review. Maven and logins for private repositories are not covered. Tried on macOS with JDK 25 and Gradle 9.7.1, and on Linux with JDK 25, 21, 17 (Gradle 9.7.1) and 8 (Gradle 8.14); Maven was not tried.
+Status: all five original phases shipped in PR #26. Compatibility under the narrower read allowlist is tracked in the local sandbox proposal. Maven and logins for private repositories are not covered. Tried on MacOS with JDK 25 and Gradle 9.7.1, and on Linux with JDK 25, 21, 17 (Gradle 9.7.1) and 8 (Gradle 8.14); Maven was not tried. **Deprecated parts (2026-12-28):** (1) Phase 1's macOS Seatbelt trial hacks (`coreservicesd`/`diskarbitrationd` suppression and `sysctl-write`) and relying on allow-read-all JVM discovery are deprecated by [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md) (which blocks `/Applications/*.app` JVMs and escalates cleanly when no JDK is in allowed roots) and [permission_policy_simplification_concept.md](permission_policy_simplification_concept.md); (2) Phase 2's assumption that approved unclassified commands leave the sandbox was invalidated by PR #38 and PR #41; (3) containerized Java projects should use [closed_world_docker_concept.md](closed_world_docker_concept.md).
 
 ## The problem
 
@@ -41,7 +41,9 @@ Found with the profiles of `sandbox.py` on a copy of the project:
 With all of these, the network off, a copy of the Gradle distribution in the private home and
 `GRADLE_RO_DEP_CACHE=~/.gradle/caches`, `./gradlew cleanTest test --offline --no-daemon` passes in a profile like that of the sandbox.
 
-## Phase 1: Java in a trial, and its temporary directory [review]
+## Phase 1: Java in a trial, and its temporary directory [done]
+
+*Deprecation note (2026-12-28):* The Seatbelt trial-specific workarounds (`sysctl-write` and ignoring `coreservicesd`/`diskarbitrationd` in log-scraped trials) are scheduled for retirement alongside macOS trials ([permission_policy_simplification_concept.md](permission_policy_simplification_concept.md), [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md)). Under the narrow local allowlist, missing JDKs escalate cleanly instead of probing `/Applications/*.app` or hitting trial denials.
 
 - The trial allows the one `sysctl-write`. It is a question in the form of a write and changes nothing.
 - `coreservicesd` and `diskarbitrationd` stay closed in every sandbox, but asking for them no longer stops a trial.
@@ -58,12 +60,12 @@ Limits:
 - A program for which one of the two services matters could give another result in a trial than outside, unnoticed. None is known.
 - `javac` that writes class files into the workspace is still asked for: a trial writes nothing there.
 
-## Phase 2: build and test in the sandbox [review]
+## Phase 2: build and test in the sandbox [done]
 
-- [ ] [review] `java`, `javac` and the build and test tasks of Gradle are runners, as `cargo test` is: where the mode allows writing (`accept_edits`,
+- [x] `java`, `javac` and the build and test tasks of Gradle are runners, as `cargo test` is: where the mode allows writing (`accept_edits`,
   `auto`), they run in the ordinary sandbox, and the user is asked only if that is not enough
-- [ ] [review] a home directory for Gradle in the sandbox, kept for the session (decided by the user on 2026-12-27)
-- [ ] [review] in `ask` mode an approved build stays in the sandbox
+- [x] a home directory for Gradle in the sandbox, kept for the session (decided by the user on 2026-12-27)
+- [x] in `ask` mode an approved build stays in the sandbox
 
 As built (2026-12-27): entries `java`, `javac`, `gradle`, `gradlew` in `commands.yaml`, `_tasks` in `permissions/classifier.py`,
 `runtime/gradle.py`, tests in `tests/test_gradle.py`.
@@ -107,9 +109,11 @@ A command that cannot be classified is not part of this (decided by the user on 
 confuse more than they protect, so there is one, and it offers to run the command outside the sandbox right away and says so. On macOS the
 read-only attempt still comes first, since it asks nothing.
 
+*Invalidation note (2026-12-28):* Approved unclassified commands no longer leave the sandbox ([workspace_containment_concept.md](workspace_containment_concept.md) Phase 1, PR #38). Host execution is only for explicitly scoped or explicitly approved `outside` commands (PR #41).
+
 Not tried: Android and Kotlin builds (Kotlin has a daemon of its own), and Maven, which stays `unknown`.
 
-## Phase 3: what "always allow" covers [review]
+## Phase 3: what "always allow" covers [done]
 
 - "Always allow `./gradlew`" was given for a build and then covered `publishToMavenLocal`, which wrote to `~/.m2` without a question.
 - `javac` was never offered it, because words follow its options.
@@ -117,7 +121,7 @@ Not tried: Android and Kotlin builds (Kotlin has a daemon of its own), and Maven
 As built with phase 2 (2026-12-27): the name has all tasks (`gradlew clean test`), so another combination is asked for again, and there is none if
 an option is not listed. `java` and `javac` are remembered by the program alone.
 
-## Phase 4: Maven Central and Gradle through the gateway [review]
+## Phase 4: Maven Central and Gradle through the gateway [done]
 
 New versions of dependencies, plugins and Gradle itself come through the gateway of [registry_logins_concept.md](registry_logins_concept.md).
 
@@ -148,7 +152,7 @@ filled outside the sandbox, which stayed unchanged. When several sandboxed comma
 Not done: logins for private repositories (`~/.m2/settings.xml`, `~/.gradle/gradle.properties`), Maven itself, and other Java programs that load something.
 A test that calls a server elsewhere is first offered the registries, and the network after that.
 
-## Phase 5: a failed build behind a pipe [review]
+## Phase 5: a failed build behind a pipe [done]
 
 `./gradlew build 2>&1 | tail -60` was reported as "Command succeeded with exit code 0" after `BUILD FAILED`. The model saw it in the text
 here. This is not special to Java: in the recorded sessions (705 commands) 122 lines with a build or a test in front of a pipe reported 0, and the

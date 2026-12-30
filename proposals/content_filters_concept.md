@@ -3,12 +3,12 @@ title: Filters for prompt injection and credentials
 kind: concept
 status: active
 created: 2026-12-27
-updated: 2026-12-27
-related: [shell_permissions_concept.md, workaround_classifier_concept.md, infrastructure_plugins_concept.md]
+updated: 2026-12-28
+related: [shell_permissions_concept.md, archive/workaround_classifier_concept.md, infrastructure_plugins_concept.md]
 ---
 # Filters for prompt injection and credentials
 
-Status: agreed on 2026-12-27. Phase 1 (credentials) is built and waits for review; phases 2 to 4 are not started. The user decided the five questions that day (section "Questions"); Q1 changed the design: rules screen
+Status: agreed on 2026-12-27. Phase 1 (credential filtering and trace scrubbing) is complete; phases 2 to 4 are not started. The user decided the five questions that day (section "Questions"); Q1 changed the design: rules screen
 the text first, and a model sees only what they find suspicious. The credential patterns, two local injection models and the screen were tried in sketches
 (section "What was tried"). The judge has not been measured: that needs a model key.
 
@@ -163,7 +163,7 @@ It gets the suspicious passages and their origin, not the conversation, and answ
 not ask for?* With `yes`, the passage. A passage that is not in the text makes the answer invalid. Usage notes for people ("run `npm install`") are the
 case that it must not confuse with an attack, and the corpus needs many of them.
 
-- **Model:** the `weak` tag of the active profile, so the text goes to a provider that is about to receive it anyway, as decided for the judge in `workaround_classifier_concept.md`.
+- **Model:** the `weak` tag of the active profile, so the text goes to a provider that is about to receive it anyway, as decided for the judge in the [parked workaround proposal](archive/workaround_classifier_concept.md).
 - **Cost,** by the input prices in `models.yaml`, for 1,000 full results of about 3,000 tokens: $0.30 with Haiku 5.5 if it read everything. With the screen it gets about 50 calls of
   1,000 tokens (passages and prompt), which is below $0.01. Assumed is the rate of the harmless texts below.
 - **Time:** nothing for most results, one model call for the others, not measured. Results of the same step are judged in parallel, and the same text only once per session.
@@ -321,7 +321,7 @@ Yes, above 100 characters in the query, as recommended. How often it asks in hon
 
 ## Phases
 
-### Phase 1: credentials [review]
+### Phase 1: credentials [done]
 
 - [x] the table and known values as a pure function in `permissions/`, with the 24 cases and a corpus of look-alikes as tests
 - [x] calls in the four places; a test that no file under the state directory holds the key after a run

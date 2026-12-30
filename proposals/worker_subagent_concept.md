@@ -3,13 +3,13 @@ title: A subagent that edits
 kind: concept
 status: active
 created: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-28
 related: [implementation_stages.md, shell_permissions_concept.md, compaction_concept.md]
 ---
 # A subagent that edits
 
 Status: phase 1 is merged (PR 20) and was used in a first real run on macOS, which showed that the worker could write and read too little for its checks; that
-is fixed (PR 21), not yet run again. How checks got weaker during that run waits for review. Asked for on
+is fixed (PR 21). A second real run should verify that the original check is kept and that the orchestrator runs it when the worker cannot. Asked for on
 2026-12-27, after a refactoring run spent most of its calls on reading single spans and making single edits: is a subagent missing that takes over
 self-contained portions, and can the orchestrator run general subagents? Decided the same day: build it, and ask once per worker in the mode `ask`.
 
