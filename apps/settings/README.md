@@ -4,10 +4,10 @@ A window for the part of `~/.config/agent-harness/scope.yaml` that says what the
 off limits (red), read only (blue) or writable (green), for the parts of the project, for folders elsewhere and
 for SSH hosts. What the settings mean is described in [Set project scope](../../docs/access/scope.md).
 
-**Chat** opens a pane beside the settings, with an agent that runs in the project's folder. It is started with
+The **Chat** tab, next to **Permissions** (Cmd or Ctrl with 1 and 2), has an agent that runs in the project's folder. It is started with
 `harness acp` by default; if `harness` is not on your `PATH`, give for example
 `uv run --project ~/sources/agent_harness harness acp`. The agent reads `scope.yaml` when it starts, so after a save
-the pane offers to restart it. Replies, tool calls, the plan and questions are shown; images, tool output diffs and
+the tab offers to restart it. Replies, tool calls, the plan and questions are shown; images, tool output diffs and
 reopening old sessions are not.
 
 ## Run and build

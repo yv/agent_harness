@@ -25,7 +25,7 @@ const state = {
   open: new Map(), // key -> the paths that are expanded
   listings: new Map(), // path -> what is in it, or an error
   knownHosts: [],
-  chatOpen: localStorage.getItem("chatOpen") === "yes",
+  tab: localStorage.getItem("tab") === "chat" ? "chat" : "permissions",
 };
 
 /** An element with properties and children. Text is always set as text. */
@@ -282,18 +282,18 @@ function page(project) {
     ["write", "it can read and change"],
   ].map(([access, text]) => h("li", {}, h("b", { class: access }, NAMES[access]), ` ${text}`));
   const root = { path: project.path, name: baseName(project.path), is_dir: true, is_link: false };
-  return [
+  const top = [
     h("header", {},
       h("div", {}, h("h1", {}, baseName(project.path)), h("p", { class: "path" }, short(project.path))),
-      h("button", {
-        type: "button", id: "toggle-chat", "aria-pressed": String(state.chatOpen),
-        onclick: () => {
-          state.chatOpen = !state.chatOpen;
-          localStorage.setItem("chatOpen", state.chatOpen ? "yes" : "no");
-          render();
-        },
-      }, "Chat"),
       h("button", { type: "button", id: "remove-project", onclick: () => removeProject(project) }, "Remove project")),
+    tabs(),
+  ];
+  if (state.tab === "chat") {
+    // Kept from one drawing to the next, so that the transcript keeps its place.
+    return [...top, $("chat") ?? h("section", { id: "chat", role: "tabpanel", "aria-labelledby": "tab-chat" })];
+  }
+  return [
+    ...top,
     project.container
       ? h("p", { class: "note" }, "Sessions of this project run in a container. Off-limits and read-only parts are not enforced there yet, so they cannot be saved for it.")
       : null,
@@ -304,6 +304,31 @@ function page(project) {
     elsewhere(project),
     hosts(project),
   ].filter(Boolean);
+}
+
+const TABS = [["permissions", "Permissions"], ["chat", "Chat"]];
+
+function showTab(tab) {
+  state.tab = tab;
+  localStorage.setItem("tab", tab);
+  render();
+  $(`tab-${tab}`)?.focus();
+}
+
+function tabs() {
+  return h("div", {
+      role: "tablist", class: "tabs", "aria-label": "View",
+      onkeydown: (e) => {
+        const at = TABS.findIndex(([id]) => id === state.tab);
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (step) showTab(TABS[(at + step + TABS.length) % TABS.length][0]);
+      },
+    },
+    ...TABS.map(([id, name]) =>
+      h("button", {
+        type: "button", role: "tab", id: `tab-${id}`, "aria-selected": String(state.tab === id),
+        tabindex: state.tab === id ? "0" : "-1", onclick: () => showTab(id),
+      }, name, id === "chat" ? chat.badge(current()?.key) : null)));
 }
 
 function render() {
@@ -327,6 +352,7 @@ function render() {
           h("p", {}, "Add the folder of a project. Then set for each part of it whether it is off limits, read only or writable."))]),
   );
   $("save-bar").hidden = !state.drafts.has(state.key);
+  document.body.classList.toggle("chatting", Boolean(project) && state.tab === "chat");
   chat.draw();
   if ($("host")) $("host").value = typed;
   if (focus) {
@@ -415,6 +441,10 @@ $("revert").addEventListener("click", () => {
   render();
 });
 document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && (event.key === "1" || event.key === "2") && current()) {
+    event.preventDefault();
+    showTab(event.key === "1" ? "permissions" : "chat");
+  }
   if ((event.metaKey || event.ctrlKey) && event.key === "s") {
     event.preventDefault();
     if (state.drafts.has(state.key)) save();
@@ -442,7 +472,7 @@ await chat.setUp({
   invoke,
   short,
   project: () => saved(state.key),
-  open: () => state.chatOpen,
+  open: () => state.tab === "chat",
   unsaved: (key) => state.drafts.has(key),
 });
 state.home = await invoke("home");

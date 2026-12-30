@@ -8,8 +8,8 @@ related: [zones_concept.md, shell_permissions_concept.md]
 ---
 # Settings window for project scope
 
-Status: written and built on 2026-12-30. The window and the harness changes are merged (#47). A chat pane through
-SAME's ACP client was added the same day and waits for review; it was used end to end on Linux with scripted models. On macOS
+Status: written and built on 2026-12-30. The window and the harness changes are merged (#47). A chat through
+SAME's ACP client was added the same day (#48), and moved into a tab next to the permissions, which waits for review; it was used end to end on Linux with scripted models. On macOS
 the sandbox rules pass their tests and the app builds and starts, but nobody has used the window there yet. Closed parts are not enforced in container sessions; those refuse to start with them.
 
 ## Problem
@@ -49,13 +49,14 @@ Checked on Linux: the window through a WebDriver (add a project with the real fo
 random files and saves compared with what the harness reads from them. About 1.5 % of the random saves, on contradictory files made for this purpose, are refused with a
 message; none was written wrongly.
 
-## Chat pane [review]
+## Chat [review]
 
 The user asked on 2026-12-30 for a chat pane in the window, built on `same-acp`, the ACP client of [SAME](https://github.com/xsota/same),
 talking to `harness acp`. Limits are acceptable as long as nothing important is blocked.
 
-- The **Chat** button opens a pane beside the settings. Per project, one agent is started with a command (`harness acp` by default, kept
-  in the window) in the project's folder. It reads the saved `scope.yaml`; after a save, the pane offers to restart it.
+- **Permissions** and **Chat** are tabs of a project (Cmd or Ctrl with 1 and 2); the user asked for tabs in place of a pane beside
+  the settings. The Chat tab shows a dot while the agent works and a question mark while it asks. Per project, one agent is started with a command (`harness acp` by default, kept
+  in the window) in the project's folder. It reads the saved `scope.yaml`; after a save, the tab offers to restart it.
 - Shown: the reply as it streams, thoughts, tool calls with status and arguments, the plan, context use and cost, and the agent's
   stderr as a log. Questions get their options as buttons. Mode and model profile can be changed; a turn can be stopped.
 - `apps/settings/chat` turns SAME's events into what the page shows. Its test drives the real ACP server with scripted models
