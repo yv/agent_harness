@@ -4,11 +4,11 @@ kind: concept
 status: active
 created: 2026-12-28
 updated: 2026-12-28
-related: [shell_permissions_concept.md, zones_concept.md]
+related: [shell_permissions_concept.md, zones_concept.md, closed_world_docker_concept.md, local_sandbox_allowlist_concept.md, permission_policy_simplification_concept.md, registry_toolchain_isolation_concept.md]
 ---
 # Workspace containment and explicit host access
 
-Status: Phase 1 merged in PR #38. Credential discovery refresh and direct checks for named file operations are ready for review. Continuous Git metadata protection and the narrower host filesystem remain planned.
+Status: Phase 1 merged in PR #38; credential discovery refresh and direct checks are complete (PR #40). The 2-turn `outside` refusal flow from Phase 1 was superseded in PR #41 by declarative `scope.yaml` plus single-turn direct one-time approval for unscoped host commands. Continuous Git metadata protection remains planned here; narrowing the host filesystem view moved to [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md).
 
 ## Phase 1 [done]
 
@@ -19,6 +19,8 @@ Native writes, edits and deletes use the resolved workspace or task scope. Headl
 ### Explicit host execution [done]
 
 Ordinary writes and approved unknown shell commands stay confined. `access: ["outside"]` requires one-time interactive approval, including for commands that need host tool logins or process visibility. Session grants cannot confer host execution. ACP returns a refusal when a shell sandbox is unavailable and the call has no explicit host request. Existing headless `--no-sandbox` runs still require the caller's CLI opt-in.
+
+*Supersession note (2026-12-28, PR #41):* The 2-turn refusal dance (returning `Decision.REFUSE` on unscoped host commands and asking the model to retry with `access: ["outside"]`) is replaced by declarative `scope.yaml`: commands explicitly inside the declared scope run without prompting, while unscoped or out-of-scope host commands trigger a single direct one-time `Decision.ASK` (never rememberable, `keys=()`). Missing-sandbox fail-closed refusal remains unchanged.
 
 ### Login masking and Seatbelt credential ancestors [done]
 
@@ -39,7 +41,7 @@ Before Phase 1, the interactive gate left `Gate.writable` unset and the path che
 
 Hide tool login directories for offline commands as well as networked commands on both host backends. Keep separately authorized access to workspace credentials scoped to its purpose. In Seatbelt, pin workspace ancestors of masked credential paths against rename and unlink, up to the workspace root. Derive pins from the same path view used by the profile.
 
-## Refresh credential discovery [review]
+## Refresh credential discovery [done]
 
 Shell calls, searches, and recursive mutations discover credential paths and project registry configs in one workspace walk. The permission gate and command sandbox use the refreshed paths. Registry preparation rereads the discovered configs, sanitizes copies and adds any credential-bearing originals it finds to that command’s masks. Credential scrubbing learns newly discovered and rotated values.
 
@@ -47,7 +49,7 @@ The walk includes Git-ignored files and honors the existing directory exclusions
 
 Regression tests cover new credential files, credential rotation, new or newly sensitive registry configs, and a config that changes while another tool call is waiting for approval. On MacOS, the full suite with live Seatbelt checks had 2,822 passes and 8 skips. On Linux, all five new cases passed with live Bubblewrap available. The full Linux suite had 2,798 passes, 31 skips, and one older-curl test failure reproduced on the baseline. That test predates the requirement for explicit approval to run outside the sandbox.
 
-### Direct checks for named file operations [review]
+### Direct checks for named file operations [done]
 
 Named reads, writes, edits, and single-file deletes check the supplied path and its resolved target. Check registry settings at those paths for literal credentials. Recheck at execution so a newly sensitive file requires approval. A delete checked as a single-file operation cannot recurse if its target becomes a directory. Search tools retain full discovery because their scope can cover a directory.
 
@@ -61,9 +63,9 @@ On Linux with live Bubblewrap, all five new direct-check regressions passed. The
 
 Protect Git metadata during execution, including absent entries such as `commondir`. If Bubblewrap cannot enforce this while allowing ordinary Git writes, keep Git metadata read-only and expose narrowly scoped Git operations for supported writes. Apply the same hook and configuration constraints to those operations. Check ordinary commits, worktrees, submodules and concurrent Git commands before retiring post-exit cleanup.
 
-## Narrow the host filesystem view [todo]
+## Narrow the host filesystem view [dropped]
 
-Move Bubblewrap toward an explicit filesystem allowlist with a private home, workspace and temporary space, minimal system configuration and opt-in toolchain roots. Inventory runtime dependencies and mounts before changing the default, including user-installed interpreters and symlinked toolchains. On macOS, inventory which reads can be restricted without breaking native toolchains and document residual host visibility. Treat Windows as an explicit backend availability case, with a container option only where supported and verified.
+*Superseded on 2026-12-28 by [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md)*, which specifies the full explicit read allowlist on both Linux (`bwrap`) and MacOS (`Seatbelt`), native read-tool alignment, private `/tmp`, and missing-tool escalation.
 
 ## Outside-workspace native edits
 

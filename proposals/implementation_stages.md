@@ -3,12 +3,11 @@ title: Implementation stages for SPEC.md
 kind: plan
 status: active
 created: 2026-12-25
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 # Implementation stages for SPEC.md
 
-Status: active. Stages 1 to 4 are built and committed, and wait for review. Stage 5 is partly
-built, and the blockers for daily use outside the stages are built and wait for review. Stages 6 to 9 are
+Status: active. Stages 1 to 4 and the work on daily-use blockers are complete. Measuring explorer effectiveness is still planned. Stage 5 is partly built. Stages 6 to 9 are
 not started and their order is not fixed beyond what "Needs" says. `SPEC.md` section 13 lists, area by area,
 what differs from the design.
 
@@ -19,7 +18,7 @@ regroup those packages so that each one ends in something that can be run or see
 client-experience track and can move anywhere after stage 1 without blocking the research track (2, 3, 4, 6,
 7, 9). Stage 3 comes before stage 4 so that explorer changes are measured.
 
-## Stage 1: typed handoffs and guard rails [review]
+## Stage 1: typed handoffs and guard rails [done]
 
 Subagents take typed tasks and return validated results with evidence. Budgets, loop guard and one repair
 retry are enforced for the orchestrator and for subagents. Code split into packages.
@@ -36,7 +35,7 @@ As built (2026-12-25):
 - The orchestrator's file tools now use real paths. With the virtual root used before, the live orchestrator
   called `read_file` with absolute paths, found nothing and fell back to the shell.
 
-## Stage 2: complete traces and cost [review]
+## Stage 2: complete traces and cost [done]
 
 One trace directory per session with handoff, permission, budget and loop-guard events; tokens and cost per
 call and per subagent; raw ACP messages; `harness trace list`, `show` and `replay`.
@@ -48,7 +47,7 @@ As built (2026-12-25):
 - `trace replay` reruns a subagent live on a recorded task. Replay from recorded responses is not built.
 - No export to ATIF or OpenTelemetry (moved to stage 7) and no redaction hook.
 
-## Stage 3: headless runs and the localization benchmark [review]
+## Stage 3: headless runs and the localization benchmark [done]
 
 `harness run` without a client; `harness eval loc` scoring the explorer against SWE-bench Verified gold
 patches; the experiment store.
@@ -62,7 +61,7 @@ As built (2026-12-25):
 - Run live on four dev tasks only (all four correct, $0.0064 per task). The full split has not been run.
 - `--remote` is not built (stage 7).
 
-## Stage 4: explorer depth [review]
+## Stage 4: explorer depth [done]
 
 `find_references`, `search_rule` and `list_dir` tools; five named strategies with deterministic pre-passes,
 chosen by ordered rules in the bundle; a check that cited locations were shown by a tool; strategies and tool
@@ -74,6 +73,10 @@ As built (2026-12-25):
 - Definition rules exist for Python, JavaScript/TypeScript, Go, Rust and Java; only Python and TypeScript
   are tested.
 - Not yet measured: whether any strategy or the evidence check helps. That needs the dev split.
+
+## Measure explorer effectiveness on the localization suite [todo]
+
+Run the full dev split and compare explorer strategies and the evidence check using the metrics in Stage 3.
 
 ## Stage 5: subagents visible in the client [doing]
 
@@ -92,7 +95,7 @@ As built (2026-12-25):
 - Tested with scripted models and the protocol's schema, not yet in a real client.
 - Still to do: cancelling one child session alone, and the `failed` status for the orchestrator's own tool calls.
 
-## Outside the stages: blockers for daily use [review]
+## Outside the stages: blockers for daily use [done]
 
 What someone who comes from another agent misses first.
 

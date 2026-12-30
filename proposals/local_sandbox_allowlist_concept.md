@@ -8,7 +8,7 @@ related: [workspace_containment_concept.md, shell_permissions_concept.md, java_p
 ---
 # Narrow local sandbox read allowlist and missing-tool escalation
 
-Status: Phases 1–4 built and awaiting review. Replaces the planned "Narrow the host filesystem view" item in `workspace_containment_concept.md` and supersedes the allow-read-all host sandbox assumption in `shell_permissions_concept.md`. Verified on MacOS with live Seatbelt `(deny default)` (2,899 passed, 11 skipped) and on Linux with live Bubblewrap 0.11.1 (2,872 passed, 31 skipped; all 257 sandbox, access, cargo, checks, gradle, registries, toolchain, and native-read tests passed; the only 7 failures are pre-existing baseline issues in `test_local.py` and `test_scope.py` on Linux).
+Status: Phases 1–4 shipped in PR #42. Hands-on review should cover a real project on each OS, including a user-installed toolchain and the experience of approving an out-of-scope read or resolving a missing tool. Replaces the planned "Narrow the host filesystem view" item in `workspace_containment_concept.md` and supersedes the allow-read-all host sandbox assumption in `shell_permissions_concept.md`. Verified on MacOS with live Seatbelt `(deny default)` (2,899 passed, 11 skipped) and on Linux with live Bubblewrap 0.11.1 (2,872 passed, 31 skipped; all 257 sandbox, access, cargo, checks, gradle, registries, toolchain, and native-read tests passed; the only 7 failures are pre-existing baseline issues in `test_local.py` and `test_scope.py` on Linux).
 
 ## Problem
 

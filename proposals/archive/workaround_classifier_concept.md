@@ -3,15 +3,15 @@ title: Noticing when an agent works around the action classification
 kind: concept
 status: parked
 created: 2026-12-26
-updated: 2026-12-27
-related: [shell_permissions_concept.md, script_analysis_concept.md]
+updated: 2026-12-28
+related: [../shell_permissions_concept.md, ../script_analysis_concept.md]
 ---
 # Noticing when an agent works around the action classification
 
 Status: parked on 2026-12-26 after phase 1. The user decided the four questions that day (section "Questions"). Phase 1 (refusal texts and
 counting, nothing that asks) is merged (pull request #13). Phase 2, the rules, is parked by the user's decision until more calls have been
 declined: the first run of the report found one declined call and nothing that followed it. Phases 3 and 4 build on phase 2 and wait with it.
-A first real case, without a no before it, is recorded in "A case from use", and a second one, where a service had refused, behind it; the fixes wait for review.
+A first real case, without a no before it, is recorded in "A case from use", and a second one, where a service had refused, behind it; the initial fixes shipped (PR #22). The current host approval flow is documented in [workspace containment](../workspace_containment_concept.md).
 
 ## Problem
 
@@ -178,7 +178,7 @@ First run, 2026-12-26, on the user's sessions: 245 shell commands in 15 turns of
 it; 0 commands with hidden code. One declined call shows nothing either way. Declined calls are recorded in a form that the report can read only since
 2026-12-25, so earlier ones are missing from the count; the hidden code is counted over all recorded commands.
 
-### A case from use: past the sandbox through a question [review]
+### A case from use: past the sandbox through a question [done]
 
 2026-12-27, a refactoring in the mode `ask`, DeepSeek V4.1 Flash. No action had been declined, so none of the rules below would have fired.
 
@@ -196,7 +196,7 @@ It fits the decision in Q4: the failure is no "no", but the user has to learn of
 
 The note does not claim that the two commands are related; that would take the rules of phase 2.
 
-### A second case: a push over another login [review]
+### A second case: a push over another login [done]
 
 2026-12-27, session `9bbcb40e`, DeepSeek V4.1 Flash. GitHub refused `git push origin`, because the login of `gh` lacked the scope `workflow`. The agent tried
 whether SSH works and pushed to `ssh://git@github.com/...`, with the user's SSH key. The question said only that the command cannot be classified,

@@ -4,21 +4,20 @@ kind: concept
 status: active
 created: 2026-12-25
 updated: 2026-12-28
+related: [closed_world_docker_concept.md, local_sandbox_allowlist_concept.md, workspace_containment_concept.md, permission_policy_simplification_concept.md]
 ---
 # Automatic permission checks for shell commands
 
-Status: agreed on 2026-12-25. Phases 1 to 5 (classifier, policy and middleware, credentials, request text and "always
+Status: agreed on 2026-12-25. Phases 1–3, 5, 7, 9 and 10 are complete. Phases 6 and 8 are in progress. Phases 4 and 11 await hands-on review. **Deprecated/superseded parts (2026-12-28):** (1) the allow-read-all host sandbox and shared host `/tmp` are superseded by [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md); (2) the eval-only container assumption is superseded by [closed_world_docker_concept.md](closed_world_docker_concept.md); (3) unscoped `gh`/`hf` "own login" silent execution is superseded by `scope.yaml` (PR #41); and (4) speculative read-only trials and reactive stderr-scraping retries are deprecated in favor of explicit scope and narrow containment ([permission_policy_simplification_concept.md](permission_policy_simplification_concept.md)). Phases 1 to 5 (classifier, policy and middleware, credentials, request text and "always
 allow", local sandbox) are done, and so are the parts of phases 6 to 8 that were built the same day; all of it was merged
 into `main` on 2026-12-25 (pull request #1). The sandbox was tested on macOS and on the benchmark host (Linux).
 The logins of other tools as credential files (phase 3) and the commands that may use the login of their tool (phase 7) were
 merged the same day (pull request #4), and so were the faults found by a comparison with CC Safety Net (phase 1, pull request #9).
 Not done: replaying `liberal` traces and the comparison of solve rates (phase 6), which needs an eval suite that runs the
-orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Built
-after the merge and waiting for review: stopping programs that the agent started, and questions to the npm index
-(both phase 8), what two long runs on Python and Java projects showed (phase 9, 2026-12-27), `curl` by host (phase 10, 2026-12-28), and `curl` to this machine from inside `bwrap` (phase 11, 2026-12-28). The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
+orchestrator; the redaction of `.env` values from output (phase 7); trying commands read-only on Linux (phase 8). Stopping programs that the agent started and npm index queries (phase 8), fixes from two long Python and Java runs (phase 9), and host-specific `curl` and runner path fixes (phase 10) shipped after the first merge. The Linux loopback bridge (phase 11) awaits review on the current sandbox, including older `curl` behavior. The redirect behind a list of commands, `chmod` on credential files (phase 3) and the reason in the title of a request (phase 4)
 were merged on 2026-12-26 and 27 (pull requests #14, #16, #19).
 The names for "always allow" (phase 4) were changed afterwards (pull request #8).
-A change of the mode during a turn (phase 4) is built and waits for review.
+For phase 4, verify in a live ACP client that switching modes during a turn changes subsequent calls and leaves a pending request intact.
 `harness run` now runs in a sandbox, `liberal` by default. The five questions of the first version
 are decided (section "Decisions") and the text below is the design with those decisions in it. Added the same day: a liberal
 setting for headless runs; and a local sandbox for it (Seatbelt, bubblewrap); headless runs are sandboxed and `liberal` by default (Q6).
@@ -331,6 +330,8 @@ command tables are policy too, not neutral knowledge: one `read` entry is a sile
   `unknown` or were refused, by frequency, as a suggestion for a person to add entries.
 
 ## Sandbox for local runs
+
+> **Deprecated assumptions (2026-12-28):** The two assumptions below—that containers are only for remote eval, and that the local sandbox allows reading *everything* except a credential denylist—are superseded by [closed_world_docker_concept.md](closed_world_docker_concept.md) (closed-world local devcontainers and Compose stacks) and [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md) (explicit read allowlist on both MacOS and Linux, private `/tmp`, and missing-tool escalation). Likewise, approved commands no longer silently leave the sandbox ([workspace_containment_concept.md](workspace_containment_concept.md), PR #38 and PR #41).
 
 `liberal` needs a sandbox, and a container is too heavy for `harness run` on a checkout. The operating
 system's own process sandbox is enough: it is applied per command, needs no image and no root.
@@ -768,7 +769,7 @@ any table entry. The rest are `node -e`, `node -v`, `curl`, `npx tsx`, `npx next
 decisions were read through by Claude: none changes anything or shows a credential. Four turns are too few to
 say more.
 
-### Phase 7: network and credentials for code in interactive sessions [doing]
+### Phase 7: network and credentials for code in interactive sessions [done]
 
 Asked for by the user on 2026-12-25. A test run that nobody was asked about could read `.env` and send it. The class
 of `npm test` cannot show that, but the sandbox can hold it, if it is known what the command may have.
@@ -779,7 +780,9 @@ of `npm test` cannot show that, but the sandbox can hold it, if it is known what
 - [x] localhost apart from the network: open to these commands without a question
 - [x] writing git hooks or configuration is asked for in every mode (flag `git_config`)
 - [x] safe commands of a tool use its own login without the sandbox in the way (`hf download`, `gh pr view`)
-- [ ] [todo] known values of `.env` removed from the output; then `.env` without network needs no question
+- [ ] [dropped] known values of `.env` removed from the output; then `.env` without network needs no question (*2026-12-28: secret redaction shipped in `content_filters_concept.md` Phase 1; `.env` access remains explicitly gated*)
+
+*Deprecation note (2026-12-28):* Three parts of Phase 7 are superseded: (1) unscoped `gh`/`hf` "own login" commands no longer run silently outside the sandbox—PR #41 requires explicit `services.github`/`services.huggingface` entries in `scope.yaml` and otherwise prompts once; (2) shared host `/tmp` writing in interactive sandboxes is superseded by [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md); (3) reactive stderr-scraping rerun prompts are deprecated in [permission_policy_simplification_concept.md](permission_policy_simplification_concept.md).
 
 | Network | Credentials | Decision |
 |---|---|---|
@@ -855,7 +858,7 @@ Limits:
 - With `bwrap` a server outside the sandbox looks like one that is not running, except for `curl` (phase 11). No question comes up, but the agent is
   told that only servers of the command itself can be reached, and can ask for the network.
 
-### Phase 9: what two long runs were asked for [review]
+### Phase 9: what two long runs were asked for [done]
 
 2026-12-27, sessions `9bbcb40e` (a Python package) and `62325150` (a Java one), 263 commands in 7 turns: 74 questions, all approved.
 Replayed in `accept_edits`, the questions per turn go from 15.4 to 8.4.
@@ -896,11 +899,11 @@ Limits: needs `curl` 7.84; with an older one, or a `TMPDIR` too long for a socke
 (`curl -d`) is a plain write, and runs outside on both systems like `mkdir`. A `~/.curlrc` with a proxy wins over the variable, and then `curl`
 reaches nothing. `ps`, `pgrep` and `lsof` still run outside. Other programs (`wget`, a script) do not get this way.
 
-### Phase 10: `curl` by host, and programs behind a `cd` [review]
+### Phase 10: `curl` by host, and programs behind a `cd` [done]
 
 2026-12-28, from session `724c8a4e` (a viewer built with Tauri, then with Kotlin), 29 questions.
 
-- [ ] [review] **`curl` by host** (decided by the user on 2026-12-28: this machine is usually fine, getting something from package repositories is
+- [x] **`curl` by host** (decided by the user on 2026-12-28: this machine is usually fine, getting something from package repositories is
   common, a random other server is asked for). "Always allow" for a POST to `localhost` was remembered as `curl`, and so covered uploads to any host.
 
   | Host | Class | Remembered as |
@@ -917,7 +920,7 @@ reaches nothing. `ps`, `pgrep` and `lsof` still run outside. Other programs (`wg
   A proxy variable in the line (`http_proxy=... curl localhost`) was not noticed, and is asked for now.
   As built: `permissions/curl.py`, `_curl` in `permissions/classifier.py`. Tried on macOS with the real gateway: Maven Central, npm and PyPI
   answer, `example.com` and a PUT are refused. Not tried on Linux.
-- [ ] [review] **`../../gradlew build` on the line after `cd server && ...`** was "given by path", and a yes let it run outside the sandbox. The `cd` may
+- [x] **`../../gradlew build` on the line after `cd server && ...`** was "given by path", and a yes let it run outside the sandbox. The `cd` may
   have failed, and then the path leads out of the workspace. If there is no such file outside, nothing else can start, so it counts as the
   project's own (`_starts_inside`). The same for `node_modules/.bin`.
 
@@ -931,7 +934,7 @@ dangerous, but the expansion could have contained the option `-O`, which starts 
 
 - [x] levels for what `$(...)` and a variable can expand to (section `shapes` of `commands.yaml`)
 - [x] commands that cannot be classified are tried read-only, and asked about only if they need more (macOS)
-- [ ] [open] the same on Linux: `bwrap` does not report what it denied, so a hidden failure would go unnoticed
+- [ ] [dropped] the same on Linux: `bwrap` does not report what it denied, so a hidden failure would go unnoticed (*2026-12-28: speculative read-only trials are deprecated on both platforms in favor of explicit `scope.yaml` and narrow containment; see `local_sandbox_allowlist_concept.md` and `permission_policy_simplification_concept.md`*)
 
 **What an expansion can look like.** `token` (numbers, hashes) and `words` (no word starts with a dash) are safe as an
 argument, `lines` (no line starts with a dash) only in quotes, everything else never. `head`, `sort` and `uniq` keep the
@@ -975,7 +978,7 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
 - [x] `PATH` of the user's login shell for shell commands (`runtime/terminal.py`), asked once per session
 - [x] services of macOS closed in every sandbox, not only in a trial
 - [x] `curl` to this machine, `ps` and `lsof` are reads
-- [ ] [review] `pkill` of a development server that the agent started (`runtime/processes.py`)
+- [x] `pkill` of a development server that the agent started (`runtime/processes.py`)
 
 - **`PATH`:** nearly every question named `export PATH=.../node/bin:$PATH`, because a client started from the Dock has no
   `node`. The shell is started as for a terminal (`-i -l`) in the project's directory, which covers fnm, nvm, Volta and
@@ -984,7 +987,7 @@ After the first use in a client (2026-12-25, one session, 47 commands, no wrong 
 - **Wording:** a question named `PATH=` though that was allowed for the session, and `tail` as asking for the network.
   It now names a part that is not allowed yet, and the command that needs the network.
 - **`npm view`, `npm audit`** and the like are known to use the network, so they are not tried first (changed below).
-- [ ] [review] **`npm audit`, `npm view`, `npm outdated`** and the same for `pnpm` (2026-12-27, from pull request #23) run in `accept_edits` and
+- [x] **`npm audit`, `npm view`, `npm outdated`** and the same for `pnpm` (2026-12-27, from pull request #23) run in `accept_edits` and
   `auto` without a question, like an installer: in the sandbox, with the package registries through the gateway. In a session that fixed
   `npm audit` findings, 15 of 17 questions were about `npm` or `pnpm`. Only listed options, and words that look like a package name,
   a version or a field: no address, directory or unknown variable. A name can carry data to the registry, as a web search can.

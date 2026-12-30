@@ -3,15 +3,12 @@ title: AWS, Terraform and CDK
 kind: concept
 status: active
 created: 2026-12-27
-updated: 2026-12-27
+updated: 2026-12-28
 related: [zones_concept.md, data_classes_concept.md, infrastructure_plugins_concept.md, content_filters_concept.md, shell_permissions_concept.md]
 ---
 # AWS, Terraform and CDK
 
-Status: written on 2026-12-27, the design is still a draft. Only phase 0, faults in today's code, is built and waits for review. The findings under "What was tried" were made that day with Terraform 1.17.3, CDK 2.1152.0 and the policy on `main`, against a simulated AWS (moto), not
-a real account. The user answered the four questions on the same day; the status `careful`, which follows from one of the answers, waits for review. What the agent may see of the data is now in `data_classes_concept.md`. All names and
-numbers in the examples are invented. Builds on the statuses and scopes of `zones_concept.md` and on "Large tools" and phase 4 of
-`infrastructure_plugins_concept.md`.
+Status: written on 2026-12-27; Phase 0 shipped in PR #29. Q1 is open again before Phases 1 and 2. **Updated/invalidated parts (2026-12-28):** (1) AWS account/profile/region/role/verb scope declarations live in `scope.yaml` (`services.aws`, PR #41) rather than the dropped `zones.yaml`; (2) Q1's rule allowing `terraform apply` to perform data-losing updates without asking in `durable` zones conflicts with `docs/permissions.md` ("avoid tearing down things that are needed") and must be tightened before Phase 1/2.
 
 ## Problem
 
@@ -304,9 +301,11 @@ deny them deletes; requests of the ordinary CLI do not seem to carry the mark, s
 
 ## Questions
 
-### Q1: May an apply run without a question in a `durable` zone? [review]
+### Q1: May an apply run without a question in a `durable` zone? [open]
 
-Answered 2026-12-27: yes, also with updates. An update can lose data, but so can writing a local file in a durable zone, and in a staging area the loss would be acceptable. Where it would not be, a stricter status should warn of
+Reopened 2026-12-28. Decide which updates require approval under `scope.yaml`, including updates that can lose data.
+
+Original answer on 2026-12-27: yes, also with updates. An update can lose data, but so can writing a local file in a durable zone, and in a staging area the loss would be acceptable. Where it would not be, a stricter status should warn of
 what may lose data (the user's working name: `durable_careful`).
 
 Written down above as `careful`. Deleting or replacing a whole resource stays asked for in `durable`, as decided on 2026-12-25, like `rm` on a local file.
@@ -331,14 +330,14 @@ Decided 2026-12-27: `summary` for objects, rows, messages and the values of para
 
 ## Phases
 
-### Phase 0: faults that exist today [review]
+### Phase 0: faults that exist today [done]
 
 Built on 2026-12-27 in pull request 29, apart from this proposal.
 
-- [ ] [review] commands of `terraform`, `tofu`, `cdk`, `sam` and `pulumi` that apply or delete are `destructive`, also behind `npx` and the like: asked for in `auto`, with and without a sandbox. `terraform plan` and
+- [x] commands of `terraform`, `tofu`, `cdk`, `sam` and `pulumi` that apply or delete are `destructive`, also behind `npx` and the like: asked for in `auto`, with and without a sandbox. `terraform plan` and
   `cdk diff` are asked for with a sandbox, because they need the network; without one they run in `auto`, like every unknown command
-- [ ] [review] "always allow" keeps the subcommand behind `npx`, and is not offered for what applies or deletes
-- [ ] [review] state files and `*.tfvars` are credential files
+- [x] "always allow" keeps the subcommand behind `npx`, and is not offered for what applies or deletes
+- [x] state files and `*.tfvars` are credential files
 
 ### Phase 1: judging a Terraform plan [todo]
 
@@ -351,7 +350,7 @@ Tested against the simulation; needs no zones.
 
 ### Phase 2: accounts and the reading login [todo]
 
-Together with phase 4 of `infrastructure_plugins_concept.md`, after zones for remote things exist.
+Together with phase 4 of `infrastructure_plugins_concept.md`, extending `services.aws` in `scope.yaml` (superseding `zones.yaml`).
 
 - [ ] keys `account`, `region`, `stack`, `bucket`, `table`, `logs`, `arn`; the account behind a profile
 - [ ] `read_as` and `apply_as` with temporary keys and a session policy; the role as a text to copy

@@ -3,13 +3,13 @@ title: Compaction strategy
 kind: concept
 status: active
 created: 2026-12-26
-updated: 2026-12-26
+updated: 2026-12-28
 related: [implementation_stages.md, skills_mcp_concept.md]
 ---
 # Compaction strategy
 
-Status: phases 1 to 3 (settings and trigger, `summarize` for the orchestrator, `report` for the explorer) are built and wait for review;
-they were tried with DeepSeek on Terminal-Bench at 30K and 90K tokens and with Claude at 30K (phase 5). They hold up, but show no gain in tasks solved or in cost,
+Status: Phases 1 and 2 are complete. The Phase 3 explorer report policy shipped and its localization comparison is pending.
+The policies were tried with DeepSeek on Terminal-Bench at 30K and 90K tokens and with Claude at 30K (phase 5). They hold up, but show no gain in tasks solved or in cost,
 and four faults were found and fixed, two of them in PR 17. `summarize` for subagents and the rest of the evaluation are open. Asked for on 2026-12-26: a
 trigger around 400K tokens for a model with a 1M window, set per model; a strategy that can be changed per subagent and by default keeps
 all user turns, gives a reminder 20K tokens before the trigger, and stores what was removed where the agent can search it, disclosed only
@@ -205,21 +205,21 @@ Decided 2026-12-26: shorten above 10K tokens (`max_user_turn`).
 is kept, but one above 10K tokens is shortened to its start and end, with its place in the log. The alternative is no exception, and an error when the turns alone fill
 half of `compact_at`.
 
-## Phase 1: settings and trigger [review]
+## Phase 1: settings and trigger [done]
 
 - [x] `context` in `models.yaml` and `compaction` in `harness.yaml` and `subagent.yaml`, with the checks on load
 - [x] trigger from these settings; the ACP usage display takes `window` from there too
 - [x] turn budget as decided in Q1
 - [x] plain-text log
 
-## Phase 2: `summarize` for the orchestrator [review]
+## Phase 2: `summarize` for the orchestrator [done]
 
 - [x] policy, reminder, summary and resume texts
 - [x] user turns, todo list, changed files, skills and reports in the message after compaction
 - [x] a `compaction` event in the trace: size before and after, time, cost, path of the log; `harness trace show` lists it
 - [x] a line in the ACP client when a compaction happens
 
-## Phase 3: `report` for the explorer [review]
+## Phase 3: `report` for the explorer [doing]
 
 - [x] reminder by steps and by tokens, forced report at `compact_at`
 - [ ] [todo] compare on the `loc` suite with and without the reminder: score, and how many runs end `partial`
@@ -234,7 +234,8 @@ The benchmarks we have will rarely reach a compaction, so the trigger is set ver
 
 - [ ] rules given in the first turn ("do not touch the tests", "ask before adding a dependency") are still followed at the end
 - [ ] facts that are only in the log are found: how often is it searched, how often should it have been
-- [ ] [review] tasks solved, tokens and cost against no compaction (at 90K; 400K is open)
+- [x] compare tasks solved, tokens and cost against no compaction at 90K
+- [ ] compare tasks solved, tokens and cost against no compaction at 400K
 - [ ] the reminder does not make a model stop early; Opus 5.5 mostly wrapped up after a context warning in one study
 
 **First run, 2026-12-26.** Eight Terminal-Bench 2.0 tasks, DeepSeek V4.1 Flash, one run per task, compaction at 30K tokens for everyone.

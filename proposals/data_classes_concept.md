@@ -3,13 +3,12 @@ title: Data classes, what may be seen and where it may go
 kind: concept
 status: active
 created: 2026-12-27
-updated: 2026-12-27
-related: [zones_concept.md, aws_iac_concept.md, content_filters_concept.md, shell_permissions_concept.md]
+updated: 2026-12-28
+related: [zones_concept.md, aws_iac_concept.md, content_filters_concept.md, shell_permissions_concept.md, local_sandbox_allowlist_concept.md]
 ---
 # Data classes: what may be seen and where it may go
 
-Status: written on 2026-12-27, only phase 0, the setting for configuration, is built and waits for review. The two questions were decided that day; the design waits for review. The split into what may be seen, a primary place and allowed secondary places is the user's; the rules are a proposal. The examples are made up. Grew out of the setting `contents` in `aws_iac_concept.md`, which this
-replaces. All names in the examples are invented.
+Status: written on 2026-12-27; Phase 0 (`agent_configuration`, PR #31) is complete. **Deprecated dependency (2026-12-28):** `zones.yaml` was dropped in favor of `scope.yaml` (PR #41); any future data-class declarations must target `scope.yaml` rather than a separate `zones.yaml` file, and local host-file read restrictions are handled first by [local_sandbox_allowlist_concept.md](local_sandbox_allowlist_concept.md). Phases 1–3 wait until the core scope, container, and narrow-sandbox layers are complete.
 
 ## Problem
 
@@ -207,16 +206,16 @@ Decided 2026-12-27: yes. A closer look at extracts, such as trusting the same un
 
 ## Phases
 
-### Phase 0: the setting for configuration [review]
+### Phase 0: the setting for configuration [done]
 
 Built on 2026-12-27 in pull request 31. Needs none of the rest: it already makes sense for `permissions.yaml`, plugins and MCP servers.
 
-- [ ] [review] `agent_configuration: forbid | ask` in `permissions.yaml`, default `forbid`, for the whole directory and for shell, file tools and scripts
-- [ ] [review] tests: every mode, links, `mv` and `rm` of the directory, `permissions.yaml` with `ask`. The read-only mount in the sandbox is not tested yet: no sandbox works where it was built
+- [x] `agent_configuration: forbid | ask` in `permissions.yaml`, default `forbid`, for the whole directory and for shell, file tools and scripts
+- [x] tests: every mode, links, `mv` and `rm` of the directory, `permissions.yaml` with `ask`. `test_the_configuration_is_closed_for_writing` now exercises write protection with a real process sandbox when available
 
 ### Phase 1: classes for local files [todo]
 
-After phase 3 of `zones_concept.md` (the file `zones.yaml`).
+*Note (2026-12-28):* `zones.yaml` (Phase 3 of `zones_concept.md`) is dropped; if implemented, `data:` declarations move into `scope.yaml` instead.
 
 - [ ] `data:` in the file, validation, class of a path
 - [ ] `read` for the file tools, searches and reading commands; `summary` for CSV and JSON lines

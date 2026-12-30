@@ -2,7 +2,9 @@
 
 Each `proposals/*.md` file is one proposal: the reasoning and the state of the work live in the same text.
 `scripts/proposals_board.py` reads the files and shows them as a board; nothing else stores state.
-Subdirectories and non-markdown files are attachments and are not read. This README is not a proposal.
+Reports, references and archived proposals in subdirectories are reader attachments and stay off the board.
+Put fully superseded or parked proposals in `archive/`. Use relative paths such as `archive/old_proposal.md`
+when linking to them. This README is not a proposal.
 
 ## Front matter
 
@@ -15,7 +17,7 @@ kind: concept        # concept | plan | questions | experiment | audit
 status: active       # draft | agreed | active | done | parked | dropped
 created: 2026-12-25
 updated: 2026-12-25
-related: [subagents_plan.md]      # optional, file names in this directory
+related: [subagents_plan.md]      # optional, paths relative to this proposal
 ---
 ```
 
