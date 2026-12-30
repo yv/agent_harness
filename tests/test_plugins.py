@@ -521,6 +521,65 @@ def test_a_packaged_plugin_is_replaced_only_by_name(config):
     assert gate.check("gh pr view 12").decision == "ask"
 
 
+def test_inspect_permissions_uses_merged_scope_and_loaded_plugins(
+    config, tmp_path, monkeypatch, capsys
+):
+    directory = write_plugin(
+        config / "plugins" / "gh",
+        PLUGIN.replace('"fly"', '"gh"'),
+        EXAMPLES.replace("\tfly", "\tgh"),
+    )
+    save(make(directory, sandboxed=False).plugin)
+    user_policy_file().write_text("plugins: {replace: [gh], disabled: [hf]}")
+
+    workspace = tmp_path / "workspace"
+    local_config = workspace / ".agent-harness"
+    local_config.mkdir(parents=True)
+    (workspace / "custom-scope.yaml").write_text(
+        "schema: 1\nservices: {github: {repos: ['example/*'], allow_write: true, allow_public: true}}\n"
+    )
+    (local_config / "scope.yaml").write_text(
+        "schema: 1\nservices: {github: {repos: [example/app], allow_write: false}}\n"
+    )
+    governance = tmp_path / "governance.yaml"
+    governance.write_text(
+        "schema: 1\nservices: {github: {repos: [example/app], allow_public: false}}\n"
+    )
+    monkeypatch.setenv("AGENT_HARNESS_GOVERNANCE_SCOPE", str(governance))
+    monkeypatch.chdir(workspace)
+    assert (
+        main(
+            [
+                "acp",
+                "--inspect-permissions",
+                "--scope",
+                "custom-scope.yaml",
+                "--container-image",
+                "example/image",
+            ]
+        )
+        == 0
+    )
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["environment"] == "container"
+    assert report["repository_services"]["github"] == {
+        "configured": True,
+        "repos": ["example/app"],
+        "allow_read": True,
+        "allow_write": False,
+        "allow_public": False,
+        "governance_forbid_public": True,
+        "governance_repos": ["example/app"],
+    }
+    plugins = {plugin["name"]: plugin for plugin in report["plugins"]}
+    assert not plugins["gh"]["packaged"]
+    assert plugins["gh"]["enabled"]
+    assert set(plugins["gh"]["programs"][0]["commands"]) == {"status", "get", "deploy", "logs save"}
+    assert not plugins["hf"]["enabled"]
+    assert plugins["hf"]["login_paths"]
+
+
 @pytest.mark.parametrize(
     ("settings", "message"),
     [

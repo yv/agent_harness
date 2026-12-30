@@ -17,7 +17,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from agent_harness.permissions.remote import RemoteProgram
+from agent_harness.permissions.remote import RemoteProgram, service_for_program
 
 PACKAGED = Path(__file__).parents[1] / "plugins"
 FORMAT = 1
@@ -193,6 +193,7 @@ def merge(
     core = _core_programs(tables)
     owners: dict[str, str] = {}
     remote: dict[str, RemoteProgram] = {}
+    remote_services: dict[str, str] = {}
     files: set[str] = set()
     places: set[str] = set()
     for plugin in sorted(plugins, key=lambda p: p.name):
@@ -207,6 +208,8 @@ def merge(
             if name in owners:
                 raise ValueError(f"plugins {owners[name]} and {plugin.name} both describe `{name}`")
             owners[name] = plugin.name
+            if service := service_for_program(program):
+                remote_services[name] = service
             if plugin.name not in disabled:
                 remote[name] = program
 
@@ -224,6 +227,7 @@ def merge(
         "access": access,
         "always_allow": always,
         "remote": remote,
+        "remote_services": remote_services,
     }
 
 

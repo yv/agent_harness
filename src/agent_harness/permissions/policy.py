@@ -73,6 +73,11 @@ from agent_harness.permissions.plugins import (
     plugin_directories,
     read_plugin,
 )
+from agent_harness.permissions.repositories import (
+    RepositoryAccess,
+    has_repository_limits,
+    repository_access,
+)
 from agent_harness.permissions.scope import (
     CONTAINER_HOME,
     EMPTY_SCOPE,
@@ -86,7 +91,6 @@ from agent_harness.permissions.scope import (
     is_status_read,
     match_host,
     project_scope_file,
-    service_for_program,
     user_scope_file,
 )
 from agent_harness.permissions.scripts import SCRIPTS_PATH, Push, ScriptRules, default_script_rules
@@ -751,6 +755,11 @@ class Gate:
             return self.origin_repo
         return git_origin_repo(self.workspace)
 
+    @property
+    def _repository_rules(self) -> tuple[dict[str, Any], ...]:
+        rules = (self.scope.repositories or {}, *self.scope.repository_ceilings)
+        return tuple(rule for rule in rules if has_repository_limits(rule))
+
     def classify(
         self,
         command: str,
@@ -783,6 +792,8 @@ class Gate:
             tmpdir=tmpdir,
             services=self._reachable_services,
             mounted_as=self._mounted_as,
+            repository_scope=bool(self._repository_rules),
+            github_origin=self.origin_repo,
         )
         return classify(command, cwd or self.workspace, config)
 
@@ -976,6 +987,32 @@ class Gate:
                     classification=result,
                     asked=(part,),
                 )
+        repository_rules = self._repository_rules
+        if repository_rules:
+            for part in result.parts:
+                for use in part.repository_uses:
+                    repo = use.target if GIT_CONFIG not in result.flags else None
+                    if repo is None:
+                        reason = "The target repository cannot be determined under repository scope"
+                    else:
+                        access = min(
+                            (repository_access(rule, repo) for rule in repository_rules),
+                            key=lambda level: level.rank,
+                        )
+                        target = f"`{repo.host}/{repo.path}`"
+                        if access == RepositoryAccess.CLOSED:
+                            reason = f"{target} is off limits in repository scope"
+                        elif access == RepositoryAccess.READONLY and use.effect != Effect.READ:
+                            reason = f"{target} is read only in repository scope"
+                        else:
+                            continue
+                    return Verdict(
+                        Decision.REFUSE,
+                        part=part,
+                        reason=reason,
+                        classification=result,
+                        asked=(part,),
+                    )
         if self.setting is not None:
             scoped = self._scope_decision(result)
             if scoped is not None:
@@ -1074,9 +1111,7 @@ class Gate:
                 continue
 
             if part.remote is not None:
-                service_name = service_for_program(
-                    self.policy.tables.remote.get(part.remote.program)
-                )
+                service_name = self.policy.tables.remote_services.get(part.remote.program)
                 if service_name is None:
                     continue
                 programs = {part.remote.program, *re.findall(r"^timeout\b", part.text)}

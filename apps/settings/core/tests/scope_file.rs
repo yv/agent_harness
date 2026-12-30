@@ -5,6 +5,37 @@ use scope_file::{Access, Host, Places, Project, Rule, ScopeFile, Source, ssh_con
 
 use Access::{Deny, Read, Write};
 
+#[test]
+fn repository_edits_preserve_other_services_and_global_defaults() {
+    let home = Home::new(
+        "schema: 1\nrepositories: {default: readonly}\nprojects:\n  ~/src/app:\n    services:\n      # Keep the existing service rules.\n      github: {repos: [example/app], allow_read: true}\n",
+    );
+    let file = home.file();
+    let overview = file.overview().unwrap();
+    let mut project = overview.projects[0].clone();
+    let narrowed = serde_json::json!({
+        "default": "closed",
+        "hosts": {
+            "github.com": {"accounts": {"example": {"repos": {"app": "durable"}}}},
+            "forge.example": {"accounts": {"team": {"default": "readonly", "repos": {"app": "durable"}}}}
+        }
+    });
+    project.repositories = serde_json::from_value(narrowed.clone()).unwrap();
+    file.save(&project, &overview.version).unwrap();
+    assert!(home.text().contains("repositories: {default: readonly}"));
+    assert!(home.text().contains("# Keep the existing service rules."));
+    let overview = file.overview().unwrap();
+    let mut saved = overview.projects[0].clone();
+    assert_eq!(serde_json::to_value(&saved.repositories).unwrap(), narrowed);
+    saved.repositories = None;
+    file.save(&saved, &overview.version).unwrap();
+    assert!(home.project().repositories.is_none());
+    assert_eq!(
+        serde_json::to_value(home.project().general_repositories).unwrap(),
+        serde_json::json!({"default": "readonly"})
+    );
+}
+
 struct Home {
     _directory: tempfile::TempDir,
     root: PathBuf,

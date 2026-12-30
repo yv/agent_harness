@@ -5,7 +5,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use same_acp::{
     AcpClient, AcpClientConfig, AcpEvent, AcpModelState, ExecTarget, PermissionDecision,
@@ -127,6 +129,61 @@ pub fn command_line(line: &str) -> Result<(String, Vec<String>), String> {
     Ok((program, words.collect()))
 }
 
+fn checkout_binary(checkout: &Path) -> Option<std::path::PathBuf> {
+    let checkout = checkout.canonicalize().ok()?;
+    let launcher = checkout.join("bin/harness-acp");
+    (launcher.is_file() && checkout.join(".venv/bin/harness").is_file()).then_some(launcher)
+}
+
+pub fn checkout_launcher(checkout: &Path) -> Result<String, String> {
+    let path = checkout_binary(checkout)
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .ok_or("Choose an Agent Harness checkout with bin/harness-acp and a Python environment set up with uv sync.")?;
+    Ok(format!(
+        "\"{}\"",
+        path.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+fn agent_command(line: &str) -> Result<(String, Vec<String>), String> {
+    let (program, args) = command_line(line)?;
+    if program == "harness" && args.first().is_some_and(|arg| arg == "acp") {
+        let built_in_checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        if let Some(launcher) = checkout_binary(&built_in_checkout) {
+            return Ok((launcher.to_string_lossy().into_owned(), args[1..].to_vec()));
+        }
+    }
+    Ok((program, args))
+}
+
+/// Inspect the policy with the same launcher and working directory as a new chat.
+pub async fn inspect_permissions(line: &str, cwd: &Path) -> Result<Value, String> {
+    let (program, mut args) = agent_command(line)?;
+    args.push("--inspect-permissions".into());
+    let mut command =
+        same_acp::exec::build_command(&ExecTarget::Host, &program, &args, cwd, &BTreeMap::new())
+            .await;
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        command.stdin(Stdio::null()).kill_on_drop(true).output(),
+    )
+    .await
+    .map_err(|_| "The agent took too long to report its permissions.".to_string())?
+    .map_err(|error| format!("Could not start {program}: {error}"))?;
+
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "The agent could not report its permissions ({}). {}",
+            output.status,
+            detail.trim()
+        ));
+    }
+
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| "The agent did not return a permissions report.".to_string())
+}
+
 /// A running agent with one session.
 pub struct Chat {
     client: AcpClient,
@@ -143,7 +200,7 @@ impl Chat {
         cwd: &Path,
         show: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<(Chat, Opened), String> {
-        let (command, args) = command_line(line)?;
+        let (command, args) = agent_command(line)?;
         let config = AcpClientConfig {
             command: command.clone(),
             args,

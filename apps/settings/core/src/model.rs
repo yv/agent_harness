@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
 
 use crate::paths::Places;
+use crate::repositories::RepositoryPolicy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -52,6 +53,10 @@ pub struct Project {
     /// What the settings for all projects say, also where the project says something else.
     pub general: Vec<Rule>,
     pub general_hosts: Vec<Host>,
+    #[serde(default)]
+    pub repositories: Option<RepositoryPolicy>,
+    #[serde(default)]
+    pub general_repositories: Option<RepositoryPolicy>,
 }
 
 pub fn is_ssh_host(name: &str) -> bool {

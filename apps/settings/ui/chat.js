@@ -6,6 +6,9 @@ import { absorb, fresh, pieces } from "./transcript.js";
 const COMMAND = "agentCommand";
 const DEFAULT_COMMAND = "harness acp";
 
+export const agentCommand = () => localStorage.getItem(COMMAND) ?? DEFAULT_COMMAND;
+export const setAgentCommand = (command) => localStorage.setItem(COMMAND, command.trim() || DEFAULT_COMMAND);
+
 let host; // what main.js provides
 const chats = new Map(); // project key -> its chat
 let drawing = false;
@@ -66,7 +69,7 @@ async function run(chat, work) {
 
 async function start(project) {
   const chat = chatOf(project.key);
-  const command = localStorage.getItem(COMMAND) ?? DEFAULT_COMMAND;
+  const command = agentCommand();
   chat.status = "starting";
   chat.stale = false;
   redraw();
@@ -181,11 +184,11 @@ function plan(chat) {
 
 function idle(project, chat) {
   const field = h("input", {
-    id: "chat-command", value: localStorage.getItem(COMMAND) ?? DEFAULT_COMMAND,
+    id: "chat-command", value: agentCommand(),
     "aria-label": "Command that starts the agent", spellcheck: "false", autocomplete: "off",
     onchange: (e) => localStorage.setItem(COMMAND, e.target.value.trim() || DEFAULT_COMMAND),
   });
-  return h("form", { class: "chat-start", onsubmit: (e) => { e.preventDefault(); localStorage.setItem(COMMAND, field.value.trim() || DEFAULT_COMMAND); start(project); } },
+  return h("form", { class: "chat-start", onsubmit: (e) => { e.preventDefault(); setAgentCommand(field.value); start(project); } },
     h("p", {}, "Start the agent in ", h("b", {}, host.short(project.path)), ". It uses the saved scope.yaml."),
     host.unsaved(project.key) ? h("p", { class: "warn" }, "The changes on the Permissions tab are not saved yet, so this agent would not get them.") : null,
     h("label", {}, "Command", field),

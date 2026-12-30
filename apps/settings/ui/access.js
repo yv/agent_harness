@@ -64,7 +64,10 @@ const said = (project) =>
   JSON.stringify([
     project.rules.map((r) => [r.path, r.access]).sort(),
     project.hosts.map((h) => [h.name, h.access]).sort(),
-  ]);
+    project.repositories ?? null,
+  ], (_key, value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+    : value);
 
 /** Whether two states give the same access, wherever in the file it comes from. */
 export const isSame = (a, b) => said(a) === said(b);

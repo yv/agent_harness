@@ -209,9 +209,12 @@ class RemoteUse:
     # The name by which "always allow" may remember it.
     name: str | None = None
     hint: str = ""
+    arguments_known: bool = True
 
     def unclear(self, why: str) -> RemoteUse:
-        return replace(self, effect=strictest(self.effect, Effect.UNKNOWN), rule=why)
+        return replace(
+            self, effect=strictest(self.effect, Effect.UNKNOWN), rule=why, arguments_known=False
+        )
 
 
 def together(uses: Iterable[RemoteUse | None], here: Iterable[Effect]) -> RemoteUse | None:
@@ -425,6 +428,16 @@ class RemoteProgram:
 
 def _literal(arg: Arg) -> bool:
     return arg.value is not None and not arg.glob and not shell_expands(arg.text)
+
+
+def service_for_program(program: RemoteProgram) -> str | None:
+    """Identify a logical service from a plugin program's declared environment variables."""
+    variables = {variable.upper() for variable in program.variables}
+    if any(variable.startswith("GITHUB") for variable in variables):
+        return "github"
+    if any(variable.startswith(("HUGGINGFACE", "HUGGING_FACE")) for variable in variables):
+        return "huggingface"
+    return None
 
 
 # --- conditions on arguments ---------------------------------------------------------------

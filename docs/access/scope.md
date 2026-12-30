@@ -75,6 +75,31 @@ cargo run -p agent-harness-settings
 
 New sessions use the saved file. The **Chat** tab has an agent that runs in the selected project, so you can try the settings directly. After a save, restart that agent to use them.
 
+## Narrow repository access
+
+In the settings window, open **Services** and choose **Narrow permissions**. The app reads the checkout's Git fetch and push remotes, marks those repositories **Durable**, and makes all other repositories **Off limits**. Select **Save** to apply the draft to new sessions. Expand the scope by adding an account default or a named repository. Hosted Forgejo repositories appear under their Git hostname.
+
+This example puts the `repositories` section directly under a project in the user scope file.
+
+```yaml
+repositories:
+  default: closed
+  hosts:
+    github.com:
+      accounts:
+        example-org:
+          repos:
+            app: durable
+    forge.example:
+      accounts:
+        example-team:
+          default: readonly
+          repos:
+            app: durable
+```
+
+In this example, the two named repositories are writable when the session's other permission rules allow. Unnamed repositories in the Forgejo account are read only. The project default closes every other repository. With no repository tree configured, the default is durable.
+
 ## Scope a service and narrow it in a checkout
 
 For example, configure GitHub reads for two repositories in the user scope. The repository names below are placeholders.

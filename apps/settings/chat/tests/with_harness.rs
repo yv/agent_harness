@@ -7,6 +7,25 @@ use std::time::Duration;
 
 use harness_chat::{Chat, Event};
 
+#[tokio::test]
+async fn permissions_report_uses_the_cargo_checkout_by_default() {
+    if !repository().join(".venv/bin/harness").is_file() {
+        eprintln!("skipped: needs the repository's Python environment (uv sync)");
+        return;
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    let scope = workspace.path().join("custom scope.yaml");
+    std::fs::write(&scope, "schema: 1\nrepositories: {default: closed}\n").unwrap();
+    let report = harness_chat::inspect_permissions(
+        "harness acp --scope 'custom scope.yaml'",
+        workspace.path(),
+    )
+    .await
+    .expect("the checkout launcher reports repository permissions");
+    assert_eq!(report["repositories"]["default"], "closed");
+    assert_eq!(report["checkout_remotes"], serde_json::json!([]));
+}
+
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")

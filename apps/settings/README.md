@@ -4,11 +4,20 @@ A window for the part of `~/.config/agent-harness/scope.yaml` that says what the
 off limits (red), read only (blue) or writable (green), for the parts of the project, for folders elsewhere and
 for SSH hosts. What the settings mean is described in [Set project scope](../../docs/access/scope.md).
 
-The **Chat** tab, next to **Permissions** (Cmd or Ctrl with 1 and 2), has an agent that runs in the project's folder. It is started with
+The **Chat** tab (Cmd or Ctrl with 1) has an agent that runs in the project's folder. **Permissions** is Cmd or Ctrl with 2. Chat starts with
 `harness acp` by default; if `harness` is not on your `PATH`, give for example
 `uv run --project ~/sources/agent_harness harness acp`. The agent reads `scope.yaml` when it starts, so after a save
 the tab offers to restart it. Replies, tool calls, the plan and questions are shown; images, tool output diffs and
 reopening old sessions are not.
+
+The **Services** tab (Cmd or Ctrl with 3) edits repository scope for GitHub and hosted Git servers such as Forgejo.
+**Narrow permissions** stages a closed default with writable exceptions for the project's Git fetch and push remotes.
+Select **Save** to apply the draft. The tab also reads service settings and CLI plugins from the Python agent.
+Expand a program to see its declared commands and argument rules. **Refresh** picks up external changes.
+
+With the default launcher, a Cargo build uses the Agent Harness checkout it was built from if it contains
+`bin/harness-acp` and a Python environment set up with `uv sync`. Otherwise it looks for `harness` on your
+PATH. **Choose agent checkout** in Services sets the launcher used by both Services and Chat.
 
 ## Run and build
 

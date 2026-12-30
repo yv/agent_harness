@@ -7,8 +7,9 @@
 mod edit;
 mod model;
 mod paths;
+mod repositories;
 mod store;
 
 pub use model::{Access, Host, Project, Rule, Source};
-pub use paths::{Entry, Listing, Places, list_dir, real_folder, ssh_config_hosts};
+pub use paths::{Entry, Listing, Places, list_dir, real_folder, real_path, ssh_config_hosts};
 pub use store::{Overview, ScopeFile};

@@ -50,6 +50,24 @@ fn known_hosts(file: State<'_, ScopeFile>) -> Vec<String> {
     scope_file::ssh_config_hosts(&file.places().home)
 }
 
+#[tauri::command]
+async fn inspect_permissions(
+    file: State<'_, ScopeFile>,
+    folder: String,
+    command: String,
+) -> Result<serde_json::Value, String> {
+    let report = harness_chat::inspect_permissions(&command, Path::new(&folder)).await?;
+    let editable = report["scope_file"].as_str().is_some_and(|path| {
+        scope_file::real_path(Path::new(path)) == scope_file::real_path(&file.places().scope_file)
+    });
+    Ok(serde_json::json!({ "report": report, "editable": editable }))
+}
+
+#[tauri::command]
+fn checkout_launcher(folder: &str) -> Result<String, String> {
+    harness_chat::checkout_launcher(Path::new(folder))
+}
+
 fn main() {
     let places = Places::of_user().expect("the home directory is needed to find scope.yaml");
     tauri::Builder::default()
@@ -65,6 +83,8 @@ fn main() {
             list_dir,
             home,
             known_hosts,
+            inspect_permissions,
+            checkout_launcher,
             chat::chat_start,
             chat::chat_prompt,
             chat::chat_answer,

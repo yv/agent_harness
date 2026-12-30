@@ -10,6 +10,7 @@ import {
   withoutRoot,
 } from "./access.js";
 import * as chat from "./chat.js";
+import { servicesPanel } from "./services.js";
 
 const { invoke } = window.__TAURI__.core;
 const { open: chooseFolder } = window.__TAURI__.dialog;
@@ -25,7 +26,8 @@ const state = {
   open: new Map(), // key -> the paths that are expanded
   listings: new Map(), // path -> what is in it, or an error
   knownHosts: [],
-  tab: localStorage.getItem("tab") === "chat" ? "chat" : "permissions",
+  tab: localStorage.getItem("tab"),
+  services: null,
 };
 
 /** An element with properties and children. Text is always set as text. */
@@ -292,6 +294,28 @@ function page(project) {
     // Kept from one drawing to the next, so that the transcript keeps its place.
     return [...top, $("chat") ?? h("section", { id: "chat", role: "tabpanel", "aria-labelledby": "tab-chat" })];
   }
+  if (state.tab === "services") {
+    if (state.services?.path !== project.path) {
+      state.services = {
+        path: project.path,
+        ...servicesPanel(h, {
+          inspect: () => invoke("inspect_permissions", { folder: project.path, command: chat.agentCommand() }),
+          project: current,
+          edit: (repositories) => change({ ...current(), repositories }),
+          launcher: chat.agentCommand,
+          async chooseCheckout() {
+            const folder = await chooseFolder({ directory: true, title: "Choose the Agent Harness checkout" });
+            if (!folder) return false;
+            chat.setAgentCommand(await invoke("checkout_launcher", { folder }));
+            return true;
+          },
+          resetLauncher: () => chat.setAgentCommand(""),
+        }),
+      };
+    }
+    state.services.draw();
+    return [...top, state.services.panel];
+  }
   return [
     ...top,
     project.container
@@ -306,9 +330,11 @@ function page(project) {
   ].filter(Boolean);
 }
 
-const TABS = [["permissions", "Permissions"], ["chat", "Chat"]];
+const TABS = [["chat", "Chat"], ["permissions", "Permissions"], ["services", "Services"]];
+if (!TABS.some(([id]) => id === state.tab)) state.tab = "permissions";
 
 function showTab(tab) {
+  if (state.tab !== tab) state.services = null;
   state.tab = tab;
   localStorage.setItem("tab", tab);
   render();
@@ -372,7 +398,9 @@ function pick(key) {
 }
 
 async function refresh() {
-  state.overview = await invoke("overview");
+  const overview = await invoke("overview");
+  if (overview.version !== state.overview.version) state.services = null;
+  state.overview = overview;
   for (const key of state.drafts.keys()) if (!saved(key)) state.drafts.delete(key);
   if (!saved(state.key)) state.key = state.overview.projects[0]?.key ?? null;
 }
@@ -441,9 +469,10 @@ $("revert").addEventListener("click", () => {
   render();
 });
 document.addEventListener("keydown", (event) => {
-  if ((event.metaKey || event.ctrlKey) && (event.key === "1" || event.key === "2") && current()) {
+  const tab = TABS.find((_, index) => event.key === String(index + 1))?.[0];
+  if ((event.metaKey || event.ctrlKey) && tab && current()) {
     event.preventDefault();
-    showTab(event.key === "1" ? "permissions" : "chat");
+    showTab(tab);
   }
   if ((event.metaKey || event.ctrlKey) && event.key === "s") {
     event.preventDefault();
