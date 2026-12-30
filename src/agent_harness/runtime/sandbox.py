@@ -433,7 +433,8 @@ class Seatbelt:
                 lines.append(f"(deny file-read-data file-read-xattr {place}{end}")
                 lines.append(f"(deny file-write* file-link {place}{end}")
                 continue
-            lines.append(f"(allow file-read* {place})")
+            # A deny of a named operation outlasts a later `file-read*`, so name them here too.
+            lines.append(f"(allow file-read* file-read-data file-read-xattr {place})")
             if access == PathAccess.READ:
                 lines.append(f"(deny file-write* file-link {place}{end}")
                 continue

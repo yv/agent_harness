@@ -6,7 +6,7 @@ for SSH hosts. What the settings mean is described in [Set project scope](../../
 
 ## Run and build
 
-Needs a Rust toolchain and the [system packages of Tauri 2](https://v2.tauri.app/start/prerequisites/)
+Needs Rust 1.93 or newer and the [system packages of Tauri 2](https://v2.tauri.app/start/prerequisites/)
 (on macOS the Xcode command line tools). There is no JavaScript build step.
 
 ```sh

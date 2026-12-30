@@ -301,7 +301,9 @@ def test_the_seatbelt_profile_goes_from_the_outside_in(ws, scope):
     profile = Seatbelt(limits).profile()
     closed = profile.index(f'(deny file-read-data file-read-xattr (subpath "{ws}/private")')
     opened = profile.index(f'(allow file-write* file-link (subpath "{ws}/private/notes")')
+    readable = f'(allow file-read* file-read-data file-read-xattr (subpath "{ws}/private/notes")'
     assert profile.index(f'(allow file-write* (subpath "{ws}")') < closed < opened
+    assert closed < profile.index(readable)
     assert f'(deny file-write* file-link (subpath "{ws}/vendor")' in profile
     trial = Seatbelt(limits).trial_profile("tag")
     assert f'(allow file-write* file-link (subpath "{ws}/private/notes")' not in trial

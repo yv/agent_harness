@@ -2,6 +2,7 @@
 name = "scope-file"
 version = "0.1.0"
 edition = "2024"
+rust-version.workspace = true
 license = "MIT"
 description = "Reads and edits the scope.yaml of Agent Harness"
 
