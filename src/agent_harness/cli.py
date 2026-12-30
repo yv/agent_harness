@@ -88,6 +88,11 @@ def build_parser() -> argparse.ArgumentParser:
     acp.add_argument(
         "--scope", help="permission scope YAML file (default: ~/.config/agent-harness/scope.yaml)"
     )
+    acp.add_argument(
+        "--inspect-permissions",
+        action="store_true",
+        help="print the effective service scope and CLI plugins for the current directory as JSON",
+    )
 
     run = commands.add_parser("run", help="run one task without a client and print the result")
     _common(run)
@@ -305,6 +310,18 @@ def main(argv: list[str] | None = None) -> int:
 
     # Variables already in the environment win over the file.
     load_dotenv(env_file())
+
+    if args.command == "acp" and args.inspect_permissions:
+        from pathlib import Path
+
+        from agent_harness.permissions.scope_command import inspect_permissions
+
+        try:
+            scope_file = Path(args.scope).expanduser() if args.scope else None
+            return inspect_permissions(scope_file, _container_override(args))
+        except PolicyError as exc:
+            print(f"harness: permission policy: {exc}", file=sys.stderr)
+            return 2
 
     if args.command == "mcp":
         from agent_harness.capabilities.command import mcp_command

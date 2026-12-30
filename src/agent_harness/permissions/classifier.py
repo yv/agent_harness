@@ -12,6 +12,7 @@ cannot widen what is allowed. Design: proposals/shell_permissions_concept.md.
 from __future__ import annotations
 
 import fnmatch
+import os
 import posixpath
 import re
 import shlex
@@ -45,6 +46,14 @@ from agent_harness.permissions.plugins import merge, packaged_plugins
 from agent_harness.permissions.processes import spares_harness
 from agent_harness.permissions.psql import only_connects
 from agent_harness.permissions.remote import RemoteProgram, RemoteUse, together
+from agent_harness.permissions.repositories import (
+    GITHUB,
+    Repository,
+    RepositoryUse,
+    git_repository_uses,
+    github_checkout_repos,
+    parse_address,
+)
 from agent_harness.permissions.scripts import (
     Look,
     Push,
@@ -121,6 +130,7 @@ class Part:
     installs: bool = False
     # Where `git push` goes, for the question.
     push: Push | None = None
+    repository_uses: tuple[RepositoryUse, ...] = ()
     # What it does at a service elsewhere, for a program that a plugin describes. `effect` is the
     # strictest of that and of what it does here.
     remote: RemoteUse | None = None
@@ -287,6 +297,7 @@ class Tables:
     no_subcommands: frozenset[str] = frozenset()
     # Programs that work with a service elsewhere, from the plugins.
     remote: dict[str, RemoteProgram] = field(default_factory=dict)
+    remote_services: dict[str, str] = field(default_factory=dict)
     # Hosts from which `curl` may get something like a lookup does (`access.gateway`).
     repositories: frozenset[str] = frozenset()
 
@@ -327,6 +338,7 @@ class Tables:
             },
             no_subcommands=frozenset((data.get("always_allow") or {}).get("no_subcommands") or ()),
             remote=dict(data.get("remote") or {}),
+            remote_services=dict(data.get("remote_services") or {}),
             repositories=frozenset(
                 ((data.get("access") or {}).get("gateway") or {}).get("repositories") or ()
             ),
@@ -432,6 +444,8 @@ class ClassifierConfig:
     services: frozenset[str] | None = None
     # Where a container session has the workspace, besides its own path.
     mounted_as: str = ""
+    repository_scope: bool = False
+    github_origin: str | None = None
 
 
 def classify(
@@ -2109,7 +2123,13 @@ class _Walker:
                     return self._entry(base, tables.commands[base], args, st, text, stdin_args)
                 if python is not None:
                     return self._by_environment(python, name_arg, args, st, text)
-                return Part(text, Effect.UNKNOWN, "command given by path")
+                uses = (
+                    (RepositoryUse(Effect.UNKNOWN, None),)
+                    if self.config.repository_scope
+                    and (base == "git" or tables.remote_services.get(base) == "github")
+                    else ()
+                )
+                return Part(text, Effect.UNKNOWN, "command given by path", repository_uses=uses)
             name = base
         if name == "git" and _sets_git_config(args):
             self.flags.add(GIT_CONFIG)
@@ -2131,6 +2151,7 @@ class _Walker:
                     remote = _together(inner)
                     if remote is not None:
                         part = replace(part, remote=remote.unclear(part.rule))
+                    part = replace(part, repository_uses=_repository_uses(inner))
             st.taint = st.taint or f"`{name}`"
             st.dirs = None
             st.vars.clear()
@@ -2198,7 +2219,12 @@ class _Walker:
             return self._service(tables.remote[name], args, st, text, stdin_args)
         entry = tables.commands.get("mkfs" if name.startswith("mkfs.") else name)
         if entry is None:
-            return Part(text, Effect.UNKNOWN, f"{name} is not in the tables")
+            uses = (
+                (RepositoryUse(Effect.UNKNOWN, None),)
+                if self.config.repository_scope and tables.remote_services.get(name) == "github"
+                else ()
+            )
+            return Part(text, Effect.UNKNOWN, f"{name} is not in the tables", repository_uses=uses)
         part = self._entry(name, entry, args, st, text, stdin_args)
         launched = _launched(name, args)
         if launched is not None and _only_destroys(tables, launched.program):
@@ -2210,7 +2236,11 @@ class _Walker:
             push = self._push(args, st)
             if push.address and push.address != push.origin:
                 self.once = True  # `always` for a push to `origin` does not cover another address
-            return replace(part, push=push)
+            part = replace(part, push=push)
+        if self.config.repository_scope and name == "git":
+            part = replace(
+                part, repository_uses=self._git_repositories(args, st, part.effect, stdin_args)
+            )
         return part
 
     def _service(
@@ -2245,7 +2275,17 @@ class _Walker:
             if here != Effect.WRITE:
                 use, rule = replace(use, here=here), why
         effect = strictest(use.effect, use.here or Effect.READ)
-        return Part(text, effect, rule, confined=confined, remote=use)
+        repository_uses = ()
+        if (
+            self.config.repository_scope
+            and self.tables.remote_services.get(tool.program) == "github"
+        ):
+            repository_uses = self._github_repositories(
+                use, st, stdin_args or moved or self.assigns
+            )
+        return Part(
+            text, effect, rule, confined=confined, remote=use, repository_uses=repository_uses
+        )
 
     def _dd(self, args: list[Arg], st: _State, text: str) -> Part:
         """`dd` is not known to be harmless, and destroys what it writes to elsewhere."""
@@ -2658,6 +2698,7 @@ class _Walker:
                     needs_writing=any(p.needs_writing for p in inner),
                     unnamed_file=any(p.unnamed_file for p in inner),
                     remote=_together(inner),
+                    repository_uses=_repository_uses(inner),
                 )
         return Part(text, Effect.UNKNOWN, f"{name} runs a script the command line does not show")
 
@@ -2771,6 +2812,84 @@ class _Walker:
         if not known or look is None or not directories or len(directories) != 1:
             return Push(name)
         return look.push_target(next(iter(directories)), name)
+
+    def _git_repositories(
+        self, args: list[Arg], st: _State, effect: Effect, unreliable: bool
+    ) -> tuple[RepositoryUse, ...]:
+        directories = st.dirs
+        rest = list(args)
+        while rest and rest[0].value in self.tables.commands["git"]["skip_options"]:
+            rest.pop(0)
+        if len(rest) >= 2 and rest[0].value == "-C":
+            directories = frozenset(self._resolve(rest[1], st) or ())
+            rest = rest[2:]
+        if not rest or rest[0].value in ("--version", "--help"):
+            return ()
+        directory = next(iter(directories)) if directories and len(directories) == 1 else None
+        words = [arg.value if not arg.glob else None for arg in rest]
+        if unreliable or st.taint or self.assigns:
+            directory = None
+        return git_repository_uses(directory, words, effect)
+
+    def _github_repositories(
+        self, use: RemoteUse, st: _State, unreliable: bool
+    ) -> tuple[RepositoryUse, ...]:
+        if use.command in ("auth status", "auth token"):
+            return ()
+        unknown = (RepositoryUse(use.effect, None),)
+        if unreliable or st.taint or not use.arguments_known or "hostname" in use.given:
+            return unknown
+        values = dict(use.values)
+        if use.command in ("repo fork", "repo rename", "pr checkout"):
+            return unknown  # may affect a second repository that the command does not identify
+        if use.command == "pr create":
+            heads = values.get("head", ())
+            if len(heads) != 1 or ":" in heads[0]:
+                return (
+                    unknown  # the client may push to a fork without a branch in the same repository
+                )
+        if use.command == "api":
+            endpoint = next(iter(values.get("endpoint", ())), "")
+            if "%" in endpoint.partition("?")[0]:
+                return unknown
+        if os.environ.get("GH_HOST", GITHUB).lower() != GITHUB:
+            return unknown
+        if use.repos:
+            return tuple(
+                RepositoryUse(use.effect, Repository.parse(GITHUB, repo)) for repo in use.repos
+            )
+        group, _, subcommand = (use.command or "").partition(" ")
+        if group == "repo":
+            explicit = next(
+                iter(values.get("which") or values.get("words") or values.get("name") or ()), ""
+            )
+            if explicit:
+                target = Repository.parse(GITHUB, explicit) or parse_address(explicit)
+                return (RepositoryUse(use.effect, target),)
+            if subcommand not in ("view", "sync", "edit", "archive", "delete"):
+                return unknown
+        elif group not in (
+            "pr",
+            "issue",
+            "run",
+            "workflow",
+            "release",
+            "label",
+            "cache",
+            "variable",
+            "secret",
+            "ruleset",
+        ):
+            return unknown
+        if use.effect == Effect.UNKNOWN:
+            return unknown
+        if override := os.environ.get("GH_REPO"):
+            return (RepositoryUse(use.effect, Repository.parse(GITHUB, override)),)
+        dirs = st.dirs
+        if self.config.github_origin and dirs == {self.workspace}:
+            return (RepositoryUse(use.effect, Repository.parse(GITHUB, self.config.github_origin)),)
+        targets = github_checkout_repos(next(iter(dirs))) if dirs and len(dirs) == 1 else ()
+        return tuple(RepositoryUse(use.effect, target) for target in targets) or unknown
 
     def _finds(self, module: str, st: _State) -> str | None:
         """Where Python finds a module, if it is code of the project or below /tmp."""
@@ -2907,7 +3026,16 @@ class _Walker:
                 worst = max(harmful, key=lambda p: p.severity)
                 label = f"{where}: line {command.line}: it runs `{worst.text}`"
                 effect = strictest(Effect.UNKNOWN, *(p.effect for p in harmful))
-                found.append(Part(text, effect, label, confined=False, remote=_together(harmful)))
+                found.append(
+                    Part(
+                        text,
+                        effect,
+                        label,
+                        confined=False,
+                        remote=_together(harmful),
+                        repository_uses=_repository_uses(harmful),
+                    )
+                )
         return max(found, key=lambda p: p.severity, default=None)
 
     @staticmethod
@@ -3128,7 +3256,14 @@ class _Walker:
                 if Effect.UNKNOWN.rank > effect.rank:
                     effect, rule = Effect.UNKNOWN, f"find {value}"
         remote = _together([*inside, Part(text, own, "find")])
-        return Part(text, effect, rule, confined=confined, remote=remote)
+        return Part(
+            text,
+            effect,
+            rule,
+            confined=confined,
+            remote=remote,
+            repository_uses=_repository_uses(inside),
+        )
 
     def _removes_caches(self, starts: list[str], tests: list[Arg]) -> bool:
         zones = self.config.zones
@@ -3148,6 +3283,10 @@ _REMOVES_NAMED = re.compile(
 def _together(parts: list[Part]) -> RemoteUse | None:
     """What the commands inside one do at services, and the rest of them here."""
     return together((p.remote for p in parts), (p.effect for p in parts if p.remote is None))
+
+
+def _repository_uses(parts: list[Part]) -> tuple[RepositoryUse, ...]:
+    return tuple(use for part in parts for use in part.repository_uses)
 
 
 def _sets_variables(root: SgNode, harmless: Callable[[str], bool] = lambda _: False) -> bool:

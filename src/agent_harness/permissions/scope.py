@@ -21,7 +21,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -33,7 +32,8 @@ from agent_harness.permissions.access import without_timeout
 from agent_harness.permissions.classifier import Part
 from agent_harness.permissions.effects import Effect
 from agent_harness.permissions.paths import PathRules
-from agent_harness.permissions.remote import RemoteProgram, shell_expands
+from agent_harness.permissions.remote import shell_expands
+from agent_harness.permissions.repositories import github_origin, parse_repository_policy
 
 SCHEMA_VERSION = 1
 ENVIRONMENTS = ("local", "container")
@@ -50,8 +50,6 @@ _HOST_DENY = re.compile(r"(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+")
 _HTTP_METHOD = re.compile("[!#$%&'*+.^_`|~0-9A-Z-]+")
 _SSH_HOST = re.compile(r"([\w.][\w.-]*@)?[A-Za-z0-9][\w.:-]*", re.ASCII)
 _REPO_PATTERN = re.compile(r"[\w.*-]+/[\w.*-]+")
-_GITHUB_SSH = re.compile(r"^(?:ssh://)?git@github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
-_GITHUB_HTTPS = re.compile(r"^https?://(?:[^/@]+@)?github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 
 # GitHub command prefixes that default to the current workspace repository when no repo is given.
 _GITHUB_REPO_IMPLICIT = frozenset(
@@ -363,6 +361,8 @@ class Scope:
     filesystem: FilesystemScope = field(default_factory=FilesystemScope)
     network: NetworkScope = field(default_factory=NetworkScope)
     services: ServicesScope = field(default_factory=ServicesScope)
+    repositories: dict[str, Any] | None = None
+    repository_ceilings: tuple[dict[str, Any], ...] = ()
     sources: tuple[str, ...] = ()
     hash: str = ""
     governance_enforced: bool = False
@@ -394,6 +394,12 @@ class Scope:
             "sources": list(self.sources),
             "governance_enforced": self.governance_enforced,
             "environment": self.environment,
+            **({"repositories": self.repositories} if self.repositories is not None else {}),
+            **(
+                {"repository_ceilings": self.repository_ceilings}
+                if self.repository_ceilings
+                else {}
+            ),
             **(
                 {"container": asdict(self.container)}
                 if self.environment == "container" or self.container != ContainerScope()
@@ -470,18 +476,6 @@ class ScopeMatch:
     governance: bool = False
 
 
-def service_for_program(program: RemoteProgram | None) -> str | None:
-    """Identify the logical service name of a plugin program from its declared env variables."""
-    if program is None:
-        return None
-    vars_upper = {v.upper() for v in program.variables}
-    if any(v.startswith("GITHUB") for v in vars_upper):
-        return "github"
-    if any(v.startswith(("HUGGINGFACE", "HUGGING_FACE")) for v in vars_upper):
-        return "huggingface"
-    return None
-
-
 # --- parsing & validation -------------------------------------------------------------------
 
 
@@ -490,6 +484,7 @@ class _Layer:
     """Parsed, validated values explicitly present in a single scope section."""
 
     source: str
+    repositories: dict[str, Any] | None = None
     environment: str | None = None
     container: dict[str, Any] | None = None
     read_roots: tuple[str, ...] | None = None
@@ -708,7 +703,7 @@ def _parse_container(where: str, raw: Any) -> dict[str, Any]:
 def _parse_section(
     where: str, data: dict[str, Any], *, base: Path | None = None, allow_schema: bool = False
 ) -> _Layer:
-    allowed = {"environment", "container", "filesystem", "network", "services"}
+    allowed = {"environment", "container", "filesystem", "network", "services", "repositories"}
     if allow_schema:
         allowed |= {"schema", "projects"}
     _check_keys(where, data, allowed)
@@ -814,8 +809,16 @@ def _parse_section(
                     )
                 aws["role_arn"] = arn
 
+    repositories = data.get("repositories")
+    if repositories is not None:
+        try:
+            repositories = parse_repository_policy(repositories)
+        except ValueError as exc:
+            raise ScopeError(f"{where}.repositories: {exc}") from exc
+
     return _Layer(
         source=where,
+        repositories=repositories,
         environment=environment,
         container=container,
         read_roots=read_roots,
@@ -1162,6 +1165,8 @@ def _apply_override(scope: Scope, layer: _Layer) -> Scope:
         services=ServicesScope(
             github=github, huggingface=huggingface, kubernetes=k8s, aws=aws, ssh=ssh
         ),
+        repositories=layer.repositories if layer.repositories is not None else scope.repositories,
+        repository_ceilings=scope.repository_ceilings,
         sources=(*scope.sources, layer.source),
         governance_enforced=scope.governance_enforced,
         container=_override_container(scope.container, layer.container),
@@ -1303,6 +1308,12 @@ def _apply_narrow(scope: Scope, layer: _Layer, *, governance: bool, workspace: s
             aws=aws,
             ssh=_narrow_ssh(scope.services.ssh, layer.ssh),
         ),
+        repositories=scope.repositories,
+        repository_ceilings=(
+            (*scope.repository_ceilings, layer.repositories)
+            if layer.repositories is not None
+            else scope.repository_ceilings
+        ),
         sources=(*scope.sources, layer.source),
         governance_enforced=scope.governance_enforced or governance,
         container=_narrow_container(scope.container, layer, governance=governance),
@@ -1424,25 +1435,8 @@ def match_repo(repo: str, patterns: tuple[str, ...]) -> bool:
 
 def git_origin_repo(workspace: str | Path) -> str | None:
     """Return `owner/repo` if `workspace`'s git `origin` remote points to github.com."""
-    try:
-        completed = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "remote", "get-url", "origin"],
-            cwd=str(workspace),
-            capture_output=True,
-            text=True,
-            timeout=2,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if completed.returncode != 0:
-        return None
-    url = completed.stdout.strip()
-    for regex in (_GITHUB_SSH, _GITHUB_HTTPS):
-        if match := regex.match(url):
-            return match.group(1).lower()
-    return None
+    repo = github_origin(str(workspace))
+    return repo.path if repo else None
 
 
 def _split_words(text: str) -> list[str] | None:

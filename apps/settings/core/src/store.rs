@@ -10,6 +10,7 @@ use serde_yaml_ng::Value;
 use crate::edit;
 use crate::model::{self, Access, Host, Lists, Project, Rule, Source};
 use crate::paths::{Places, real_path};
+use crate::repositories::RepositoryPolicy;
 
 #[derive(Debug, Serialize)]
 pub struct Overview {
@@ -81,6 +82,8 @@ impl ScopeFile {
             hosts: model::hosts(Some(data), own).map_err(problem)?,
             general: model::rules(&path, &general, &Lists::default()),
             general_hosts: model::hosts(Some(data), None).map_err(problem)?,
+            repositories: RepositoryPolicy::from_scope(own).map_err(problem)?,
+            general_repositories: RepositoryPolicy::from_scope(Some(data)).map_err(problem)?,
             path: path.to_string_lossy().into_owned(),
         })
     }
@@ -147,6 +150,20 @@ impl ScopeFile {
             hosts.insert(host.name.clone().into(), access.into());
         }
         let hosts = (!hosts.is_empty()).then_some(Value::Mapping(hosts));
+        if let Some(repositories) = &project.repositories {
+            repositories.validate()?;
+        }
+        let repository_change = if known.repositories != project.repositories {
+            let repositories = project
+                .repositories
+                .as_ref()
+                .map(serde_yaml_ng::to_value)
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            Some((vec!["projects", key, "repositories"], repositories))
+        } else {
+            None
+        };
         // A silent entry can begin to count next to the new ones. Then it is left out.
         for keep_silent in [true, false] {
             let mut changes = Vec::new();
@@ -165,6 +182,7 @@ impl ScopeFile {
             }
             let place = vec!["projects", key, "services", "ssh", "hosts"];
             changes.push((place, hosts.clone()));
+            changes.extend(repository_change.clone());
             let (text, data) = apply(&text, &data, &changes, 2)?;
             // What the harness will make of the file has to be what the window shows.
             if agrees(&self.project(&data, key)?, project) {
@@ -266,10 +284,11 @@ fn tidy(value: &Value) -> Option<Value> {
 fn agrees(written: &Project, shown: &Project) -> bool {
     let rule = |r: &Rule| (r.path.clone(), r.access);
     let host = |h: &Host| (h.name.clone(), h.access);
-    shown
-        .rules
-        .iter()
-        .all(|r| written.rules.iter().any(|w| rule(w) == rule(r)))
+    written.repositories == shown.repositories
+        && shown
+            .rules
+            .iter()
+            .all(|r| written.rules.iter().any(|w| rule(w) == rule(r)))
         && shown
             .hosts
             .iter()

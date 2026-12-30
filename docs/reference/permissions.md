@@ -12,12 +12,15 @@ The effective scope uses defaults, the user's `scope.yaml` or explicit `--scope 
 | `network` | `mode: closed` by default, or `allowlist`. `hosts` takes exact hostnames. `deny_hosts` takes exact hosts or subdomain patterns such as `*.example.com`. `rules.HOST` can constrain permitted HTTP `methods` and `paths`. |
 | `container` | `runtime` defaults to `auto`. Select an `image`, `compose_file`, or `devcontainer`, with optional `service` when applicable. `workdir` defaults to `/workspace`. `limits` defaults to 4 GiB memory, 2 CPUs, 512 processes, and 3,600 seconds. |
 | `services.github`, `services.huggingface` | Repository `repos` and booleans `allow_read`, `allow_write`, and `allow_public`. Booleans default to false. |
+| `repositories` | GitHub and hosted Git rules, including Forgejo. Each level can set a `default`. The nesting is `hosts.HOST.accounts.ACCOUNT.repos.REPOSITORY`. Values are `closed`, `readonly`, and `durable`. |
 | `services.kubernetes` | Lists of `contexts`, `namespaces`, and `verbs`. |
 | `services.aws` | Lists of `profiles`, `regions`, and `verbs` for supported AWS CLI actions. The parser also stores `role_arn` in the effective scope. |
 | `services.ssh` | `hosts` maps a name, as written in the `ssh` command, to `deny`, `read`, or `write`. See [SSH hosts](../access/scope.md#name-ssh-hosts). |
 | `projects` | Project path mappings in the user or governance scope. Each value accepts scope sections for that project. |
 
 Use the [project scope walkthrough](../access/scope.md) for examples. The container guide shows [container egress rules](../access/containers.md#add-external-egress-when-needed).
+
+The most specific repository entry takes precedence. The default is `durable`, which leaves reads and writes subject to the session's usual approval rules and any `services.github` settings. `closed` refuses repository actions and `readonly` refuses actions that may change the remote repository. A project can supply its own complete repository tree. Checkout and governance trees each act as a ceiling. Repository scope checks recognized Git and GitHub CLI operations. When restrictions apply, those operations are refused if their targets cannot be resolved. Other network routes are governed by the session's network and command policies.
 
 ## Shell policy
 

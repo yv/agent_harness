@@ -17,6 +17,7 @@ from agent_harness.permissions import (
     PolicyError,
     ScopeError,
     default_policy,
+    load_policy,
     load_scope,
     project_scope_file,
     user_scope_file,
@@ -45,6 +46,97 @@ def _make_tools(base: Path, *names: str) -> str:
 
 
 # --- schema loading & validation ------------------------------------------------------------
+
+
+def test_repository_tree_enforces_project_rules_and_ceilings(tmp_path, monkeypatch, capsys):
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    forge = "forge.example:2222"
+    for args in (
+        ("init",),
+        ("remote", "add", "origin", "https://github.com/example/app.git"),
+        ("remote", "set-url", "--push", "origin", f"ssh://git@{forge}/team/mirror.git"),
+        ("remote", "add", "other", "git@github.com:elsewhere/closed.git"),
+    ):
+        subprocess.run(["git", "-C", str(ws), *args], check=True, capture_output=True)
+
+    user_file = _write_yaml(
+        tmp_path / "scope.yaml",
+        {
+            "schema": 1,
+            "repositories": {"default": "durable"},
+            "projects": {
+                str(ws): {
+                    "repositories": {
+                        "default": "closed",
+                        "hosts": {
+                            "GitHub.com": {
+                                "accounts": {
+                                    "Example": {
+                                        "default": "readonly",
+                                        "repos": {
+                                            "App": "durable",
+                                        },
+                                    }
+                                }
+                            },
+                            forge: {"accounts": {"team": {"repos": {"mirror": "durable"}}}},
+                        },
+                    }
+                }
+            },
+        },
+    )
+    _write_yaml(
+        ws / ".agent-harness/scope.yaml",
+        {
+            "schema": 1,
+            "repositories": {"hosts": {forge: {"default": "readonly"}}},
+        },
+    )
+    governance = tmp_path / "governance.yaml"
+    monkeypatch.setenv("AGENT_HARNESS_GOVERNANCE_SCOPE", str(governance))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("GH_REPO", raising=False)
+    monkeypatch.delenv("GH_HOST", raising=False)
+    scope = load_scope(ws, user_file=user_file)
+    tools = _make_tools(tmp_path, "gh")
+    gate = load_policy().orchestrator_gate("accept_edits", ws, path=tools, scope=scope)
+
+    assert gate.check("gh pr list -R example/app").decision == Decision.ALLOW
+    assert "off limits" in gate.check("gh pr list").reason
+    assert gate.check("gh pr list -R example/unnamed").decision == Decision.ALLOW
+    assert "read only" in gate.check("gh pr comment 1 -R example/unnamed --body hi").reason
+    assert "off limits" in gate.check("gh pr list -R elsewhere/closed").reason
+    assert "off limits" in gate.check("git fetch other").reason
+    assert "off limits" in gate.check("git fetch --all").reason
+    assert "off limits" in gate.check("bash -c 'git fetch other'").reason
+    assert "off limits" in gate.check("git clone https://github.com/elsewhere/closed.git").reason
+    assert "read only" in gate.check("git push origin").reason
+    assert (
+        gate.check(f"git ls-remote ssh://git@{forge}/team/mirror.git").decision != Decision.REFUSE
+    )
+    assert gate.check("git status").decision == Decision.ALLOW
+    assert (
+        gate.check("gh pr list -R elsewhere/closed", frozenset({"outside"})).decision
+        == Decision.REFUSE
+    )
+    assert gate.check("gh api graphql -f query=example").decision == Decision.REFUSE
+
+    monkeypatch.chdir(ws)
+    assert main(["acp", "--scope", str(user_file), "--inspect-permissions"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["repositories"]["default"] == "closed"
+    assert report["repository_ceilings"][0]["hosts"][forge]["default"] == "readonly"
+    assert {
+        (item["remote"], item["direction"], item["host"], item["name"])
+        for item in report["checkout_remotes"]
+    } == {
+        ("origin", "fetch", "github.com", "app"),
+        ("origin", "push", forge, "mirror"),
+        ("other", "fetch", "github.com", "closed"),
+        ("other", "push", "github.com", "closed"),
+    }
 
 
 def test_empty_scope_when_no_files_exist(tmp_path):

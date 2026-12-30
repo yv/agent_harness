@@ -152,6 +152,60 @@ ul.tree { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--l
 .empty { max-width: 46ch; margin: 18vh auto 0; text-align: center; }
 .empty p { color: var(--quiet); }
 
+.services-panel { user-select: text; overflow-wrap: anywhere; }
+.service-launcher-settings, .repository-actions, .repository-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 8px 0;
+}
+.service-launcher { flex: 1 1 200px; color: var(--quiet); }
+.repository-host { border: 1px solid var(--line); border-radius: 6px; margin: 8px 0; padding: 8px 12px; }
+.repository-host h3, .repository-group h4 { font-size: inherit; margin: 3px 0; }
+.repository-group { margin: 8px 0 0 12px; }
+.repository-group .repository-row { padding-left: 12px; }
+.repository-row {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+}
+.repository-label { flex: 1; }
+.repository-label small { color: var(--quiet); display: inline-block; margin-left: 8px; }
+.repository-row .hint { margin: 0; }
+.repository-row select, .repository-add input {
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.repository-row select { max-width: 150px; }
+.repository-add input { flex: 1 1 120px; }
+.service-facts {
+  display: grid;
+  grid-template-columns: minmax(110px, 185px) minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 8px 0;
+}
+.service-facts dt { color: var(--quiet); }
+.service-facts dd { margin: 0; }
+.service-names { display: flex; flex-wrap: wrap; gap: 3px 12px; }
+.service-plugin { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin: 8px 0; }
+.service-plugin h3 { font-size: 13px; margin: 0; }
+.service-program, .service-command { border-top: 1px solid var(--line); padding: 5px 0; }
+.service-program summary { cursor: pointer; }
+.service-command { margin-left: 12px; }
+.service-command .hint { margin: 5px 0; }
+.service-arguments { margin: 4px 0; padding-left: 20px; color: var(--quiet); }
+.service-arguments:empty { display: none; }
+.service-arguments code { color: var(--ink); }
+
 #save-bar {
   grid-column: 2;
   display: flex;

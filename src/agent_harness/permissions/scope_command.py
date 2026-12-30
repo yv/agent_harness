@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +18,50 @@ from agent_harness.permissions.policy import (
     load_policy,
     user_policy_file,
 )
+from agent_harness.permissions.repositories import checkout_remotes
 from agent_harness.permissions.scope import ScopeError, load_scope, user_scope_file
 from agent_harness.runtime.toolchain import discover_toolchains
+
+
+def inspect_permissions(scope_file: Path | None, container_override: dict[str, Any] | None) -> int:
+    """Report the saved settings a new ACP session would load in this directory."""
+    policy = load_policy(user_policy_file())
+    scope_file = scope_file if scope_file is not None else user_scope_file()
+    try:
+        scope = load_scope(
+            Path.cwd(),
+            user_file=scope_file,
+            container_override=container_override,
+        )
+    except ScopeError as exc:
+        raise PolicyError(str(exc)) from exc
+
+    print(
+        json.dumps(
+            {
+                "environment": scope.environment,
+                "scope_file": str(scope_file.absolute()),
+                "repositories": scope.repositories,
+                "repository_ceilings": scope.repository_ceilings,
+                "checkout_remotes": checkout_remotes(Path.cwd()),
+                "repository_services": {
+                    "github": asdict(scope.services.github),
+                    "huggingface": asdict(scope.services.huggingface),
+                },
+                "plugins": [
+                    {
+                        "name": plugin.name,
+                        "packaged": plugin.packaged,
+                        "enabled": plugin.name not in policy.disabled,
+                        "programs": json.loads(plugin.raw)["programs"],
+                        "login_paths": sorted({*plugin.login_files, *plugin.login_places}),
+                    }
+                    for plugin in policy.plugins
+                ],
+            }
+        )
+    )
+    return 0
 
 
 def scope_command(args: Any) -> int:

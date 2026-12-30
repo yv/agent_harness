@@ -10,6 +10,15 @@ The **Chat** tab, next to **Permissions** (Cmd or Ctrl with 1 and 2), has an age
 the tab offers to restart it. Replies, tool calls, the plan and questions are shown; images, tool output diffs and
 reopening old sessions are not.
 
+The **Services** tab (Cmd or Ctrl with 3) edits repository scope for GitHub and hosted Git servers such as Forgejo.
+**Narrow permissions** stages a closed default with writable exceptions for the project's Git fetch and push remotes.
+Select **Save** to apply the draft. The tab also reads service settings and CLI plugins from the Python agent.
+Expand a program to see its declared commands and argument rules. **Refresh** picks up external changes.
+
+With the default launcher, a Cargo build uses the Agent Harness checkout it was built from if it contains
+`bin/harness-acp` and a Python environment set up with `uv sync`. Otherwise it looks for `harness` on your
+PATH. **Choose agent checkout** in Services sets the launcher used by both Services and Chat.
+
 ## Run and build
 
 Needs Rust 1.93 or newer and the [system packages of Tauri 2](https://v2.tauri.app/start/prerequisites/)

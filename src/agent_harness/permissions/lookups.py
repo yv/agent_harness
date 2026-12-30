@@ -107,10 +107,15 @@ class DiskLook:
 
 
 def _git(directory: str, *args: str) -> str | None:
+    lines = git_lines(directory, *args)
+    return lines[0] if lines else None
+
+
+def git_lines(directory: str, *args: str) -> tuple[str, ...]:
     """A setting of the repository. `git config` and `git remote get-url` start nothing."""
     try:
         done = subprocess.run(
-            ["git", "-C", directory, *args],
+            ["git", "-C", directory, "-c", "core.fsmonitor=false", *args],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -118,9 +123,8 @@ def _git(directory: str, *args: str) -> str | None:
             check=False,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    lines = done.stdout.splitlines()
-    return lines[0] if done.returncode == 0 and lines else None
+        return ()
+    return tuple(done.stdout.splitlines()) if done.returncode == 0 else ()
 
 
 def _without_login(address: str) -> str:
