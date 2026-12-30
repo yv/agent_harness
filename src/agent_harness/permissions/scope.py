@@ -22,7 +22,7 @@ import os
 import re
 import shlex
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -32,6 +32,7 @@ import yaml
 from agent_harness.permissions.access import without_timeout
 from agent_harness.permissions.classifier import Part
 from agent_harness.permissions.effects import Effect
+from agent_harness.permissions.paths import PathRules
 from agent_harness.permissions.remote import RemoteProgram, shell_expands
 
 SCHEMA_VERSION = 1
@@ -47,6 +48,7 @@ _CONTAINER_MEMORY = re.compile(r"[1-9][0-9]{0,18}[bkmg]?")
 _HOST_EXACT = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+")
 _HOST_DENY = re.compile(r"(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+")
 _HTTP_METHOD = re.compile("[!#$%&'*+.^_`|~0-9A-Z-]+")
+_SSH_HOST = re.compile(r"([\w.][\w.-]*@)?[A-Za-z0-9][\w.:-]*", re.ASCII)
 _REPO_PATTERN = re.compile(r"[\w.*-]+/[\w.*-]+")
 _GITHUB_SSH = re.compile(r"^(?:ssh://)?git@github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 _GITHUB_HTTPS = re.compile(r"^https?://(?:[^/@]+@)?github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
@@ -232,6 +234,25 @@ class FilesystemScope:
     read_roots: tuple[str, ...] = ()
     write_roots: tuple[str, ...] = ()
     cache_mode: str = "session"
+    # Parts of the workspace, or of the roots above, with less access. See `permissions.paths`.
+    read_only_roots: tuple[str, ...] = ()
+    deny_roots: tuple[str, ...] = ()
+
+    def rules(self, workspace: str | Path) -> PathRules:
+        return PathRules.build(
+            str(workspace),
+            read_roots=self.read_roots,
+            write_roots=self.write_roots,
+            read_only_roots=self.read_only_roots,
+            deny_roots=self.deny_roots,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            key: value
+            for key, value in asdict(self).items()
+            if value or key not in ("read_only_roots", "deny_roots")
+        }
 
 
 @dataclass(frozen=True)
@@ -314,12 +335,23 @@ class AwsScope:
     governance_verbs: tuple[str, ...] = ()
 
 
+SSH_ACCESS = ("deny", "read", "write")
+
+
+@dataclass(frozen=True)
+class SshScope:
+    """Access by host, under the name that stands in the `ssh` command."""
+
+    hosts: Mapping[str, str] = field(default_factory=dict, hash=False)
+
+
 @dataclass(frozen=True)
 class ServicesScope:
     github: RepoServiceScope = field(default_factory=RepoServiceScope)
     huggingface: RepoServiceScope = field(default_factory=RepoServiceScope)
     kubernetes: KubernetesScope = field(default_factory=KubernetesScope)
     aws: AwsScope = field(default_factory=AwsScope)
+    ssh: SshScope = field(default_factory=SshScope)
 
 
 @dataclass(frozen=True)
@@ -367,7 +399,7 @@ class Scope:
                 if self.environment == "container" or self.container != ContainerScope()
                 else {}
             ),
-            "filesystem": asdict(self.filesystem),
+            "filesystem": self.filesystem.to_dict(),
             "network": {
                 "mode": self.network.mode,
                 "hosts": list(self.network.hosts),
@@ -415,6 +447,11 @@ class Scope:
                     "role_arn": self.services.aws.role_arn,
                     "verbs": list(self.services.aws.verbs),
                 },
+                **(
+                    {"ssh": {"hosts": dict(self.services.ssh.hosts)}}
+                    if self.services.ssh.hosts
+                    else {}
+                ),
             },
         }
 
@@ -458,6 +495,8 @@ class _Layer:
     read_roots: tuple[str, ...] | None = None
     write_roots: tuple[str, ...] | None = None
     cache_mode: str | None = None
+    read_only_roots: tuple[str, ...] = ()
+    deny_roots: tuple[str, ...] = ()
     network_mode: str | None = None
     hosts: tuple[str, ...] | None = None
     deny_hosts: tuple[str, ...] = ()
@@ -466,6 +505,7 @@ class _Layer:
     huggingface: dict[str, Any] | None = None
     kubernetes: dict[str, Any] | None = None
     aws: dict[str, Any] | None = None
+    ssh: dict[str, str] | None = None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -590,6 +630,20 @@ def _parse_repo_service(where: str, raw: Any) -> dict[str, Any]:
     return parsed
 
 
+def _parse_ssh(where: str, raw: Any) -> dict[str, str]:
+    hosts = _check_keys(where, raw, {"hosts"}).get("hosts")
+    if hosts is None:
+        return {}
+    if not isinstance(hosts, dict):
+        raise ScopeError(f"{where}.hosts: must be a mapping of host names to {SSH_ACCESS}")
+    for host, access in hosts.items():
+        if not isinstance(host, str) or not _SSH_HOST.fullmatch(host):
+            raise ScopeError(f"{where}.hosts: {host!r} must have the form 'host' or 'user@host'")
+        if access not in SSH_ACCESS:
+            raise ScopeError(f"{where}.hosts.{host}: must be one of {SSH_ACCESS}, got {access!r}")
+    return dict(hosts)
+
+
 def _container_path(where: str, value: Any, *, absolute: bool) -> str:
     if (
         not isinstance(value, str)
@@ -670,10 +724,15 @@ def _parse_section(
     )
     read_roots = write_roots = None
     cache_mode = None
+    less: dict[str, tuple[str, ...]] = {}
     if "filesystem" in data and data["filesystem"] is not None:
         fs = _check_keys(
-            f"{where}.filesystem", data["filesystem"], {"read_roots", "write_roots", "cache_mode"}
+            f"{where}.filesystem",
+            data["filesystem"],
+            {"read_roots", "write_roots", "cache_mode", "read_only_roots", "deny_roots"},
         )
+        for key in ("read_only_roots", "deny_roots"):
+            less[key] = _resolve_roots(f"{where}.filesystem.{key}", fs.get(key), base=base)
         if "read_roots" in fs:
             read_roots = _resolve_roots(
                 f"{where}.filesystem.read_roots", fs["read_roots"], base=base
@@ -712,13 +771,15 @@ def _parse_section(
         if "rules" in net:
             network_rules = _parse_network_rules(f"{where}.network.rules", net["rules"])
 
-    github = huggingface = kubernetes = aws = None
+    github = huggingface = kubernetes = aws = ssh = None
     if "services" in data and data["services"] is not None:
         services = _check_keys(
             f"{where}.services",
             data["services"],
-            {"github", "huggingface", "kubernetes", "aws"},
+            {"github", "huggingface", "kubernetes", "aws", "ssh"},
         )
+        if "ssh" in services and services["ssh"] is not None:
+            ssh = _parse_ssh(f"{where}.services.ssh", services["ssh"])
         if "github" in services and services["github"] is not None:
             github = _parse_repo_service(f"{where}.services.github", services["github"])
         if "huggingface" in services and services["huggingface"] is not None:
@@ -760,6 +821,7 @@ def _parse_section(
         read_roots=read_roots,
         write_roots=write_roots,
         cache_mode=cache_mode,
+        **less,
         network_mode=network_mode,
         hosts=hosts,
         deny_hosts=deny_hosts,
@@ -768,6 +830,7 @@ def _parse_section(
         huggingface=huggingface,
         kubernetes=kubernetes,
         aws=aws,
+        ssh=ssh,
     )
 
 
@@ -953,7 +1016,72 @@ def _narrow_container(
     return replace(current, limits=replace(current.limits, **limits))
 
 
+def _override_paths(fs: FilesystemScope, layer: _Layer) -> FilesystemScope:
+    """What the defaults close stays closed in a project, unless it names the same path itself."""
+    named = {
+        *(layer.read_roots or ()),
+        *(layer.write_roots or ()),
+        *layer.read_only_roots,
+        *layer.deny_roots,
+    }
+
+    def both(old: tuple[str, ...], new: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*(p for p in old if p not in named), *new)))
+
+    return replace(
+        fs,
+        read_only_roots=both(fs.read_only_roots, layer.read_only_roots),
+        deny_roots=both(fs.deny_roots, layer.deny_roots),
+    )
+
+
+def _narrow_paths(fs: FilesystemScope, layer: _Layer, workspace: str) -> FilesystemScope:
+    """Close what the layer closes, whatever the scope so far opens inside of it."""
+
+    def closed(path: str, *, reading: bool = False) -> bool:
+        places = layer.deny_roots if reading else (*layer.deny_roots, *layer.read_only_roots)
+        return _is_below_any(path, places)
+
+    old = fs.rules(workspace)
+    deny = [*fs.deny_roots, *layer.deny_roots]
+    read_only = [p for p in fs.read_only_roots if not closed(p, reading=True)]
+    # A place that is closed already does not become readable by being called read-only.
+    read_only += [p for p in layer.read_only_roots if not old.closes(p)]
+    # What was writable or readable in a place that is closed now would stand out as an exception.
+    read_only += [p for p in fs.write_roots if closed(p) and not closed(p, reading=True)]
+    if closed(workspace, reading=True):
+        deny.append(workspace)
+    elif closed(workspace):
+        read_only.append(workspace)
+    return replace(
+        fs,
+        read_roots=tuple(p for p in fs.read_roots if not closed(p, reading=True)),
+        write_roots=tuple(p for p in fs.write_roots if not closed(p)),
+        read_only_roots=tuple(dict.fromkeys(read_only)),
+        deny_roots=tuple(dict.fromkeys(deny)),
+    )
+
+
+def _narrow_ssh(current: SshScope, layer: dict[str, str] | None) -> SshScope:
+    if layer is None:
+        return current
+    rank = SSH_ACCESS.index
+    hosts = {
+        h: "deny" for h, access in (*layer.items(), *current.hosts.items()) if access == "deny"
+    }
+    for host, access in current.hosts.items():
+        if host in layer and host not in hosts:
+            hosts[host] = min(access, layer[host], key=rank)
+    return SshScope(hosts)
+
+
 def _validate_effective_scope(scope: Scope) -> None:
+    fs = scope.filesystem
+    if scope.environment == "container" and (fs.deny_roots or fs.read_only_roots):
+        raise ScopeError(
+            "filesystem.deny_roots and filesystem.read_only_roots are not enforced in a container "
+            "yet, and cannot be used with environment: container"
+        )
     if scope.network.rules and scope.environment != "container":
         raise ScopeError("network.rules requires environment: container")
     config = scope.container
@@ -976,7 +1104,10 @@ def _apply_override(scope: Scope, layer: _Layer) -> Scope:
         cache_mode=layer.cache_mode
         if layer.cache_mode is not None
         else scope.filesystem.cache_mode,
+        read_only_roots=scope.filesystem.read_only_roots,
+        deny_roots=scope.filesystem.deny_roots,
     )
+    fs = _override_paths(fs, layer)
     deny_hosts = tuple(dict.fromkeys((*scope.network.deny_hosts, *layer.deny_hosts)))
     hosts = layer.hosts if layer.hosts is not None else scope.network.hosts
     hosts = tuple(h for h in hosts if not match_host(h, deny_hosts))
@@ -1019,26 +1150,35 @@ def _apply_override(scope: Scope, layer: _Layer) -> Scope:
             governance_verbs=aws.governance_verbs,
         )
 
+    ssh = scope.services.ssh
+    if layer.ssh is not None:
+        ssh = SshScope({**ssh.hosts, **layer.ssh})
+
     return Scope(
         configured=True,
         environment=environment,
         filesystem=fs,
         network=net,
-        services=ServicesScope(github=github, huggingface=huggingface, kubernetes=k8s, aws=aws),
+        services=ServicesScope(
+            github=github, huggingface=huggingface, kubernetes=k8s, aws=aws, ssh=ssh
+        ),
         sources=(*scope.sources, layer.source),
         governance_enforced=scope.governance_enforced,
         container=_override_container(scope.container, layer.container),
     )
 
 
-def _apply_narrow(scope: Scope, layer: _Layer, *, governance: bool) -> Scope:
+def _apply_narrow(scope: Scope, layer: _Layer, *, governance: bool, workspace: str) -> Scope:
     """Strictly intersect/clamp `scope` using `layer` (never widens any permission)."""
     environment = "container" if "container" in (scope.environment, layer.environment) else "local"
 
     read_roots = scope.filesystem.read_roots
     if layer.read_roots is not None:
+        old = scope.filesystem.rules(workspace)
         read_roots = (
-            _intersect_roots(read_roots, layer.read_roots) if read_roots else layer.read_roots
+            _intersect_roots(read_roots, layer.read_roots)
+            if read_roots
+            else tuple(p for p in layer.read_roots if not old.closes(p))
         )
     write_roots = scope.filesystem.write_roots
     if layer.write_roots is not None:
@@ -1048,7 +1188,10 @@ def _apply_narrow(scope: Scope, layer: _Layer, *, governance: bool) -> Scope:
         governance or (cache_mode == "session" and layer.cache_mode == "workspace")
     ):
         cache_mode = layer.cache_mode
-    fs = FilesystemScope(read_roots=read_roots, write_roots=write_roots, cache_mode=cache_mode)
+    fs = replace(
+        scope.filesystem, read_roots=read_roots, write_roots=write_roots, cache_mode=cache_mode
+    )
+    fs = _narrow_paths(fs, layer, workspace)
 
     deny_hosts = tuple(dict.fromkeys((*scope.network.deny_hosts, *layer.deny_hosts)))
     gov_deny = (
@@ -1153,7 +1296,13 @@ def _apply_narrow(scope: Scope, layer: _Layer, *, governance: bool) -> Scope:
         environment=environment,
         filesystem=fs,
         network=net,
-        services=ServicesScope(github=github, huggingface=huggingface, kubernetes=k8s, aws=aws),
+        services=ServicesScope(
+            github=github,
+            huggingface=huggingface,
+            kubernetes=k8s,
+            aws=aws,
+            ssh=_narrow_ssh(scope.services.ssh, layer.ssh),
+        ),
         sources=(*scope.sources, layer.source),
         governance_enforced=scope.governance_enforced or governance,
         container=_narrow_container(scope.container, layer, governance=governance),
@@ -1178,6 +1327,7 @@ def load_scope(
 ) -> Scope:
     """Load the effective scope, applying CLI container settings at the trusted user layer."""
     ws = str(Path(workspace).expanduser())
+    real_ws = os.path.realpath(ws)
     scope = EMPTY_SCOPE
 
     if user_file is not None and user_file.is_file():
@@ -1210,7 +1360,7 @@ def load_scope(
                 workspace_layer = _parse_section(
                     f"workspace:{ws_file}", ws_data, base=Path(ws), allow_schema=True
                 )
-                scope = _apply_narrow(scope, workspace_layer, governance=False)
+                scope = _apply_narrow(scope, workspace_layer, governance=False, workspace=real_ws)
 
     governance_layers = []
     gov_path = governance_file if governance_file is not None else governance_scope_file()
@@ -1225,7 +1375,7 @@ def load_scope(
                 governance_layers.append(matched[1])
 
     for layer in governance_layers:
-        scope = _apply_narrow(scope, layer, governance=True)
+        scope = _apply_narrow(scope, layer, governance=True, workspace=real_ws)
         if layer.read_roots is not None:
             trusted_read_roots = (
                 _intersect_roots(trusted_read_roots, layer.read_roots)
@@ -1818,3 +1968,105 @@ def evaluate_curl_hosts(
                 f"({allowed})",
             )
     return None
+
+
+# Options of `ssh` that only say how the connection looks. Any other can start programs here,
+# open ports or take another way to another machine (`-o ProxyCommand`, `-F`, `-L`, `-J`, `-p`).
+_SSH_FLAGS = frozenset({"-T", "-n", "-q", "-C", "-4", "-6", "-x", "-a"})
+_SSH_SETTINGS = re.compile(r"(BatchMode=yes|ConnectTimeout=\d+)", re.IGNORECASE)
+_SSH_COPIES = frozenset({"scp", "sftp", "rsync"})
+
+
+# What one logs in to a server for, and what no local command needs: not in `commands.yaml`.
+_STATUS_READ = re.compile(
+    r"uptime|nproc|hostname|lscpu|lsblk|free(?: -[bkmgh]+)?"
+    r"|systemctl(?: --no-pager)? (?:status|show|is-active|is-enabled|is-failed|list-units|list-timers)"
+    r"(?: +--(?:no-pager|all|failed|full)| +(?!-)[\w@.:-]+)*"
+    r"|journalctl(?: +--no-pager| +-[bkxe]+| +-[up] +[\w@.:-]+| +-n +\d+"
+    r"| +--(?:since|until|unit|lines)[= ](?:[\w@.:-]+|'[\w :.-]+'|\"[\w :.-]+\"))*",
+    re.ASCII,
+)
+
+
+def is_status_read(command: str) -> bool:
+    return _STATUS_READ.fullmatch(command.strip()) is not None
+
+
+def _ssh_name(word: str) -> str:
+    """The host in `user@host`, `host:path` or `ssh://user@host:22/`."""
+    word = re.sub(r"^(ssh|scp|sftp|rsync)://", "", word, flags=re.IGNORECASE)
+    return re.split(r"[:/]", word.rpartition("@")[2], maxsplit=1)[0].lower()
+
+
+def _parse_ssh_call(words: list[str]) -> tuple[str | None, str, str | None]:
+    """Host, remote command, and why the call cannot be judged, if so."""
+    index = 1
+    while index < len(words) and words[index].startswith("-"):
+        word = words[index]
+        if word == "-o" and index + 1 < len(words) and _SSH_SETTINGS.fullmatch(words[index + 1]):
+            index += 2
+        elif word in _SSH_FLAGS:
+            index += 1
+        else:
+            return None, "", f"the option `{word}` is not covered by the scope"
+    if index >= len(words):
+        return None, "", "no host is given"
+    # `ssh` joins the words with spaces, and the shell over there reads the result.
+    return words[index], " ".join(words[index + 1 :]), None
+
+
+def evaluate_ssh(
+    scope: Scope,
+    part: Part,
+    *,
+    judge: Callable[[str], Effect | None],
+    can_ask: bool,
+    mode_allows_write: bool,
+    direct_safe: bool,
+) -> ScopeMatch | None:
+    """Evaluate `ssh HOST COMMAND` against `scope.services.ssh`. `judge` gives the effect of the
+    remote command, or None if it is more than a plain read or write."""
+    hosts = scope.services.ssh.hosts
+    words = _split_words(part.text)
+    if not hosts or not words or words[0] not in ("ssh", *_SSH_COPIES):
+        return None
+    ask: Literal["ask", "refuse"] = "ask" if can_ask else "refuse"
+    denied = {_ssh_name(h) for h, access in hosts.items() if access == "deny"}
+    host, command, problem = _parse_ssh_call(words) if words[0] == "ssh" else (None, "", None)
+    named = [host] if host is not None else words[1:]
+    if words[0] != "ssh":
+        named = [w for w in named if ":" in w or words[0] == "sftp"]
+    for word in named:
+        if _ssh_name(word) in denied:
+            return ScopeMatch(
+                "refuse",
+                f"`{part.text}` names the host `{_ssh_name(word)}`, which `services.ssh` in "
+                "scope.yaml puts off limits",
+            )
+    if words[0] != "ssh":
+        return None
+    if problem is not None or host not in hosts:
+        why = problem or f"`{host}` is not listed in `services.ssh.hosts`"
+        return ScopeMatch(ask, f"`{part.text}` needs approval: {why}", outside=True)
+    effect = judge(command) if command else None
+    if effect in (Effect.WRITE, Effect.DESTRUCTIVE) and hosts[host] == "read":
+        return ScopeMatch(
+            "refuse",
+            f"`{part.text}` changes something on `{host}`, which `services.ssh` in scope.yaml "
+            "lists as read-only",
+        )
+    allowed = effect == Effect.READ or (
+        effect == Effect.WRITE and hosts[host] == "write" and mode_allows_write
+    )
+    if allowed and direct_safe:
+        return ScopeMatch(
+            "allow",
+            f"`{part.text}` is within the `{hosts[host]}` access to `{host}` in `services.ssh`",
+            outside=True,
+            scoped=True,
+        )
+    return ScopeMatch(
+        ask,
+        f"`{part.text}` runs a command on `{host}` that `services.ssh` does not settle",
+        outside=True,
+    )

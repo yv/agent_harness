@@ -1,0 +1,17 @@
+[package]
+name = "agent-harness-settings"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license = "MIT"
+description = "Sets what Agent Harness may reach, per project"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+scope-file = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

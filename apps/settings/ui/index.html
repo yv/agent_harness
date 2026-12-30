@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Agent Harness Settings</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <aside>
+      <h2>Projects</h2>
+      <nav id="projects" aria-label="Projects"></nav>
+      <button id="add-project" type="button">Add project…</button>
+      <p id="file" title="The file that these settings are written to"></p>
+    </aside>
+    <main>
+      <div id="message" role="alert" hidden></div>
+      <div id="content"></div>
+    </main>
+    <footer id="save-bar" hidden>
+      <span>Unsaved changes. They apply to sessions that start after saving.</span>
+      <button id="revert" type="button">Revert</button>
+      <button id="save" type="button" class="primary">Save</button>
+    </footer>
+    <dialog id="ask">
+      <form method="dialog">
+        <p></p>
+        <menu>
+          <button value="no" autofocus>Cancel</button>
+          <button value="yes" class="danger"></button>
+        </menu>
+      </form>
+    </dialog>
+  </body>
+</html>

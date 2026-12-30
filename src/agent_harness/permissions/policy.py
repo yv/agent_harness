@@ -54,6 +54,7 @@ from agent_harness.permissions.classifier import (
     Tables,
     classify,
     is_git_config,
+    strictest,
 )
 from agent_harness.permissions.credentials import (
     NO_CREDENTIALS,
@@ -64,6 +65,7 @@ from agent_harness.permissions.credentials import (
 )
 from agent_harness.permissions.examples import example_problems
 from agent_harness.permissions.lookups import DiskLook
+from agent_harness.permissions.paths import PathAccess, PathRules
 from agent_harness.permissions.plugins import (
     Plugin,
     merge,
@@ -79,7 +81,9 @@ from agent_harness.permissions.scope import (
     evaluate_curl_hosts,
     evaluate_kubernetes,
     evaluate_remote_service,
+    evaluate_ssh,
     git_origin_repo,
+    is_status_read,
     match_host,
     project_scope_file,
     service_for_program,
@@ -506,6 +510,15 @@ _CONFIGURATION_HINT = (
 )
 
 
+def _only_filters(part: Part) -> bool:
+    """`| head -n 20`: a part that reads what is piped to it, and names no file."""
+    words = part.text.split()
+    return words[0] in ("head", "tail", "wc") and all(
+        re.fullmatch(r"-[a-z]*\d*", w) or (w.isdigit() and words[i] in ("-n", "-c"))
+        for i, w in enumerate(words[1:])
+    )
+
+
 def _hint(part: Part) -> str | None:
     if part.flags & {CONFIGURATION, SETTINGS}:
         return _CONFIGURATION_HINT
@@ -682,6 +695,57 @@ class Gate:
             return ()
         return _both(ws_scope)
 
+    @property
+    def path_rules(self) -> PathRules:
+        """What `scope.yaml` closes on this machine. Does not change what the user approves for a
+        single command outside the sandbox."""
+        return self.scope.filesystem.rules(self.workspace)
+
+    def _check_closed(self, path: str, *, verb: str, write: bool = False) -> Verdict | None:
+        access = self.path_rules.at(path)
+        if access is None or access >= (PathAccess.WRITE if write else PathAccess.READ):
+            return None
+        what = (
+            "is off limits (`filesystem.deny_roots`"
+            if access == PathAccess.NONE
+            else "is read-only (`filesystem.read_only_roots`"
+        )
+        return Verdict(
+            Decision.REFUSE,
+            reason=f"{verb} `{path}` is not allowed: it {what} in scope.yaml). Do not try another "
+            "way. If the task needs it, say so and let the user change the scope",
+        )
+
+    def _judge_remote(self, command: str) -> Effect | None:
+        """The effect of a command on another machine, where no sandbox holds it. None if it runs
+        code, uses the network, shows credentials or is not known."""
+        config = ClassifierConfig(
+            # Over there no directory is the workspace, and the user has opened the host as a whole.
+            workspace="/",
+            home="/nonexistent/home",
+            tables=self.policy.tables,
+        )
+        result = classify(command, "/work", config)
+        if not result.parts or result.flags or result.assigns or _BACKGROUND.search(command):
+            return None
+        effects = []
+        for part in result.parts:
+            if part.effect == Effect.UNKNOWN and is_status_read(part.text):
+                effects.append(Effect.READ)
+                continue
+            effects.append(part.effect)
+            if (
+                part.effect not in (Effect.READ, Effect.WRITE, Effect.DESTRUCTIVE)
+                or part.script
+                or (part.effect == Effect.WRITE and runs_code(part))
+                or part.remote is not None
+                or part.hosts
+                or part.installs
+                or self.policy.access.uses_network(part)
+            ):
+                return None
+        return strictest(*effects)
+
     def _effective_origin_repo(self) -> str | None:
         if self.origin_repo is not None:
             return self.origin_repo
@@ -746,6 +810,13 @@ class Gate:
             return Verdict(
                 Decision.REFUSE,
                 reason='No shell sandbox is available. Request `access: ["outside"]` for one-time approval',
+                classification=self.classify(command),
+            )
+        if self.path_rules and not self.sandboxed and not escape:
+            return Verdict(
+                Decision.REFUSE,
+                reason="scope.yaml closes parts of the disk, and no sandbox is there to enforce it "
+                "for a shell command",
                 classification=self.classify(command),
             )
         result = self.classify(
@@ -1069,6 +1140,28 @@ class Gate:
                     )
                 continue
 
+            match = evaluate_ssh(
+                self.scope,
+                part,
+                judge=self._judge_remote,
+                can_ask=self.can_ask,
+                mode_allows_write=mode_allows_write,
+                direct_safe=line_clean and self.contained and self._is_installed("ssh"),
+            )
+            if match is not None:
+                if match.outcome == "allow":
+                    service_allowed.append(part)
+                    service_reasons.append(match.reason)
+                    continue
+                return Verdict(
+                    Decision.REFUSE if match.outcome == "refuse" else Decision.ASK,
+                    part=part,
+                    reason=match.reason,
+                    classification=result,
+                    asked=(part,),
+                    outside=match.outside,
+                )
+
             # Scoped Kubernetes / AWS commands (not backed by a plugin yet).
             if self.scope.services.kubernetes.configured or self.scope.services.aws.configured:
                 for prog, evaluator in (
@@ -1132,6 +1225,10 @@ class Gate:
                 and all(row.get(k, Decision.REFUSE) == Decision.ALLOW for k in p.rows)
                 for p in others
             )
+            if self.path_rules and brokered_services != service_allowed:
+                # The line runs outside the sandbox, which alone keeps a `cat` from closed files.
+                other_ok = other_ok and all(_only_filters(p) for p in others)
+                other_ok = other_ok and not any(p.remote and p.remote.paths for p in result.parts)
             if other_ok:
                 return Verdict(
                     Decision.ALLOW,
@@ -1518,6 +1615,8 @@ class Gate:
             return None  # as in the shell, which has no more and no less
         absolute = self._absolute(raw)
         real = os.path.realpath(absolute)
+        if closed := self._check_closed(real, verb=verb):
+            return closed
         roots = [self.workspace, *self.scope.filesystem.read_roots]
         if self.private_tmp:
             roots.append(self.private_tmp)
@@ -1539,6 +1638,8 @@ class Gate:
         if "\x00" in path:
             return Verdict(Decision.REFUSE, reason="A native read needs a valid path")
         absolute = self._absolute(path)
+        if closed := self._check_closed(self._real(absolute), verb="reading"):
+            return closed
         rules = self.policy.tables.credentials
         # The name as given, and the file behind a symbolic link.
         names = (absolute, self._real(absolute))
@@ -1667,6 +1768,11 @@ class Gate:
         scope = self._check_writable(real)
         if scope is not None and scope.decision == Decision.REFUSE:
             return scope
+        if itself and not os.path.islink(real) and self.path_rules.limits_below(real):
+            return Verdict(
+                Decision.REFUSE,
+                reason=f"deleting `{real}` is not allowed: scope.yaml closes something in it",
+            )
         rules = self.policy.tables.credentials
         names = (absolute, real)
         credential = any(rules.is_file(p) or p in self.credentials.paths for p in names)
@@ -1768,6 +1874,8 @@ class Gate:
                 if self.writable is not None
                 else f"`{target}` cannot be changed. In the container only {place} and `/tmp` can be",
             )
+        if closed := self._check_closed(target, verb="changing", write=True):
+            return closed
         extra = self.scope.filesystem.write_roots if self.setting is not None else ()
         roots = (*base_roots, *extra)
         if self._matches_paths((target,), tuple(os.path.realpath(root) for root in roots)):

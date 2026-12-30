@@ -36,6 +36,7 @@ from agent_harness.runtime.permissions import PermissionMiddleware
 from agent_harness.runtime.sandbox import companion_services, shell_tmpdir
 from agent_harness.runtime.secrets import CredentialMiddleware
 from agent_harness.runtime.web import web_tools
+from agent_harness.tools import code_search
 from agent_harness.trace import AGENT_KEY, HANDOFF_KEY, MODEL_KEY
 
 SUBMIT_TOOL = "submit_report"
@@ -140,6 +141,17 @@ async def run_subagent(
     `config` with `configurable.thread_id` and the recorder in `callbacks`. `tool_call_id` is
     the call of the orchestrator that this run answers.
     """
+    with code_search.path_rules(ctx.scope.filesystem.rules(ctx.cwd)):
+        return await _run_subagent(ctx, name, task, config, tool_call_id)
+
+
+async def _run_subagent(
+    ctx: HarnessContext,
+    name: str,
+    task: BaseModel,
+    config: dict[str, Any] | None,
+    tool_call_id: str | None,
+) -> SubagentResult:
     spec = ctx.bundle.subagents[name]
     impl = IMPLS[name]
     expected = CONTRACTS[spec.input]

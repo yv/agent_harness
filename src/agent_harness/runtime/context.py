@@ -152,6 +152,7 @@ def session_sandbox(
         scope_read_roots=scope.filesystem.read_roots,
         read_roots=inventory.read_roots,
         dropped_path=inventory.dropped_path,
+        path_rules=scope.filesystem.rules(cwd),
     )
 
 

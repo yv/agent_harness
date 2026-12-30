@@ -35,6 +35,7 @@ from deepagents.backends.protocol import ExecuteResponse
 from agent_harness.permissions import CREDENTIALS, LOCAL_CURL, NETWORK, default_tables
 from agent_harness.permissions.access import describe_access
 from agent_harness.permissions.credentials import WorkspaceDiscovery
+from agent_harness.permissions.paths import NO_PATH_RULES, PathAccess, PathRules, is_below
 from agent_harness.permissions.registries import Reach, SettingsError
 from agent_harness.permissions.zones import only_ignored
 from agent_harness.runtime import forwarder
@@ -224,6 +225,8 @@ class Limits:
     cache_dir: str = ""
     # Files and directories outside the workspace that can be written, for a step of the harness.
     stores: tuple[str, ...] = ()
+    # What `scope.yaml` closes in the workspace and the roots, or opens again inside of that.
+    path_rules: PathRules = NO_PATH_RULES
     # With `bwrap`: a directory that takes the changes to the workspace in place of it.
     overlay: str = ""
 
@@ -418,6 +421,34 @@ class Seatbelt:
     def _quoted(path: str) -> str:
         return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
+    def _path_rules(self, limits: Limits, logged: str = "") -> list[str]:
+        """The parts with less access, and those open again inside of them, from the outside in:
+        the last rule that matches decides."""
+        lines = []
+        end = f" {logged})" if logged else ")"
+        for path, access in limits.path_rules.exceptions:
+            place = f"(subpath {self._quoted(path)})"
+            if access == PathAccess.NONE:
+                # Metadata stays visible. A link would give the file a second name.
+                lines.append(f"(deny file-read-data file-read-xattr {place}{end}")
+                lines.append(f"(deny file-write* file-link {place}{end}")
+                continue
+            # A deny of a named operation outlasts a later `file-read*`, so name them here too.
+            lines.append(f"(allow file-read* file-read-data file-read-xattr {place})")
+            if access == PathAccess.READ:
+                lines.append(f"(deny file-write* file-link {place}{end}")
+                continue
+            for root in limits.writable:
+                if is_below(path, root):
+                    lines.append(f"(allow file-write* file-link {place})")
+                elif is_below(root, path):
+                    lines.append(f"(allow file-write* file-link (subpath {self._quoted(root)}))")
+        fixed = (*limits.path_rules.parents, *(p for p, _ in limits.path_rules.exceptions))
+        if fixed:
+            places = " ".join(f"(literal {self._quoted(p)})" for p in dict.fromkeys(fixed))
+            lines.append(f"(deny file-write-unlink {places}{end}")
+        return lines
+
     def _prepared(self, limits: Limits) -> list[str]:
         """A route is for one command: another that runs at the same time cannot take it."""
         lines = []
@@ -526,6 +557,7 @@ class Seatbelt:
             '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
             '(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))',
             *_HERE_DOCUMENTS,
+            *self._path_rules(limits),
             *rule("deny file-write*", "subpath", limits.read_only),
             # Metadata stays visible, so `ls -l` and `test -f` work.
             *rule("deny file-read-data", "literal", hidden),
@@ -686,6 +718,7 @@ class Seatbelt:
                 '(allow file-write* (regex #"^/dev/(fd/|stdout$|stderr$)"))',
                 *_HERE_DOCUMENTS,
                 *(self._check_rules() if check else []),
+                *self._path_rules(replace(limits, read_only_workspace=True), logged),
                 *self._prepared(limits),
                 *(
                     [f"(deny file-read-data file-write* file-link {hidden} {logged})"]
@@ -789,10 +822,15 @@ class Bubblewrap:
                     out += ["--bind", extra, extra]
             if limits.cache_dir and os.path.exists(limits.cache_dir):
                 out += ["--bind", limits.cache_dir, limits.cache_dir]
+        # From here on, what is mounted over a path that `scope.yaml` closes would open it again.
+        rules = limits.path_rules
+        out += self._path_mounts(closed)
         for path in limits.stores:
-            if os.path.exists(path):
+            if os.path.exists(path) and not rules.closes(path):
                 out += ["--bind", path, path]
         for path in () if limits.read_only_workspace else limits.only or ():
+            if rules.at(path) in (PathAccess.NONE, PathAccess.READ):
+                continue
             directory, name = os.path.split(path)
             if name == "__pycache__" and any(Path(directory).glob("*.py")):
                 # Python makes it anyway, and `py_compile` fails if it cannot.
@@ -801,8 +839,12 @@ class Bubblewrap:
                 out += ["--bind", path, path]
         # A pinned path is written in place, and with an overlay nothing is.
         for path in () if limits.read_only_workspace or limits.overlay else limits.pinned:
+            if rules.at(path) in (PathAccess.NONE, PathAccess.READ):
+                continue
             out += ["--bind", path, path]  # a mount point cannot be moved
         for path in limits.read_only:
+            if rules.at(path) in (PathAccess.NONE, PathAccess.READ):
+                continue
             if os.path.exists(path):
                 out += ["--ro-bind", path, path]
             elif path == f"{limits.workspace}/.git/hooks":
@@ -811,18 +853,48 @@ class Bubblewrap:
         hidden = [p for p in limits.unreadable if p not in readable]
         for path in (*hidden, *limits.sockets):
             # A mount point has to exist; what is not there cannot be read either.
-            if os.path.exists(path):
+            if os.path.exists(path) and not rules.closes(path):
                 out += ["--ro-bind", self.denied_file, path]
         if limits.prepared:
             out += ["--tmpfs", limits.prepared]
         if limits.own_prepared:
             out += ["--ro-bind", limits.own_prepared, limits.own_prepared]
         for path in limits.logins:
+            if rules.closes(path):
+                continue
             if os.path.isdir(path):
                 out += ["--tmpfs", path]
             elif os.path.exists(path):
                 out += ["--ro-bind", self.denied_file, path]
         return [*out, "--chdir", limits.workspace]
+
+    def _path_mounts(self, closed: bool) -> list[str]:
+        """Mounts for the parts with less access, and for those open again inside of them, from the
+        outside in. `closed`: nothing in the workspace can be written."""
+        limits = self.limits
+        writable = not closed and not limits.overlay
+        places = dict(limits.path_rules.exceptions)
+        if writable:
+            for path in limits.path_rules.parents:  # a mount point cannot be moved
+                if limits.path_rules.at(path) == PathAccess.WRITE:
+                    places.setdefault(path, PathAccess.WRITE)
+        out: list[str] = []
+        empty = []
+        for path, access in sorted(places.items(), key=lambda p: p[0].count("/")):
+            if not os.path.exists(path):
+                continue
+            if access == PathAccess.WRITE:
+                out += ["--bind" if writable else "--ro-bind", path, path]
+            elif access == PathAccess.READ:
+                out += ["--ro-bind", path, path]
+            elif os.path.isdir(path):
+                out += ["--tmpfs", path]
+                empty.append(path)
+            else:
+                out += ["--ro-bind", self.denied_file, path]
+        for path in empty:
+            out += ["--remount-ro", path]
+        return out
 
     def wrap(
         self,
@@ -1049,6 +1121,7 @@ def make_sandbox(
     scope_read_roots: tuple[str, ...] = (),
     read_roots: tuple[str, ...] | None = None,
     dropped_path: tuple[str, ...] = (),
+    path_rules: PathRules = NO_PATH_RULES,
 ) -> Sandbox | None:
     """A sandbox for commands in `workspace`, or None if this machine has none that works.
 
@@ -1133,6 +1206,7 @@ def make_sandbox(
         prepared=prepared,
         extra_writable=resolved_extra,
         cache_dir=resolved_cache,
+        path_rules=path_rules,
     )
     denied = _denied_file(root)
     if kind is Bubblewrap:
@@ -1780,6 +1854,10 @@ class SandboxedShellBackend(NativeFiles):
                 )
             )
         )
+        if limits.path_rules.exceptions:
+            what = {PathAccess.NONE: "off limits", PathAccess.READ: "read-only"}
+            named = [f"`{p}` is {what[a]}" for p, a in limits.path_rules.exceptions if a in what]
+            note += f" In the user's scope.yaml {', '.join(named[:12])}; do not work around that."
         if closed:
             note += " Host login directories are hidden."
         if not network and re.search(_HUB_OFFLINE, response.output):

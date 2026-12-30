@@ -10,6 +10,7 @@ From the checkout, run `uv sync` and `uv run pytest`. The built-in tests use scr
 | `src/agent_harness/permissions/` and `plugins/` | Scope, classification, permission policy, and CLI plugin declarations. |
 | `src/agent_harness/tools/` and `capabilities/` | Code and web search, skills, and MCP integration. |
 | `src/agent_harness/trace/` and `eval/` | Session records, trace commands, and benchmark runner. |
+| `apps/settings/` | Settings window for `scope.yaml` (Tauri). Its README covers building and tests. |
 | `SPEC.md` and `proposals/` | Design specification and proposal decisions. See `proposals/README.md` for conventions. |
 
 To validate proposals, run `uv run python scripts/proposals_board.py --check`. The `--serve` option launches the proposals board on `127.0.0.1:8765`. Use `--html PATH` for a standalone board.

@@ -36,7 +36,7 @@ The response prints in the terminal. Local shell isolation uses Seatbelt on MacO
 
 ## Documentation
 
-- [Choose a permission mode](docs/access/modes.md) and [set project scope](docs/access/scope.md)
+- [Choose a permission mode](docs/access/modes.md) and [set project scope](docs/access/scope.md), also with a [settings window](apps/settings/README.md)
 - [Run in a container](docs/access/containers.md)
 - [Documentation index](docs/index.md) and [development guide](docs/contribute/development.md)
 - [Design specification](SPEC.md) and [MIT license](LICENSE)

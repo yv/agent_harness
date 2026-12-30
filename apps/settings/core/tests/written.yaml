@@ -1,0 +1,18 @@
+schema: 1
+projects:
+  ~/src/app:
+    filesystem:
+      read_roots:
+        - ~/src/lib
+      write_roots:
+        - ~/src/app/private/notes
+        - ~/src/lib/docs
+      read_only_roots:
+        - ~/src/app/vendor
+      deny_roots:
+        - ~/src/app/private
+    services:
+      ssh:
+        hosts:
+          build-box: read
+          deploy@web: write

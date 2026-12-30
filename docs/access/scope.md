@@ -24,6 +24,57 @@ projects:
 
 Restart or open a session and check the effective scope. Try asking the agent to read a non-sensitive file in the shared directory. A read root gives the agent access to the directory tree, subject to credential protection. For a single local file outside scope, an interactive native read may offer a one-time approval.
 
+## Close parts of a project
+
+The workspace is writable unless you say otherwise. `deny_roots` closes a file or directory entirely, and `read_only_roots` lets the agent read it without changing it. The closest entry to a path decides, so a writable directory can sit inside a closed one.
+
+```yaml
+schema: 1
+projects:
+  /path/to/project:
+    filesystem:
+      deny_roots: [/path/to/project/private]
+      write_roots: [/path/to/project/private/notes]
+      read_only_roots: [/path/to/project/vendor]
+```
+
+- If the same path is in several lists, `deny_roots` wins, then `read_only_roots`, then `write_roots`.
+- `read_only_roots` gives no access of its own. Outside the workspace, use `read_roots`.
+- In a `projects` entry, `read_roots` and `write_roots` replace the general lists. The two closing lists add to the general ones, except for a path that the entry itself names.
+- A checkout or governance scope file can close more, but cannot open what your file closes.
+
+The file tools and the local sandbox enforce these entries. A command that you approve to run outside the sandbox is not held by them. Without a working sandbox, shell commands are refused while a part is closed. Container sessions do not support closed parts yet and refuse to start with them.
+
+## Name SSH hosts
+
+By default the agent asks before every `ssh` command. Name a host to decide in advance:
+
+```yaml
+schema: 1
+projects:
+  /path/to/project:
+    services:
+      ssh:
+        hosts:
+          build-box: read
+          prod-db: deny
+```
+
+With `read`, remote commands that only read run without a question, and known changes are refused. With `write`, simple changes also run if the permission mode allows edits. With `deny`, the host is refused, also for `scp`, `sftp`, and `rsync`. The agent asks about anything else, including hosts that are not listed. The name has to match the command: `deploy@web` and `web` are separate entries, though `deny` for `web` also covers `deploy@web`.
+
+This classification reads the remote command and nothing enforces it on the server. Use an account with limited rights where a mistake would matter.
+
+## Use the settings window
+
+`apps/settings` is a small desktop app that edits these settings in your user scope file. Add a project folder, then set each part in the tree to off limits (red), read only (blue), or writable (green). You can add folders elsewhere and SSH hosts below the tree. It writes the file when you choose **Save** and keeps your comments and other settings. With a Rust toolchain:
+
+```sh
+cd apps/settings
+cargo run -p agent-harness-settings
+```
+
+New sessions use the saved file.
+
 ## Scope a service and narrow it in a checkout
 
 For example, configure GitHub reads for two repositories in the user scope. The repository names below are placeholders.

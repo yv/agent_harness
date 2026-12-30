@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -18,6 +20,13 @@ from ast_grep_py import SgRoot
 from langchain_core.tools import BaseTool, StructuredTool
 
 from agent_harness.permissions import default_tables
+from agent_harness.permissions.paths import (
+    NO_PATH_RULES,
+    PathAccess,
+    PathRules,
+    is_below,
+    real_path,
+)
 
 MAX_RESULTS = 40
 MAX_SPAN_LINES = 200
@@ -125,10 +134,52 @@ class Definition:
     qualified: str
 
 
+# What `scope.yaml` closes, for the run of a subagent.
+_PATH_RULES: ContextVar[PathRules] = ContextVar("code_search_path_rules", default=NO_PATH_RULES)
+
+
+@contextmanager
+def path_rules(rules: PathRules) -> Iterator[None]:
+    token = _PATH_RULES.set(rules)
+    try:
+        yield
+    finally:
+        _PATH_RULES.reset(token)
+
+
+def _is_open(path: Path) -> bool:
+    return not _PATH_RULES.get().closes(str(path))
+
+
+def _open_lines(root: Path, lines: list[str]) -> list[str]:
+    """The lines of ripgrep, `path` or `path:number:text`, that are not from closed places."""
+    rules = _PATH_RULES.get().rules
+    if all(access != PathAccess.NONE for _, access in rules):
+        return lines
+    top = real_path(str(root))
+    # A name may contain a colon, so the line is compared with the rules and not taken apart.
+    named = [(f"{path[len(top) :].strip('/')}", a) for path, a in rules if is_below(path, top)]
+    out = []
+    for line in lines:
+        access = None
+        for name, found in named:
+            if not name or line == name or line.startswith((f"{name}/", f"{name}:")):
+                access = found
+        if access != PathAccess.NONE:
+            out.append(line)
+    return out
+
+
 def _resolve(root: Path, path: str) -> Path:
     candidate = (root / path.lstrip("/")).resolve()
     if candidate != root and root not in candidate.parents:
         raise ToolInputError(f"'{path}' is outside the workspace")
+    if _PATH_RULES.get():
+        # As the disk spells it, so that what is found below compares with the rules.
+        top = Path(real_path(str(root)))
+        candidate = root / Path(real_path(str(candidate))).relative_to(top)
+    if not _is_open(candidate):
+        raise ToolInputError(f"'{path}' is off limits by scope.yaml")
     return candidate
 
 
@@ -143,6 +194,8 @@ def _is_credential(path: Path) -> bool:
 def _source(path: Path) -> str:
     if _is_credential(path):
         raise ToolInputError(f"{path.name} is a credential file and cannot be read")
+    if not _is_open(path):
+        raise ToolInputError(f"{path.name} is off limits by scope.yaml")
     if not path.is_file():
         raise ToolInputError(f"no such file: {path.name}")
     if path.stat().st_size > MAX_FILE_BYTES:
@@ -213,7 +266,8 @@ def _rg(root: Path, args: list[str]) -> list[str]:
     )
     if proc.returncode not in (0, 1):
         raise ToolInputError(proc.stderr.strip()[:400] or "ripgrep failed")
-    return [line.removeprefix("./") for line in proc.stdout.splitlines() if line]
+    lines = [line.removeprefix("./") for line in proc.stdout.splitlines() if line]
+    return _open_lines(root, lines)
 
 
 def _rg_content(root: Path, base: Path, args: list[str]) -> list[str]:
@@ -537,10 +591,12 @@ def make_code_tools(
     Descriptions come from the bundle. `on_spans` receives the line spans each call showed.
     """
     root = Path(workspace).resolve()
+    rules = _PATH_RULES.get()
 
     def guarded(fn, *args) -> str:
         try:
-            output = fn(root, *args)
+            with path_rules(rules):
+                output = fn(root, *args)
         except ToolInputError as exc:
             return f"Error: {exc}"
         except subprocess.TimeoutExpired:

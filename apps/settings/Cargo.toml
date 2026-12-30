@@ -1,0 +1,11 @@
+[workspace]
+members = ["core", "src-tauri"]
+resolver = "3"
+
+# Keeps `cargo update` to dependencies that this version can build.
+[workspace.package]
+rust-version = "1.93"
+
+[profile.release]
+strip = true
+lto = "thin"
