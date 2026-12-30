@@ -5,3 +5,4 @@ __pycache__/
 experiments/
 .pytest_cache/
 .ruff_cache/
+/docs/_build/
