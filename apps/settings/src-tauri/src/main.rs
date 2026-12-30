@@ -1,0 +1,68 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::Path;
+
+use scope_file::{Listing, Overview, Places, Project, ScopeFile};
+use tauri::State;
+
+// Commands without `async` run on the main thread, one after the other, so two changes cannot mix.
+
+#[tauri::command]
+fn overview(file: State<'_, ScopeFile>) -> Result<Overview, String> {
+    file.overview()
+}
+
+#[tauri::command]
+fn add_project(file: State<'_, ScopeFile>, folder: &str) -> Result<String, String> {
+    file.add(Path::new(folder))
+}
+
+#[tauri::command]
+fn remove_project(file: State<'_, ScopeFile>, key: &str, version: &str) -> Result<(), String> {
+    file.remove(key, version)
+}
+
+#[tauri::command]
+fn save_project(file: State<'_, ScopeFile>, project: Project, version: &str) -> Result<(), String> {
+    file.save(&project, version)
+}
+
+/// The real path of a chosen folder, as the rules name it.
+#[tauri::command]
+fn real_folder(folder: &str) -> Result<String, String> {
+    scope_file::real_folder(Path::new(folder))
+}
+
+#[tauri::command]
+fn list_dir(path: &str) -> Result<Listing, String> {
+    scope_file::list_dir(Path::new(path))
+}
+
+#[tauri::command]
+fn home(file: State<'_, ScopeFile>) -> String {
+    file.places().home.display().to_string()
+}
+
+#[tauri::command]
+fn known_hosts(file: State<'_, ScopeFile>) -> Vec<String> {
+    scope_file::ssh_config_hosts(&file.places().home)
+}
+
+fn main() {
+    let places = Places::of_user().expect("the home directory is needed to find scope.yaml");
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(ScopeFile::new(places))
+        .invoke_handler(tauri::generate_handler![
+            overview,
+            add_project,
+            remove_project,
+            save_project,
+            real_folder,
+            list_dir,
+            home,
+            known_hosts
+        ])
+        .run(tauri::generate_context!())
+        .expect("the window could not be opened");
+}
