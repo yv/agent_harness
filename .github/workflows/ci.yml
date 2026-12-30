@@ -33,5 +33,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends ripgrep
           fi
       - name: Test
-        # Bubblewrap replaces /tmp, so test workspaces need a separate location.
-        run: uv run --locked pytest -ra --basetemp "$RUNNER_TEMP/pytest"
+        # Bubblewrap replaces /tmp, and toolchain fixtures need paths outside the runner's home.
+        run: |
+          test_root=$(mktemp -d /var/tmp/agent-harness-pytest.XXXXXX)
+          uv run --locked pytest -ra --basetemp "$test_root/workspaces"

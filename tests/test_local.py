@@ -163,14 +163,14 @@ def test_the_ports_that_a_line_names(command, ports):
     assert local_ports(gate.classify(command)) == ports
 
 
-def run(workspace, command, **options):
+def run(workspace, command, *, expected_decision=Decision.ALLOW, **options):
     """Run a command as a session in `accept_edits` does, with what the policy decides."""
     sandbox = make_sandbox(workspace)
     gate = default_policy().orchestrator_gate(
         "accept_edits", workspace, contained=True, unsandboxed=sandbox.unsandboxed
     )
     verdict = gate.check(command)
-    assert verdict.decision == Decision.ALLOW, verdict.reason
+    assert verdict.decision == expected_decision, verdict.reason
     access = PermissionMiddleware(gate, asked=True)._access(verdict)
     shell = SandboxedShellBackend(root_dir=workspace, sandbox=sandbox, inherit_env=True, **options)
     with shell_access(access):
@@ -223,8 +223,10 @@ def test_a_server_that_the_line_starts_is_the_one_it_asks(tmp_path):
 
 
 @own_loopback
-def test_with_an_old_curl_it_runs_outside_as_before(tmp_path, port, monkeypatch):
+def test_with_an_old_curl_it_asks_to_run_outside(tmp_path, port, monkeypatch):
     monkeypatch.setattr("agent_harness.runtime.sandbox.curl_takes_socket", lambda *_: False)
-    access, done, sandbox = run(tmp_path, f"curl -sS http://localhost:{port}/a")
+    access, done, sandbox = run(
+        tmp_path, f"curl -sS http://localhost:{port}/a", expected_decision=Decision.ASK
+    )
     assert "curl localhost" in sandbox.unsandboxed
     assert access.outside and re.search("got /a", done.output)
