@@ -330,7 +330,7 @@ function page(project) {
   ].filter(Boolean);
 }
 
-const TABS = [["permissions", "Permissions"], ["chat", "Chat"], ["services", "Services"]];
+const TABS = [["chat", "Chat"], ["permissions", "Permissions"], ["services", "Services"]];
 if (!TABS.some(([id]) => id === state.tab)) state.tab = "permissions";
 
 function showTab(tab) {
@@ -469,7 +469,7 @@ $("revert").addEventListener("click", () => {
   render();
 });
 document.addEventListener("keydown", (event) => {
-  const tab = { "1": "permissions", "2": "chat", "3": "services" }[event.key];
+  const tab = TABS.find((_, index) => event.key === String(index + 1))?.[0];
   if ((event.metaKey || event.ctrlKey) && tab && current()) {
     event.preventDefault();
     showTab(tab);
