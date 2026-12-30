@@ -59,6 +59,7 @@ from agent_harness.permissions.shell_text import (
     hidden_substitutions,
     with_exact_heredocs,
     with_redirects_first,
+    with_separate_lines,
     without_continuations,
 )
 from agent_harness.permissions.zones import EphemeralNames, Zones
@@ -890,7 +891,7 @@ class _Walker:
         self, command: str, root: SgNode, before: _State, st: _State, parts: list[Part]
     ) -> None:
         """Add what the shell runs and the tree does not show (`shell_text.py`)."""
-        for change in (without_continuations, with_exact_heredocs):
+        for change in (with_separate_lines, without_continuations, with_exact_heredocs):
             text = change(command, root)
             if text != command:
                 parts += self._inner(text, before)

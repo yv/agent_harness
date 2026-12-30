@@ -111,6 +111,27 @@ def without_continuations(command: str, root: SgNode) -> str:
     return "".join(out)
 
 
+def with_separate_lines(command: str, root: SgNode) -> str:
+    """The command with its lines kept apart where the shell keeps them apart."""
+    if "\n\\" not in command:
+        return command
+    seen = _Map.of(root)
+    openers = sorted(seen.seen)
+    out: list[str] = []
+    i = 0
+    while i < len(command):
+        out.append(command[i])
+        i += 1
+        if out[-1] != "\n" or not command.startswith("\\", i) or _escaped(command, i - 1):
+            continue
+        if seen.is_literal(i) or seen.is_quoted(i, openers):
+            continue
+        while command.startswith("\\\n", i):
+            i += 2
+        out.append(" ")
+    return "".join(out)
+
+
 def with_exact_heredocs(command: str, root: SgNode) -> str:
     """The command with every line changed that the grammar takes for the end of a here-document
     and the shell does not: `EOF` with a blank, a `;` or a carriage return next to it. The tabs
