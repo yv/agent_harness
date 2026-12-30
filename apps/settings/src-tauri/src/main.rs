@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat;
+
 use std::path::Path;
 
 use scope_file::{Listing, Overview, Places, Project, ScopeFile};
@@ -53,6 +55,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(ScopeFile::new(places))
+        .manage(chat::Chats::default())
         .invoke_handler(tauri::generate_handler![
             overview,
             add_project,
@@ -61,7 +64,14 @@ fn main() {
             real_folder,
             list_dir,
             home,
-            known_hosts
+            known_hosts,
+            chat::chat_start,
+            chat::chat_prompt,
+            chat::chat_answer,
+            chat::chat_cancel,
+            chat::chat_mode,
+            chat::chat_profile,
+            chat::chat_stop
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

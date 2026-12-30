@@ -1,0 +1,17 @@
+[package]
+name = "harness-chat"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license = "MIT"
+description = "A chat with the Agent Harness ACP server, through the ACP client of SAME (vendored)"
+
+[dependencies]
+same-acp = { path = "../vendor/same-acp" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

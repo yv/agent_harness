@@ -8,7 +8,8 @@ related: [zones_concept.md, shell_permissions_concept.md]
 ---
 # Settings window for project scope
 
-Status: written and built on 2026-12-30; waits for the user's review. The window was used end to end on Linux. On macOS
+Status: written and built on 2026-12-30. The window and the harness changes are merged (#47). A chat pane through
+SAME's ACP client was added the same day and waits for review; it was used end to end on Linux with scripted models. On macOS
 the sandbox rules pass their tests and the app builds and starts, but nobody has used the window there yet. Closed parts are not enforced in container sessions; those refuse to start with them.
 
 ## Problem
@@ -22,7 +23,7 @@ What the agent may reach is written by hand in `~/.config/agent-harness/scope.ya
 
 `scope.yaml` could not say most of this: it had extra readable and writable roots outside the workspace, but no way to close a part of a project, and nothing for SSH.
 
-## Closed parts and SSH hosts in the harness [review]
+## Closed parts and SSH hosts in the harness [done]
 
 `filesystem.deny_roots` and `filesystem.read_only_roots`: the closest entry to a path decides, and on the same path the stricter one. `services.ssh.hosts` maps a host to
 `deny`, `read` or `write`. The full rules are in `docs/access/scope.md`. Enforced by the file tools, the search tools, the sandbox (Seatbelt and Bubblewrap) and the
@@ -35,7 +36,7 @@ subagents, which get the same rules.
 
 Tests: `tests/test_path_rules.py`.
 
-## The window [review]
+## The window [done]
 
 `apps/settings`: Tauri 2, a page without a build step, and a Rust crate that reads and edits the file and can be tested without a window.
 
@@ -47,6 +48,29 @@ Tests: `tests/test_path_rules.py`.
 Checked on Linux: the window through a WebDriver (add a project with the real folder dialog, set lights, add a folder and hosts, save, conflict, reload, remove), and
 random files and saves compared with what the harness reads from them. About 1.5 % of the random saves, on contradictory files made for this purpose, are refused with a
 message; none was written wrongly.
+
+## Chat pane [review]
+
+The user asked on 2026-12-30 for a chat pane in the window, built on `same-acp`, the ACP client of [SAME](https://github.com/xsota/same),
+talking to `harness acp`. Limits are acceptable as long as nothing important is blocked.
+
+- The **Chat** button opens a pane beside the settings. Per project, one agent is started with a command (`harness acp` by default, kept
+  in the window) in the project's folder. It reads the saved `scope.yaml`; after a save, the pane offers to restart it.
+- Shown: the reply as it streams, thoughts, tool calls with status and arguments, the plan, context use and cost, and the agent's
+  stderr as a log. Questions get their options as buttons. Mode and model profile can be changed; a turn can be stopped.
+- `apps/settings/chat` turns SAME's events into what the page shows. Its test drives the real ACP server with scripted models
+  (`chat/tests/scripted_agent.py`): a question approved and rejected, `auto`, a profile change.
+
+`same-acp` is not on crates.io, and it offered the agent the client's file writes and terminal, which would run outside the harness's
+sandbox; the harness never calls them, but nothing enforced that. So it is vendored (`apps/settings/vendor/same-acp`, MIT OR Apache-2.0)
+with one change, decided by the user: `spawn_permissions_only` offers no `fs/*` or `terminal/*` methods and refuses them.
+
+Limits that stay:
+
+- [ ] [open] `same-acp` keeps a tool call's title, status and arguments, not its text or diff content: diffs show only in questions.
+- [ ] [open] Prompts are text only; no images or attached files.
+- [ ] [open] Subagents show as tool calls in the main chat, not as their own threads (the harness's `subagents` capability is not offered).
+- [ ] [open] Sessions are not reopened after the window closes, though the harness can load them.
 
 ## Run it on macOS [doing]
 
