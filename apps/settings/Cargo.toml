@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "src-tauri"]
+members = ["core", "chat", "src-tauri", "vendor/same-acp"]
 resolver = "3"
 
 # Keeps `cargo update` to dependencies that this version can build.

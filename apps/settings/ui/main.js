@@ -9,6 +9,7 @@ import {
   withHost,
   withoutRoot,
 } from "./access.js";
+import * as chat from "./chat.js";
 
 const { invoke } = window.__TAURI__.core;
 const { open: chooseFolder } = window.__TAURI__.dialog;
@@ -24,6 +25,7 @@ const state = {
   open: new Map(), // key -> the paths that are expanded
   listings: new Map(), // path -> what is in it, or an error
   knownHosts: [],
+  chatOpen: localStorage.getItem("chatOpen") === "yes",
 };
 
 /** An element with properties and children. Text is always set as text. */
@@ -283,6 +285,14 @@ function page(project) {
   return [
     h("header", {},
       h("div", {}, h("h1", {}, baseName(project.path)), h("p", { class: "path" }, short(project.path))),
+      h("button", {
+        type: "button", id: "toggle-chat", "aria-pressed": String(state.chatOpen),
+        onclick: () => {
+          state.chatOpen = !state.chatOpen;
+          localStorage.setItem("chatOpen", state.chatOpen ? "yes" : "no");
+          render();
+        },
+      }, "Chat"),
       h("button", { type: "button", id: "remove-project", onclick: () => removeProject(project) }, "Remove project")),
     project.container
       ? h("p", { class: "note" }, "Sessions of this project run in a container. Off-limits and read-only parts are not enforced there yet, so they cannot be saved for it.")
@@ -317,6 +327,7 @@ function render() {
           h("p", {}, "Add the folder of a project. Then set for each part of it whether it is off limits, read only or writable."))]),
   );
   $("save-bar").hidden = !state.drafts.has(state.key);
+  chat.draw();
   if ($("host")) $("host").value = typed;
   if (focus) {
     const [name, value, type] = focus;
@@ -363,6 +374,7 @@ async function removeProject(project) {
   if (!(await ask(question, "Remove"))) return;
   await attempt(async () => {
     await invoke("remove_project", { key: project.key, version: state.overview.version });
+    await invoke("chat_stop", { project: project.key });
     state.drafts.delete(project.key);
     state.open.delete(project.key);
     await refresh();
@@ -391,6 +403,7 @@ async function save() {
     await invoke("save_project", { project, version: state.overview.version });
     state.drafts.delete(project.key);
     await refresh();
+    chat.scopeSaved(project.key);
   }, { name: "Reload", run: reload });
   render();
 }
@@ -425,6 +438,13 @@ appWindow.onCloseRequested(async (event) => {
   if (await ask("Close without saving your changes?", "Close without saving")) appWindow.destroy();
 });
 
+await chat.setUp({
+  invoke,
+  short,
+  project: () => saved(state.key),
+  open: () => state.chatOpen,
+  unsaved: (key) => state.drafts.has(key),
+});
 state.home = await invoke("home");
 state.knownHosts = await invoke("known_hosts");
 await attempt(refresh, { name: "Reload", run: reload });

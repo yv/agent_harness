@@ -4,6 +4,12 @@ A window for the part of `~/.config/agent-harness/scope.yaml` that says what the
 off limits (red), read only (blue) or writable (green), for the parts of the project, for folders elsewhere and
 for SSH hosts. What the settings mean is described in [Set project scope](../../docs/access/scope.md).
 
+**Chat** opens a pane beside the settings, with an agent that runs in the project's folder. It is started with
+`harness acp` by default; if `harness` is not on your `PATH`, give for example
+`uv run --project ~/sources/agent_harness harness acp`. The agent reads `scope.yaml` when it starts, so after a save
+the pane offers to restart it. Replies, tool calls, the plan and questions are shown; images, tool output diffs and
+reopening old sessions are not.
+
 ## Run and build
 
 Needs Rust 1.93 or newer and the [system packages of Tauri 2](https://v2.tauri.app/start/prerequisites/)
@@ -21,8 +27,10 @@ The app is not signed. The file is `$XDG_CONFIG_HOME/agent-harness/scope.yaml` i
 | Path | What it does |
 | --- | --- |
 | `core/` | Reads and edits `scope.yaml` with the rules of `src/agent_harness/permissions/paths.py`. No window needed. |
+| `chat/` | The chat with `harness acp`, through SAME's ACP client. |
+| `vendor/same-acp/` | That client, vendored with one change: the agent gets no client file or terminal methods. See `vendor/README.md`. |
 | `src-tauri/` | The commands that the page calls, and the folder dialog. |
-| `ui/` | The page. `access.js` holds what a light means, `main.js` draws it. |
+| `ui/` | The page. `access.js` holds what a light means, `main.js` draws it; `transcript.js` and `chat.js` do the same for the chat. |
 
 - Changes are written on Save. If the file changed since it was read, nothing is written and the page offers to reload.
 - Only the lines of the project are edited, so comments and other settings stay. The result is parsed again before
@@ -32,7 +40,7 @@ The app is not signed. The file is `$XDG_CONFIG_HOME/agent-harness/scope.yaml` i
 ## Tests
 
 ```sh
-cargo test                       # reading and writing the file
+cargo test                       # the file, the chat (against the harness with scripted models), same-acp
 node --test test/*.mjs           # what a click on a light changes
 uv run pytest ../../tests/test_settings_app.py ../../tests/test_path_rules.py    # what the harness makes of it
 ```
