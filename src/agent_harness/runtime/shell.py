@@ -20,12 +20,17 @@ def shell_backend(ctx: HarnessContext) -> LocalShellBackend:
     if ctx.path:
         env["PATH"] = ctx.path
     options: dict[str, Any] = {"root_dir": str(ctx.cwd), "virtual_mode": False, "env": env}
+    path_rules = ctx.scope.filesystem.rules(ctx.cwd)
     if ctx.sandbox is None:
-        return PlainShellBackend(**options)
+        return PlainShellBackend(**options, path_rules=path_rules)
     if isinstance(ctx.sandbox, ContainerBackend):
         return ContainerShellBackend(
             **options, sandbox=ctx.sandbox, discover=ctx.discover_credentials
         )
     return SandboxedShellBackend(
-        **options, sandbox=ctx.sandbox, registries=ctx.registries, discover=ctx.discover_credentials
+        **options,
+        path_rules=path_rules,
+        sandbox=ctx.sandbox,
+        registries=ctx.registries,
+        discover=ctx.discover_credentials,
     )

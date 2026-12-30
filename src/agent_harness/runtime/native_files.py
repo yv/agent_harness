@@ -8,11 +8,24 @@ import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
+from typing import Any
 
 from deepagents.backends import LocalShellBackend
-from deepagents.backends.protocol import DeleteResult, EditResult, WriteResult
+from deepagents.backends.protocol import (
+    DeleteResult,
+    EditResult,
+    GlobResult,
+    GrepResult,
+    LsResult,
+    ReadResult,
+    WriteResult,
+)
 from deepagents.backends.utils import perform_string_replacement
 
+from agent_harness.permissions.paths import NO_PATH_RULES, PathRules, real_path
+
+_CLOSED = "off limits by `filesystem.deny_roots` in scope.yaml"
 _RECURSIVE = ContextVar("native_recursive_delete", default=True)
 
 
@@ -82,7 +95,57 @@ def _regular_file(parent: int, name: str, flags: int, mode: str):
 
 
 class NativeFiles(LocalShellBackend):
-    """Local backend that opens each approved path component relative to its parent."""
+    """Local backend that opens each approved path component relative to its parent, and leaves out
+    what `scope.yaml` closes: a search of the workspace goes past it without a question."""
+
+    def __init__(self, *args: Any, path_rules: PathRules = NO_PATH_RULES, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.path_rules = path_rules
+
+    def _open(self, found: list[Any] | None) -> list[Any] | None:
+        """The entries that may be shown. A closed directory keeps its own name in a listing."""
+        if not found or not self.path_rules:
+            return found
+        directories: dict[str, str] = {}
+        out = []
+        for item in found:
+            parent, name = os.path.split(os.path.join(self.cwd, item["path"].rstrip("/")))
+            if parent not in directories:
+                directories[parent] = real_path(parent)
+            if not self.path_rules.closes(directories[parent]) and (
+                "is_dir" in item or not self.path_rules.closes(f"{directories[parent]}/{name}")
+            ):
+                out.append(item)
+        return out
+
+    def _is_closed(self, path: str | None) -> bool:
+        place = os.path.join(self.cwd, os.path.expanduser(path or "."))
+        return self.path_rules.closes(place)
+
+    def ls(self, path: str) -> LsResult:
+        if self._is_closed(path):
+            return LsResult(error=f"{path}: {_CLOSED}", entries=None)
+        result = super().ls(path)
+        return replace(result, entries=self._open(result.entries))
+
+    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        if self._is_closed(file_path):
+            return ReadResult(error=f"{file_path}: {_CLOSED}")
+        return super().read(file_path, offset, limit)
+
+    def grep(
+        self, pattern: str, path: str | None = None, glob: str | None = None, **options: Any
+    ) -> GrepResult:
+        if self._is_closed(path):
+            return GrepResult(error=f"{path}: {_CLOSED}")
+        result = super().grep(pattern, path, glob, **options)
+        return replace(result, matches=self._open(result.matches))
+
+    def glob(self, pattern: str, path: str | None = None) -> GlobResult:
+        if self._is_closed(path):
+            return GlobResult(error=f"{path}: {_CLOSED}", matches=None)
+        result = super().glob(pattern, path)
+        return replace(result, matches=self._open(result.matches))
 
     def _mutation_path(self, file_path: str) -> str:
         if self.virtual_mode:
