@@ -26,6 +26,7 @@ harness = "agent_harness.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=9", "pytest-asyncio>=1", "ruff"]
+docs = ["sphinx>=8.2,<9", "myst-parser>=4,<6", "sphinx-rtd-theme>=3.1,<4"]
 
 [build-system]
 requires = ["hatchling"]
