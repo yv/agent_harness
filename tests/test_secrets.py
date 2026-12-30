@@ -119,7 +119,7 @@ def test_two_keys_in_one_text(filter):
         "token: gh" + "p_" + "x" * 36,
         "http://username:password@host/",
         "https://${USER}:${TOKEN}@host/",
-        'if line == "-----BEGIN PRIVATE KEY-----":\n    return parse(line)\n',
+        'if line == "-----BEGIN PRIVATE KEY-----":\n    return parse(line)\n',  # gitleaks:allow
         '_START = b"-----BEGIN OPENSSH PRIVATE KEY-----"\n_END = b"-----END OPENSSH PRIVATE KEY-----"',
         "1e08ad428b13f264227f9bb4075cc0473eb74e46",
         "sha512-" + base64.b64encode(bytes(range(64))).decode(),
@@ -142,7 +142,7 @@ def test_values_of_this_machine_are_known(tmp_path):
         "DB_PASSWORD=postgres\nKEY_FILE=/etc/some/key.file\nSECRET_NAME=my-long-secret-name\n"
         "DEBUG_LEVEL=Verbose1234567\nTOKEN_URL=https://example.com/token\n"
     )
-    (tmp_path / "notes.txt").write_text("API_KEY=Abcdefgh12345678\n")
+    (tmp_path / "notes.txt").write_text("API_KEY=Abcdefgh12345678\n")  # gitleaks:allow
     values = known_values(
         {"MY_TOKEN": "Zq81-aaBB-ccDD", "PATH": "/usr/bin:Zq81"},
         [tmp_path / ".env", tmp_path / "notes.txt", tmp_path / "missing/.env"],

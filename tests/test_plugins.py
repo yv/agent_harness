@@ -640,7 +640,7 @@ def test_nothing_is_built_without_a_sandbox_unless_the_user_says_so(tmp_path, mo
 @pytest.mark.parametrize(
     "line",
     [
-        "open('/var/tmp/made-by-a-plugin', 'w')",
+        "open({outside_file!r}, 'w')",
         "socket.create_connection(('1.1.1.1', 443), 3)",
         "open('{outside}/id_rsa').read()",
     ],
@@ -649,11 +649,14 @@ def test_the_sandbox_holds_the_declarations(tmp_path, monkeypatch, line):
     home = tmp_path / "home"
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id_rsa").write_text("key")
+    outside_file = tmp_path / "outside" / "made-by-a-plugin"
+    outside_file.parent.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    line = line.replace("{outside}", f"{home}/.ssh")
+    line = line.format(outside=f"{home}/.ssh", outside_file=str(outside_file))
     assert make(write_plugin(tmp_path / "fly")).plugin.name == "fly"
     with pytest.raises(BuildError):
         make(write_plugin(tmp_path / "fly", f"import os, socket\n{line}\n{PLUGIN}"))
+    assert not outside_file.exists()
 
 
 # --- the command ----------------------------------------------------------------------------

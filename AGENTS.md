@@ -2,6 +2,16 @@
 
 Design: `SPEC.md`. Setup, layout and tests: `README.md`.
 
+## Before pushing
+
+- Install the hook runner with `uv tool install pre-commit`, then run `pre-commit install` once per checkout.
+  Review the staged diff with `git diff --cached --check` and re-stage any fixes made by the hooks.
+- For Python or harness changes, run `uv run --locked ruff check`,
+  `uv run --locked ruff format --check src tests` and `uv run --locked pytest -ra`.
+- For permission or sandbox changes, exercise the affected boundary. For settings app changes, run the relevant
+  tests in `apps/settings/README.md`. For proposal edits, run `uv run python scripts/proposals_board.py --check`.
+- In the PR, list the checks you ran, where they ran, and any relevant skips.
+
 ## Public repository content
 
 Omit infrastructure details from proposals, commits, pull requests, and other public repository content. Leave out
