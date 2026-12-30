@@ -8,8 +8,8 @@ related: [zones_concept.md, shell_permissions_concept.md]
 ---
 # Settings window for project scope
 
-Status: written and built on 2026-12-30; waits for the user's review. The window was used end to end on Linux. On macOS neither the window nor the sandbox rules
-for closed parts have been run yet. Closed parts are not enforced in container sessions; those refuse to start with them.
+Status: written and built on 2026-12-30; waits for the user's review. The window was used end to end on Linux. On macOS
+the sandbox rules pass their tests and the app builds and starts, but nobody has used the window there yet. Closed parts are not enforced in container sessions; those refuse to start with them.
 
 ## Problem
 
@@ -48,9 +48,13 @@ Checked on Linux: the window through a WebDriver (add a project with the real fo
 random files and saves compared with what the harness reads from them. About 1.5 % of the random saves, on contradictory files made for this purpose, are refused with a
 message; none was written wrongly.
 
-## Run it on macOS [todo]
+## Run it on macOS [doing]
 
-Build the app, run `tests/test_path_rules.py` and the sandbox tests, and close a part of a real project in a session. The Seatbelt profile has only been checked as text.
+- [x] Path rule, sandbox and scope tests. The first run found that Seatbelt keeps a deny of a named operation (`file-read-data`) against a later `file-read*`, so an open
+  part inside a closed one could not be read by commands. Fixed.
+- [x] Build and start the app, with Rust 1.93.
+- [ ] Use the window: choose a folder, set lights, save.
+- [ ] Close a part of a real project in a session.
 
 ## Closed parts in containers [open]
 
