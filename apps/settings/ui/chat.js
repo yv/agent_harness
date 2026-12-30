@@ -43,6 +43,12 @@ function redraw() {
   requestAnimationFrame(() => {
     drawing = false;
     draw();
+    const tab = document.getElementById("tab-chat");
+    if (tab) {
+      tab.querySelector(".badge")?.remove();
+      const shown = badge(host.project()?.key);
+      if (shown) tab.append(shown);
+    }
   });
 }
 
@@ -181,7 +187,7 @@ function idle(project, chat) {
   });
   return h("form", { class: "chat-start", onsubmit: (e) => { e.preventDefault(); localStorage.setItem(COMMAND, field.value.trim() || DEFAULT_COMMAND); start(project); } },
     h("p", {}, "Start the agent in ", h("b", {}, host.short(project.path)), ". It uses the saved scope.yaml."),
-    host.unsaved(project.key) ? h("p", { class: "warn" }, "The changes on the left are not saved yet, so this agent would not get them.") : null,
+    host.unsaved(project.key) ? h("p", { class: "warn" }, "The changes on the Permissions tab are not saved yet, so this agent would not get them.") : null,
     h("label", {}, "Command", field),
     h("button", { class: "primary", id: "chat-start", disabled: chat.status === "starting" }, chat.status === "starting" ? "Starting…" : "Start"));
 }
@@ -215,8 +221,7 @@ function composer(project, chat) {
 export function draw() {
   const pane = document.getElementById("chat");
   const project = host?.project();
-  document.body.classList.toggle("chatting", Boolean(project) && host.open());
-  if (!project || !host.open()) return pane.replaceChildren();
+  if (!pane || !project || !host.open()) return undefined;
   const chat = chatOf(project.key);
   const old = pane.querySelector(".transcript");
   const atEnd = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 40;
@@ -242,6 +247,15 @@ export function draw() {
   if (atEnd) transcript.scrollTop = transcript.scrollHeight;
   else if (old) transcript.scrollTop = old.scrollTop;
   if (focused) document.getElementById(focused)?.focus();
+}
+
+/** On the Chat tab: whether the agent of this project waits for an answer or works. */
+export function badge(key) {
+  const chat = chats.get(key);
+  if (!chat) return null;
+  if (chat.items.some((i) => i.type === "ask" && !i.answered)) return h("span", { class: "badge ask", title: "The agent asks something" }, "?");
+  if (chat.status === "working") return h("span", { class: "badge working", title: "The agent works" });
+  return null;
 }
 
 /** After a save: agents that run already go on with what they read. */

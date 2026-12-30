@@ -73,7 +73,7 @@ cd apps/settings
 cargo run -p agent-harness-settings
 ```
 
-New sessions use the saved file. **Chat** opens a pane with an agent that runs in the selected project, so you can try the settings directly. After a save, restart that agent to use them.
+New sessions use the saved file. The **Chat** tab has an agent that runs in the selected project, so you can try the settings directly. After a save, restart that agent to use them.
 
 ## Scope a service and narrow it in a checkout
 
