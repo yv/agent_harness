@@ -99,6 +99,7 @@ def build_orchestrator(
             shell_tmpdir=shell_tmpdir(ctx.sandbox),
             services=companion_services(ctx.sandbox),
             internal_read_roots=(str(ctx.handoff_dir), str(ctx.history_dir)),
+            toolchain_read_roots=ctx.sandbox.limits.read_roots if ctx.sandbox else (),
         )
         interrupt_on: dict[str, Any] = {}
         permissions = PermissionMiddleware(
@@ -130,6 +131,7 @@ def build_orchestrator(
             shell_tmpdir=shell_tmpdir(ctx.sandbox),
             services=companion_services(ctx.sandbox),
             internal_read_roots=(str(ctx.handoff_dir), str(ctx.history_dir)),
+            toolchain_read_roots=ctx.sandbox.limits.read_roots if ctx.sandbox else (),
         )
         # The modes differ only in the column of the policy.
         gates = {name: replace(gate, setting=name) for name in MODES}

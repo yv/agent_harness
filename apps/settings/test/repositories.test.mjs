@@ -32,3 +32,13 @@ test("a named repository inherits the account default when its own rule is clear
   tree = withRepositoryAccess(tree, remotes[0], "");
   assert.equal(repositoryAccess(tree, "github.com", "example", "app"), "readonly");
 });
+
+test("repository tree shows Hugging Face alongside GitHub by default", () => {
+  const project = { repositories: null, rules: [], hosts: [] };
+  const h = (tag, properties, ...children) => ({ tag, properties, children });
+  const nodes = (node) => !node?.children ? [] : [node, ...node.children.flatMap(nodes)];
+  const view = repositoryTree(h, { checkout_remotes: [] }, project, () => {});
+  const headings = nodes(view).filter(({ tag }) => tag === "h3").flatMap(({ children }) => children);
+  assert.ok(headings.includes("GitHub"));
+  assert.ok(headings.includes("Hugging Face"));
+});

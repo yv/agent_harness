@@ -464,6 +464,7 @@ def test_a_plugin_of_the_user(fly):
     assert gate.check("fly status -t x").decision == "ask"
     assert gate.check("cat ~/.fly/config.yml").decision == "ask"
     assert "~/.fly" in policy.tables.credentials.logins
+    assert "~/.fly/config.yml" in policy.tables.credentials.logins
     # A run without a user has only the packaged ones, so that results stay comparable.
     assert "fly" not in default_policy().tables.remote
     assert policy.hash != default_policy().hash
@@ -475,6 +476,31 @@ def test_a_plugin_of_the_user(fly):
     }.items():
         assert gate.check_file(str(path)).decision == decision
         assert gate.check(f"echo > {path}").decision == decision
+
+
+def test_absolute_plugin_login_files_are_protected(tmp_path):
+    from agent_harness.permissions.credentials import discover_workspace
+
+    secret = tmp_path / "service-token"
+    secret.write_text("secret-value\n")
+    plugin = parse_plugin(
+        "custom",
+        tmp_path,
+        json.dumps(
+            {
+                "format": 1,
+                "source": "x",
+                "programs": [{"program": "customcli", "commands": {"status": {"effect": "read"}}}],
+                "logins": {"files": [str(secret)]},
+            }
+        ).encode(),
+    )
+    policy = load_policy(plugins=(plugin,))
+    assert str(secret) in policy.tables.credentials.logins
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    found = discover_workspace(ws, policy.tables.credentials, home=None)
+    assert os.path.realpath(secret) in found.credentials.paths
 
 
 def test_what_does_not_validate_stops_the_session(fly):
@@ -640,7 +666,7 @@ def test_nothing_is_built_without_a_sandbox_unless_the_user_says_so(tmp_path, mo
 @pytest.mark.parametrize(
     "line",
     [
-        "open('/var/tmp/made-by-a-plugin', 'w')",
+        "open({outside_file!r}, 'w')",
         "socket.create_connection(('1.1.1.1', 443), 3)",
         "open('{outside}/id_rsa').read()",
     ],
@@ -649,11 +675,14 @@ def test_the_sandbox_holds_the_declarations(tmp_path, monkeypatch, line):
     home = tmp_path / "home"
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id_rsa").write_text("key")
+    outside_file = tmp_path / "outside" / "made-by-a-plugin"
+    outside_file.parent.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    line = line.replace("{outside}", f"{home}/.ssh")
+    line = line.format(outside=f"{home}/.ssh", outside_file=str(outside_file))
     assert make(write_plugin(tmp_path / "fly")).plugin.name == "fly"
     with pytest.raises(BuildError):
         make(write_plugin(tmp_path / "fly", f"import os, socket\n{line}\n{PLUGIN}"))
+    assert not outside_file.exists()
 
 
 # --- the command ----------------------------------------------------------------------------

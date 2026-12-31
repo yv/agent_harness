@@ -104,6 +104,7 @@ def subagent_gate(ctx: HarnessContext, name: str, writable: tuple[str, ...] | No
         writable=writable,
         private_tmp=ctx.sandbox.limits.tmp if ctx.sandbox else "",
         shell_tmpdir=shell_tmpdir(ctx.sandbox),
+        toolchain_read_roots=ctx.sandbox.limits.read_roots if ctx.sandbox else (),
         services=companion_services(ctx.sandbox),
         scope=ctx.scope,
     )

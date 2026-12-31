@@ -1992,6 +1992,76 @@ def _ssh_name(word: str) -> str:
     return re.split(r"[:/]", word.rpartition("@")[2], maxsplit=1)[0].lower()
 
 
+_GIT_SSH_URL = re.compile(r"^(?:ssh://|[\w.-]+@[\w.-]+:)", re.IGNORECASE)
+
+
+def _unwrap_ssh_words(words: list[str]) -> list[str]:
+    """Strip `command` / `env` wrappers and resolve a full path on the program name."""
+    index = 0
+    while index < len(words):
+        base = os.path.basename(words[index])
+        if base == "command":
+            index += 1
+            while index < len(words) and words[index] in ("-p", "--"):
+                end = words[index] == "--"
+                index += 1
+                if end:
+                    break
+            continue
+        if base == "env":
+            index += 1
+            while index < len(words):
+                w = words[index]
+                if w == "--":
+                    index += 1
+                    break
+                if w.startswith("-") or ("=" in w and not w.startswith("=")):
+                    index += 1
+                    continue
+                break
+            continue
+        return [base, *words[index + 1 :]]
+    return []
+
+
+def _ssh_jump_hosts(words: list[str]) -> list[str]:
+    """Extract jump hosts from `-J host[,host]`, `-Jhost`, and `-o ProxyJump=host[,host]`."""
+    found: list[str] = []
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            break
+        if word == "-J" and index + 1 < len(words):
+            found.extend(words[index + 1].split(","))
+            index += 2
+            continue
+        if word.startswith("-J") and len(word) > 2:
+            found.extend(word[2:].split(","))
+            index += 1
+            continue
+        opt_val: str | None = None
+        if word == "-o" and index + 1 < len(words):
+            opt_val = words[index + 1]
+            index += 2
+        elif word.startswith("-o") and len(word) > 2:
+            opt_val = word[2:]
+            index += 1
+        else:
+            index += 1
+            continue
+        key, sep, val = opt_val.partition("=")
+        if sep and key.lower() == "proxyjump":
+            found.extend(val.split(","))
+    return [h.strip() for h in found if h.strip()]
+
+
+def _copy_destination(words: list[str]) -> str | None:
+    """Return the destination operand of `scp`/`rsync`, or None if unclear."""
+    operands = [w for w in words[1:] if not w.startswith("-")]
+    return operands[-1] if len(operands) >= 2 else None
+
+
 def _parse_ssh_call(words: list[str]) -> tuple[str | None, str, str | None]:
     """Host, remote command, and why the call cannot be judged, if so."""
     index = 1
@@ -2021,15 +2091,33 @@ def evaluate_ssh(
     """Evaluate `ssh HOST COMMAND` against `scope.services.ssh`. `judge` gives the effect of the
     remote command, or None if it is more than a plain read or write."""
     hosts = scope.services.ssh.hosts
-    words = _split_words(part.text)
-    if not hosts or not words or words[0] not in ("ssh", *_SSH_COPIES):
+    raw_words = _split_words(part.text)
+    if not hosts or not raw_words:
+        return None
+    words = _unwrap_ssh_words(raw_words)
+    if not words:
+        return None
+    program = words[0]
+    denied = {_ssh_name(h) for h, access in hosts.items() if access == "deny"}
+    if program == "git":
+        for word in words[1:]:
+            if _GIT_SSH_URL.match(word) and _ssh_name(word) in denied:
+                return ScopeMatch(
+                    "refuse",
+                    f"`{part.text}` names the host `{_ssh_name(word)}`, which `services.ssh` in "
+                    "scope.yaml puts off limits",
+                )
+        return None
+    if program not in ("ssh", *_SSH_COPIES):
         return None
     ask: Literal["ask", "refuse"] = "ask" if can_ask else "refuse"
-    denied = {_ssh_name(h) for h, access in hosts.items() if access == "deny"}
-    host, command, problem = _parse_ssh_call(words) if words[0] == "ssh" else (None, "", None)
+    read_only_names = {_ssh_name(h) for h, access in hosts.items() if access == "read"}
+    exact_access = {h.lower(): access for h, access in hosts.items()}
+    host, command, problem = _parse_ssh_call(words) if program == "ssh" else (None, "", None)
     named = [host] if host is not None else words[1:]
-    if words[0] != "ssh":
-        named = [w for w in named if ":" in w or words[0] == "sftp"]
+    if program != "ssh":
+        named = [w for w in named if ":" in w or program == "sftp"]
+    named = [*named, *_ssh_jump_hosts(words)]
     for word in named:
         if _ssh_name(word) in denied:
             return ScopeMatch(
@@ -2037,25 +2125,70 @@ def evaluate_ssh(
                 f"`{part.text}` names the host `{_ssh_name(word)}`, which `services.ssh` in "
                 "scope.yaml puts off limits",
             )
-    if words[0] != "ssh":
+    if program != "ssh":
+        if program == "sftp":
+            for word in words[1:]:
+                if not word.startswith("-") and _ssh_name(word) in read_only_names:
+                    return ScopeMatch(
+                        "refuse",
+                        f"`{part.text}` opens an interactive transfer session to `{_ssh_name(word)}`, "
+                        "which `services.ssh` in scope.yaml lists as read-only",
+                    )
+        else:
+            dest = _copy_destination(words)
+            if dest is not None and ":" in dest and _ssh_name(dest) in read_only_names:
+                return ScopeMatch(
+                    "refuse",
+                    f"`{part.text}` writes to `{_ssh_name(dest)}`, which `services.ssh` in "
+                    "scope.yaml lists as read-only",
+                )
         return None
-    if problem is not None or host not in hosts:
-        why = problem or f"`{host}` is not listed in `services.ssh.hosts`"
+    if problem is not None or host is None:
+        why = problem or "no host is given"
         return ScopeMatch(ask, f"`{part.text}` needs approval: {why}", outside=True)
-    effect = judge(command) if command else None
-    if effect in (Effect.WRITE, Effect.DESTRUCTIVE) and hosts[host] == "read":
+    exact = exact_access.get(host.lower())
+    is_read_host = exact == "read" or (exact is None and _ssh_name(host) in read_only_names)
+    if exact is None:
+        if is_read_host:
+            effect = judge(command) if command else None
+            if effect != Effect.READ:
+                return ScopeMatch(
+                    "refuse",
+                    f"`{part.text}` is not provably read-only on `{host}`, which `services.ssh` "
+                    "in scope.yaml lists as read-only",
+                )
         return ScopeMatch(
-            "refuse",
-            f"`{part.text}` changes something on `{host}`, which `services.ssh` in scope.yaml "
-            "lists as read-only",
+            ask,
+            f"`{part.text}` needs approval: `{host}` is not listed in `services.ssh.hosts`",
+            outside=True,
+        )
+    effect = judge(command) if command else None
+    if exact == "read":
+        if effect != Effect.READ:
+            return ScopeMatch(
+                "refuse",
+                f"`{part.text}` is not provably read-only on `{host}`, which `services.ssh` in "
+                "scope.yaml lists as read-only",
+            )
+        if direct_safe:
+            return ScopeMatch(
+                "allow",
+                f"`{part.text}` is within the `read` access to `{host}` in `services.ssh`",
+                outside=True,
+                scoped=True,
+            )
+        return ScopeMatch(
+            ask,
+            f"`{part.text}` runs a command on `{host}` that `services.ssh` does not settle",
+            outside=True,
         )
     allowed = effect == Effect.READ or (
-        effect == Effect.WRITE and hosts[host] == "write" and mode_allows_write
+        effect == Effect.WRITE and exact == "write" and mode_allows_write
     )
     if allowed and direct_safe:
         return ScopeMatch(
             "allow",
-            f"`{part.text}` is within the `{hosts[host]}` access to `{host}` in `services.ssh`",
+            f"`{part.text}` is within the `{exact}` access to `{host}` in `services.ssh`",
             outside=True,
             scoped=True,
         )

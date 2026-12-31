@@ -217,7 +217,7 @@ def merge(
     access = dict(tables.get("access") or {})
     always = dict(tables.get("always_allow") or {})
     credentials["files"] = _united(credentials.get("files"), files)
-    credentials["logins"] = _united(credentials.get("logins"), places)
+    credentials["logins"] = _united(credentials.get("logins"), places | files)
     access["network"] = _united(access.get("network"), set(owners))
     # What a plugin knows about names replaces an entry there.
     always["tools"] = {k: v for k, v in (always.get("tools") or {}).items() if k not in remote}

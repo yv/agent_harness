@@ -227,6 +227,7 @@ class Policy:
         private_tmp: str = "",
         shell_tmpdir: str | None = None,
         internal_read_roots: tuple[str, ...] = (),
+        toolchain_read_roots: tuple[str, ...] = (),
         services: tuple[str, ...] = (),
     ) -> Gate:
         if setting not in self.orchestrator:
@@ -250,6 +251,7 @@ class Policy:
             private_tmp=private_tmp,
             shell_tmpdir=shell_tmpdir,
             internal_read_roots=internal_read_roots,
+            toolchain_read_roots=toolchain_read_roots,
             services=services,
         )
 
@@ -266,6 +268,7 @@ class Policy:
         private_tmp: str = "",
         shell_tmpdir: str | None = None,
         internal_read_roots: tuple[str, ...] = (),
+        toolchain_read_roots: tuple[str, ...] = (),
         services: tuple[str, ...] = (),
         scope: Scope = EMPTY_SCOPE,
     ) -> Gate:
@@ -281,6 +284,7 @@ class Policy:
             private_tmp=private_tmp,
             shell_tmpdir=shell_tmpdir,
             internal_read_roots=internal_read_roots,
+            toolchain_read_roots=toolchain_read_roots,
             services=services,
             scope=scope,
         )
@@ -684,6 +688,8 @@ class Gate:
     shell_tmpdir: str | None = None
     # Harness-internal read-only directories such as handoff_dir and history_dir.
     internal_read_roots: tuple[str, ...] = ()
+    # Discovered CLI toolchain read roots from the sandbox, so native and shell reads agree.
+    toolchain_read_roots: tuple[str, ...] = ()
     # The other containers on the validated, isolated network of a container session, by name.
     services: tuple[str, ...] = ()
     # Optional override for the workspace's GitHub `owner/repo` origin (resolved lazily if None).
@@ -794,6 +800,8 @@ class Gate:
             mounted_as=self._mounted_as,
             repository_scope=bool(self._repository_rules),
             github_origin=self.origin_repo,
+            write_roots=self.scope.filesystem.write_roots,
+            path_rules=self.path_rules,
         )
         return classify(command, cwd or self.workspace, config)
 
@@ -987,6 +995,27 @@ class Gate:
                     classification=result,
                     asked=(part,),
                 )
+            if self.path_rules:
+                for touched in part.touches:
+                    real = self._real(touched)
+                    if closed := self._check_closed(real, verb="changing", write=True):
+                        return Verdict(
+                            Decision.REFUSE,
+                            part=part,
+                            reason=closed.reason,
+                            classification=result,
+                            asked=(part,),
+                        )
+                for read_path in part.reads:
+                    real = self._real(read_path)
+                    if closed := self._check_closed(real, verb="reading"):
+                        return Verdict(
+                            Decision.REFUSE,
+                            part=part,
+                            reason=closed.reason,
+                            classification=result,
+                            asked=(part,),
+                        )
         repository_rules = self._repository_rules
         if repository_rules:
             for part in result.parts:
@@ -1111,9 +1140,71 @@ class Gate:
                 continue
 
             if part.remote is not None:
+                has_cd = any(p.rule == "cd" for p in result.parts)
+                if not has_cd:
+                    for read_path in part.remote.reads:
+                        real = self._real(self._absolute(read_path))
+                        if closed := self._check_closed(real, verb="reading"):
+                            return Verdict(
+                                Decision.REFUSE,
+                                part=part,
+                                reason=closed.reason,
+                                classification=result,
+                                asked=(part,),
+                            )
+                    for write_path in part.remote.paths:
+                        real = self._real(self._absolute(write_path))
+                        if closed := self._check_closed(real, verb="changing", write=True):
+                            return Verdict(
+                                Decision.REFUSE,
+                                part=part,
+                                reason=closed.reason,
+                                classification=result,
+                                asked=(part,),
+                            )
+                    if part.remote.here == Effect.WRITE and not part.remote.paths:
+                        real_ws = self._real(self.workspace)
+                        if closed := self._check_closed(real_ws, verb="changing", write=True):
+                            return Verdict(
+                                Decision.REFUSE,
+                                part=part,
+                                reason=closed.reason,
+                                classification=result,
+                                asked=(part,),
+                            )
                 service_name = self.policy.tables.remote_services.get(part.remote.program)
                 if service_name is None:
                     continue
+                reads_in_scope = True
+                if part.remote.reads:
+                    if has_cd:
+                        reads_in_scope = False
+                    elif self.scope.environment != "container":
+                        allowed_roots = tuple(
+                            os.path.realpath(r)
+                            for r in (
+                                self.workspace,
+                                *self.scope.filesystem.read_roots,
+                                *self.scope.filesystem.write_roots,
+                                *self.toolchain_read_roots,
+                                *((self.private_tmp,) if self.private_tmp else ()),
+                                *(r for r in self.internal_read_roots if r),
+                            )
+                        )
+                        for read_path in part.remote.reads:
+                            real = self._real(self._absolute(read_path))
+                            if not self._matches_paths((real,), allowed_roots):
+                                return Verdict(
+                                    Decision.ASK if self.can_ask else Decision.REFUSE,
+                                    part=part,
+                                    reason=(
+                                        f"`{part.text}` reads `{real}`, which is outside the "
+                                        "workspace and allowed filesystem roots"
+                                    ),
+                                    classification=result,
+                                    asked=(part,),
+                                    outside=True,
+                                )
                 programs = {part.remote.program, *re.findall(r"^timeout\b", part.text)}
                 public_download = (
                     self._container_egress
@@ -1126,7 +1217,8 @@ class Gate:
                     line_clean
                     and self.contained
                     and calls_directly(part)
-                    and not (part.remote.paths and any(p.rule == "cd" for p in result.parts))
+                    and not (part.remote.paths and has_cd)
+                    and reads_in_scope
                     and (public_download or all(map(self._is_installed, programs)))
                     and all(map(self._may_fill, part.remote.paths))
                 )
@@ -1263,7 +1355,10 @@ class Gate:
             if self.path_rules and brokered_services != service_allowed:
                 # The line runs outside the sandbox, which alone keeps a `cat` from closed files.
                 other_ok = other_ok and all(_only_filters(p) for p in others)
-                other_ok = other_ok and not any(p.remote and p.remote.paths for p in result.parts)
+                other_ok = other_ok and not any(
+                    p.remote and (p.remote.paths or p.remote.here == Effect.WRITE)
+                    for p in result.parts
+                )
             if other_ok:
                 return Verdict(
                     Decision.ALLOW,
@@ -1477,6 +1572,7 @@ class Gate:
         )
         return (
             self._in_reach(target)
+            and self._check_closed(target, verb="changing", write=True) is None
             and not holds_policy
             and not self.protects(target)
             and ".git" not in target.lower().split("/")
@@ -1652,14 +1748,19 @@ class Gate:
         real = os.path.realpath(absolute)
         if closed := self._check_closed(real, verb=verb):
             return closed
-        roots = [self.workspace, *self.scope.filesystem.read_roots]
+        roots = [
+            self.workspace,
+            *self.scope.filesystem.read_roots,
+            *self.scope.filesystem.write_roots,
+            *self.toolchain_read_roots,
+        ]
         if self.private_tmp:
             roots.append(self.private_tmp)
         roots.extend(r for r in self.internal_read_roots if r)
         allowed_roots = tuple(os.path.realpath(r) for r in roots)
         if self._matches_paths((real,), allowed_roots):
             return None
-        if self.scope.filesystem.read_roots:
+        if self.scope.filesystem.read_roots or self.scope.filesystem.write_roots:
             reason = f"{verb} `{real}` is outside the workspace and allowed `filesystem.read_roots`"
         else:
             reason = f"{verb} `{real}` is outside the workspace"

@@ -435,3 +435,30 @@ async def test_middleware_refuses_if_read_symlink_retargeted_during_approval(tmp
     assert res.status == "error"
     assert "changed during approval" in res.text
     assert ran == []
+
+
+def test_native_reads_allow_write_roots_and_discovered_toolchain_roots(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    writable_ext = tmp_path / "shared_writable"
+    writable_ext.mkdir()
+    (writable_ext / "note.txt").write_text("ok\n", encoding="utf-8")
+    toolchain = tmp_path / "toolchain"
+    toolchain.mkdir()
+    (toolchain / "stdlib.py").write_text("x = 1\n", encoding="utf-8")
+    user_scope = _write_yaml(
+        tmp_path / "scope.yaml",
+        {"schema": 1, "filesystem": {"write_roots": [str(writable_ext)]}},
+    )
+    scope = load_scope(ws, user_file=user_scope, include_workspace_file=False)
+    policy = default_policy()
+    gates = [
+        policy.orchestrator_gate("ask", ws, scope=scope, toolchain_read_roots=(str(toolchain),)),
+        policy.orchestrator_gate("strict", ws, scope=scope, toolchain_read_roots=(str(toolchain),)),
+        policy.subagent_gate("explorer", ws, scope=scope, toolchain_read_roots=(str(toolchain),)),
+    ]
+    for gate in gates:
+        assert gate.check_call("read_file", {"file_path": str(writable_ext / "note.txt")}) is None
+        assert gate.check_call("ls", {"path": str(writable_ext)}) is None
+        assert gate.check_call("read_file", {"file_path": str(toolchain / "stdlib.py")}) is None
+        assert gate.check_call("ls", {"path": str(toolchain)}) is None

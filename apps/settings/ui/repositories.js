@@ -77,7 +77,7 @@ export function repositoryTree(h, data, project, edit) {
   const ceilings = data.repository_ceilings ?? [];
   const remotes = data.checkout_remotes ?? [];
   const known = remotes.filter(({ host }) => host);
-  const hosts = sorted(["github.com", ...named(tree.hosts), ...known.map(({ host }) => host),
+  const hosts = sorted(["github.com", "huggingface.co", ...named(tree.hosts), ...known.map(({ host }) => host),
     ...ceilings.flatMap((limit) => named(limit.hosts))]);
   function row(label, target, setting, aliases = []) {
     const { host, account, name } = target;
@@ -111,7 +111,7 @@ export function repositoryTree(h, data, project, edit) {
     const accounts = sorted([...named(place?.accounts), ...found.map(({ account }) => account),
       ...ceilings.flatMap((limit) => named(own(limit.hosts, host)?.accounts))]);
     return h("div", { class: "repository-host" },
-      h("h3", {}, host === "github.com" ? "GitHub" : host),
+      h("h3", {}, host === "github.com" ? "GitHub" : host === "huggingface.co" ? "Hugging Face" : host),
       row("Other accounts and organizations", { host }, place?.default),
       ...accounts.map((account) => group(host, account, own(place?.accounts, account),
         found.filter((remote) => remote.account === account))));
@@ -133,7 +133,7 @@ export function repositoryTree(h, data, project, edit) {
   };
   return h("section", { class: "repository-scope" },
     h("h2", {}, "Repository permissions"),
-    h("p", { class: "hint" }, "Durable repositories can be edited where the session mode and service rules allow. Destructive operations still follow the permission policy."),
+    h("p", { class: "hint" }, "Durable repositories can be edited where the session mode and service rules allow. Enforced statically on git, gh, hf, and recognized repository API curl calls (not a network-level sandbox filter). Destructive operations still follow the permission policy."),
     edit ? h("div", { class: "repository-actions" },
       h("button", { type: "button", disabled: !known.length,
         onclick: () => edit(narrowedRepositories(known)) }, "Narrow permissions"),
