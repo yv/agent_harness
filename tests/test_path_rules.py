@@ -337,35 +337,48 @@ def ssh_gate(tmp_path, ws, monkeypatch):
         ("ssh builder tail -n 5 /var/log/app.log | head -n 2", "allow"),
         ("ssh builder 'journalctl -u app --no-pager -n 50 --since \"1 hour ago\"'", "allow"),
         ("ssh builder systemctl status app", "allow"),
-        ("ssh builder systemctl restart app", "ask"),
-        ("ssh builder journalctl --vacuum-size=1", "ask"),
+        ("ssh builder systemctl restart app", "refuse"),
+        ("ssh builder journalctl --vacuum-size=1", "refuse"),
         ("ssh deploy@web 'mkdir -p /srv/app/new'", "allow"),
         ("ssh builder 'mkdir /srv/x'", "refuse"),
         ("ssh builder 'rm -rf /srv/x'", "refuse"),
         ("ssh builder 'ls; rm -rf /srv/x'", "refuse"),
+        ("ssh root@builder 'rm -rf /srv/x'", "refuse"),
+        ("ssh BUILDER 'rm -rf /srv/x'", "refuse"),
         ("ssh prod uptime", "refuse"),
         ("ssh root@prod uptime", "refuse"),
+        ("/usr/bin/ssh prod uptime", "refuse"),
+        ("command ssh prod uptime", "refuse"),
+        ("env ssh prod uptime", "refuse"),
+        ("ssh -Jprod builder uptime", "refuse"),
+        ("ssh -J prod builder uptime", "refuse"),
+        ("ssh -o ProxyJump=prod builder uptime", "refuse"),
+        ("git clone ssh://prod/repo.git", "refuse"),
         ("scp a.txt prod:/tmp/", "refuse"),
+        ("scp a.txt builder:/tmp/", "refuse"),
+        ("rsync -a . builder:/app/", "refuse"),
+        ("sftp builder", "refuse"),
+        ("scp builder:/var/log/a.log .", "ask"),
         # Not settled: the user is asked, as for every host before.
         ("ssh other uptime", "ask"),
         ("ssh root@builder uptime", "ask"),
         ("ssh web uptime", "ask"),
-        ("ssh builder", "ask"),
+        ("ssh builder", "refuse"),
         ("ssh deploy@web 'rm -rf /srv/app'", "ask"),
         ("ssh deploy@web ./deploy.sh", "ask"),
         ("ssh deploy@web 'cd /srv/app && make'", "ask"),
-        ("ssh builder 'curl http://example.com'", "ask"),
-        ("ssh builder 'python3 -c \"print(1)\"'", "ask"),
-        ("ssh builder 'cat ~/.ssh/id_rsa'", "ask"),
+        ("ssh builder 'curl http://example.com'", "refuse"),
+        ("ssh builder 'python3 -c \"print(1)\"'", "refuse"),
+        ("ssh builder 'cat ~/.ssh/id_rsa'", "refuse"),
         ("ssh builder 'cat $(which x)'", "ask"),
         ("ssh -o ProxyCommand=evil builder uptime", "ask"),
         ("ssh -L 80:x:80 builder uptime", "ask"),
         ("ssh -p 2222 builder uptime", "ask"),
         ("ssh -F other builder uptime", "ask"),
         ("ssh builder uptime &", "ask"),
-        # The whole line would run outside the sandbox, which keeps `private` closed.
-        ("cat private/plan.txt | ssh builder cat", "ask"),
-        ("ssh builder uptime; cat private/plan.txt", "ask"),
+        # Reading a closed path is statically refused even in a pipeline with an allowed SSH host.
+        ("cat private/plan.txt | ssh builder cat", "refuse"),
+        ("ssh builder uptime; cat private/plan.txt", "refuse"),
     ],
 )
 def test_ssh_hosts(ssh_gate, command, expected):
@@ -394,3 +407,186 @@ def test_ssh_layers(tmp_path, ws):
     governance = {"services": {"ssh": {"hosts": {"a": "read", "c": "write", "d": "write"}}}}
     found = _load(tmp_path, ws, user, governance).services.ssh.hosts
     assert found == {"a": "read", "c": "deny"}
+
+
+def test_remote_plugin_reads_and_writes_respect_path_rules(tmp_path, ws, monkeypatch):
+    monkeypatch.setattr(Gate, "_is_installed", lambda self, program: program in ("gh", "hf"))
+    outside = tmp_path / "outside.txt"
+    outside.write_text("external\n")
+    (ws / "body.md").write_text("ok\n")
+    scope = _load(
+        tmp_path,
+        ws,
+        {
+            "filesystem": {
+                "deny_roots": [str(ws / "private")],
+                "read_only_roots": [str(ws / "vendor")],
+            },
+            "services": {
+                "github": {"repos": ["org/repo"], "allow_read": True, "allow_write": True},
+                "huggingface": {"repos": ["org/model"], "allow_read": True, "allow_write": True},
+            },
+        },
+    )
+    gate = default_policy().orchestrator_gate(
+        "accept_edits", ws, scope=scope, sandboxed=True, contained=True
+    )
+    # Sending a closed file via --body-file, --input, -F @FILE, or hf upload is refused.
+    assert (
+        gate.check("gh issue create -R org/repo --title x --body-file private/secret.txt").decision
+        == Decision.REFUSE
+    )
+    assert (
+        gate.check("gh api repos/org/repo/issues --input private/secret.txt").decision
+        == Decision.REFUSE
+    )
+    assert (
+        gate.check("gh api repos/org/repo/issues -F body=@private/secret.txt").decision
+        == Decision.REFUSE
+    )
+    assert (
+        gate.check("hf upload org/model private/secret.txt --private").decision == Decision.REFUSE
+    )
+    # Sending an outside file is never auto-allowed outside the sandbox.
+    assert (
+        gate.check(f"gh issue create -R org/repo --title x --body-file {outside}").decision
+        == Decision.ASK
+    )
+    # Sending a normal in-workspace file stays allowed.
+    assert (
+        gate.check("gh issue create -R org/repo --title x --body-file body.md").decision
+        == Decision.ALLOW
+    )
+
+    # `writes_here: true` into a read-only workspace is refused.
+    ro_scope = _load(
+        tmp_path,
+        ws,
+        {
+            "filesystem": {"read_only_roots": [str(ws)]},
+            "services": {"huggingface": {"repos": ["org/model"], "allow_read": True}},
+        },
+    )
+    ro_gate = default_policy().orchestrator_gate(
+        "accept_edits", ws, scope=ro_scope, sandboxed=True, contained=True
+    )
+    assert ro_gate.check("hf download org/model").decision == Decision.REFUSE
+
+
+def test_shell_writes_to_missing_closed_or_readonly_paths_are_refused(tmp_path, ws):
+    scope = _load(
+        tmp_path,
+        ws,
+        {
+            "filesystem": {
+                "deny_roots": [str(ws / "missing_denied")],
+                "read_only_roots": [str(ws / "missing_ro")],
+            }
+        },
+    )
+    gate = default_policy().orchestrator_gate(
+        "accept_edits", ws, scope=scope, sandboxed=True, contained=True
+    )
+    assert gate.check("echo hi > missing_denied").decision == Decision.REFUSE
+    assert gate.check("touch missing_denied/a").decision == Decision.REFUSE
+    assert gate.check("mkdir -p missing_ro/sub").decision == Decision.REFUSE
+    assert gate.check("echo hi > missing_ro/file.txt").decision == Decision.REFUSE
+
+
+def test_shell_reads_of_closed_paths_and_writes_to_write_roots(tmp_path, ws):
+    extra = tmp_path / "shared_writable"
+    extra.mkdir()
+    scope = _load(
+        tmp_path,
+        ws,
+        {
+            "filesystem": {
+                "deny_roots": [str(ws / "private")],
+                "write_roots": [str(ws / "private/notes"), str(extra)],
+            }
+        },
+    )
+    gate = default_policy().orchestrator_gate(
+        "accept_edits", ws, scope=scope, sandboxed=True, contained=True
+    )
+    # Direct shell reads of closed paths are refused statically.
+    assert gate.check("cat private/plan.txt").decision == Decision.REFUSE
+    assert gate.check("cat < private/plan.txt").decision == Decision.REFUSE
+    assert gate.check("grep secret private/plan.txt").decision == Decision.REFUSE
+    # Re-opened subpath inside a closed directory is still readable.
+    assert gate.check("cat private/notes/n.txt").decision == Decision.ALLOW
+    # Shell writes to an outside `write_roots` directory are recognized as in-scope.
+    assert gate.check(f"echo hi > {extra}/out.txt").decision == Decision.ALLOW
+    assert gate.check(f"cp code/main.py {extra}/main.py").decision == Decision.ALLOW
+    # Native reads on `write_roots` are also allowed without asking.
+    assert gate.check_call("read_file", {"file_path": str(extra / "out.txt")}) is None
+    assert gate.check_call("ls", {"path": str(extra)}) is None
+
+
+def test_repositories_scope_covers_hf_and_curl_apis(tmp_path, ws, monkeypatch):
+    monkeypatch.setattr(Gate, "_is_installed", lambda self, program: program in ("gh", "hf"))
+    scope = _load(
+        tmp_path,
+        ws,
+        {
+            "repositories": {
+                "default": "closed",
+                "hosts": {
+                    "github.com": {
+                        "accounts": {
+                            "org": {"repos": {"ro": "readonly", "rw": "durable"}},
+                        }
+                    },
+                    "huggingface.co": {
+                        "accounts": {
+                            "org": {"repos": {"ro": "readonly", "rw": "durable"}},
+                        }
+                    },
+                    "forge.example": {
+                        "accounts": {
+                            "team": {"repos": {"ro": "readonly"}},
+                        }
+                    },
+                },
+            }
+        },
+    )
+    gate = default_policy().orchestrator_gate(
+        "accept_edits", ws, scope=scope, sandboxed=True, contained=True
+    )
+    # Hugging Face CLI respects repositories scope.
+    assert gate.check("hf download org/other").decision == Decision.REFUSE
+    assert gate.check("hf upload org/ro file.bin --private").decision == Decision.REFUSE
+    assert gate.check("hf download org/ro").decision != Decision.REFUSE
+    assert gate.check("hf upload org/rw file.bin --private").decision != Decision.REFUSE
+    assert gate.check("hf auth whoami").decision != Decision.REFUSE
+    # curl to GitHub, Hugging Face, and Forgejo APIs respects repositories scope.
+    assert (
+        gate.check("curl https://api.github.com/repos/org/other/issues").decision == Decision.REFUSE
+    )
+    assert (
+        gate.check("curl -X POST https://api.github.com/repos/org/ro/issues").decision
+        == Decision.REFUSE
+    )
+    assert gate.check("curl https://api.github.com/repos/org/ro/issues").decision != Decision.REFUSE
+    assert gate.check("curl https://api.github.com/graphql").decision == Decision.REFUSE
+    assert (
+        gate.check("curl https://huggingface.co/api/models/org/other").decision == Decision.REFUSE
+    )
+    assert (
+        gate.check("curl -X POST https://huggingface.co/api/models/org/ro").decision
+        == Decision.REFUSE
+    )
+    assert gate.check("curl https://huggingface.co/api/models/org/ro").decision != Decision.REFUSE
+    assert (
+        gate.check("curl https://forge.example/api/v1/repos/team/other/issues").decision
+        == Decision.REFUSE
+    )
+    assert (
+        gate.check("curl -X POST https://forge.example/api/v1/repos/team/ro/issues").decision
+        == Decision.REFUSE
+    )
+    assert (
+        gate.check("curl https://forge.example/api/v1/repos/team/ro/issues").decision
+        != Decision.REFUSE
+    )

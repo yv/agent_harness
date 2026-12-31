@@ -290,6 +290,10 @@ def discover_workspace(
             except OSError:
                 continue
         found += [os.path.realpath(c) for c in candidates if c.is_file()]
+    absolute_candidates = [
+        Path(p) for p in rules.files if p.startswith("/") and not _PLURAL_GLOB.search(p)
+    ]
+    found += [os.path.realpath(c) for c in absolute_candidates if c.is_file()]
     return WorkspaceDiscovery(
         CredentialSources(tuple(sorted(set(found))), ignored),
         tuple(dict.fromkeys(projects)),

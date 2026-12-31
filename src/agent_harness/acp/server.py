@@ -543,6 +543,7 @@ class HarnessServer(AgentServerACP):
             shell_tmpdir=shell_tmpdir(workspace.sandbox),
             services=companion_services(workspace.sandbox),
             internal_read_roots=(str(handoff_dir), str(history_dir)),
+            toolchain_read_roots=workspace.sandbox.limits.read_roots if workspace.sandbox else (),
             mcp=self._capabilities.get(cwd, NO_CAPABILITIES).mcp_effects(
                 self._bundle.orchestrator_uses
             ),

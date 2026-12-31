@@ -1,8 +1,12 @@
 import {
   accessAt,
+  effectiveAccessAt,
+  effectiveHostAccess,
   exceptions,
   isBelow,
+  isProtectedLoginPath,
   isSame,
+  isStricter,
   outside,
   ruleFor,
   withAccess,
@@ -25,6 +29,7 @@ const state = {
   drafts: new Map(), // key -> project with changes that are not saved
   open: new Map(), // key -> the paths that are expanded
   listings: new Map(), // path -> what is in it, or an error
+  inspections: new Map(), // project path -> { version, report }
   knownHosts: [],
   tab: localStorage.getItem("tab"),
   services: null,
@@ -143,17 +148,49 @@ function choose(path, access) {
   change(withAccess(project, path, access));
 }
 
-function describe(project, path) {
+function ensureInspection(project) {
+  if (!project.exists) return null;
+  const cached = state.inspections.get(project.path);
+  if (cached && cached.version === state.overview.version) return cached.report;
+  if (cached?.loading && cached.version === state.overview.version) return null;
+  const version = state.overview.version;
+  state.inspections.set(project.path, { version, loading: true, report: null });
+  invoke("inspect_permissions", { folder: project.path, command: chat.agentCommand() })
+    .then((received) => {
+      if (state.overview.version !== version) return;
+      state.inspections.set(project.path, { version, loading: false, report: received.report });
+      render();
+    })
+    .catch(() => {
+      if (state.overview.version !== version) return;
+      state.inspections.set(project.path, { version, loading: false, report: null });
+    });
+  return null;
+}
+
+function describe(project, path, report) {
   const inside = exceptions(project, path);
   const rule = ruleFor(project, path);
+  const chosen = accessAt(project, path);
+  const effective = effectiveAccessAt(report, path, project.path);
   const parts = [];
   if (inside && !openPaths(project).has(path)) parts.push(`${inside} set differently inside`);
   if (rule) parts.push(NAMES[rule.access] + (rule.source === "default" ? ", for all projects" : ""));
+  if (isStricter(effective, chosen)) {
+    parts.push(
+      effective === null
+        ? "Not granted by workspace/governance scope"
+        : `Limited to ${NAMES[effective].toLowerCase()} by workspace/governance`,
+    );
+  }
+  if (chosen !== "deny" && isProtectedLoginPath(report, path)) {
+    parts.push("Hidden by sandbox (protected login path)");
+  }
   return h("span", { class: `state${rule ? " own" : ""}` }, parts.join(" · "));
 }
 
 /** The rows of a folder or file and, if it is open, of what is in it. */
-function rows(project, entry, depth, extra) {
+function rows(project, entry, depth, extra, report) {
   const { path, name, is_dir: isFolder, is_link: isLink } = entry;
   const access = accessAt(project, path);
   const isOpen = isFolder && openPaths(project).has(path);
@@ -173,7 +210,7 @@ function rows(project, entry, depth, extra) {
     h("span", { class: "label", title: path }, name),
     isLink
       ? h("span", { class: "state" }, "Link: the place it leads to decides")
-      : describe(project, path),
+      : describe(project, path, report),
     extra,
     isLink
       ? null
@@ -197,12 +234,12 @@ function rows(project, entry, depth, extra) {
     return [row, note("Loading…")];
   }
   if (listing.error) return [row, note(listing.error)];
-  const inside = listing.entries.flatMap((e) => rows(project, e, depth + 1));
+  const inside = listing.entries.flatMap((e) => rows(project, e, depth + 1, null, report));
   // Something with a rule can be missing: it was removed, or is on a disk that is not there.
   const names = new Set(listing.entries.map((e) => e.path));
   for (const { path: missing } of project.rules) {
     if (missing.slice(0, missing.lastIndexOf("/")) === path && !names.has(missing))
-      inside.push(...rows(project, { path: missing, name: `${baseName(missing)} (not there now)` }, depth + 1));
+      inside.push(...rows(project, { path: missing, name: `${baseName(missing)} (not there now)` }, depth + 1, null, report));
   }
   if (listing.left_out) inside.push(note(`${listing.left_out} more are not shown`));
   if (!inside.length) inside.push(note("Empty"));
@@ -211,7 +248,7 @@ function rows(project, entry, depth, extra) {
 
 // --- the page -------------------------------------------------------------------------------
 
-function elsewhere(project) {
+function elsewhere(project, report, isContainer) {
   const items = outside(project).flatMap((path) => {
     const rule = ruleFor(project, path);
     // A general rule that closes something cannot be taken out here, only answered.
@@ -222,26 +259,47 @@ function elsewhere(project) {
           type: "button", class: "remove", title: "Remove from this project", "aria-label": `Remove ${path}`,
           onclick: () => change(withoutRoot(project, path)),
         }, "✕");
-    return rows(project, { path, name: short(path), is_dir: true, is_link: false, rule }, 0, remove);
+    return rows(project, { path, name: short(path), is_dir: true, is_link: false, rule }, 0, remove, report);
   });
+  const toolchains = !isContainer ? (report?.toolchain_read_roots ?? []) : [];
   return h(
     "section",
     {},
     h("h2", {}, "Elsewhere on this computer"),
-    h("p", { class: "hint" }, "Other projects and folders that the agent may use here. The rest of the disk stays closed; the agent has to ask."),
+    isContainer
+      ? h("p", { class: "note" }, "Container sessions do not mount extra host folders. Entries here apply only to local sessions.")
+      : null,
+    h("p", { class: "hint" }, "Other projects and folders that the agent may use here. Discovered CLI toolchains are also readable in shell and file tools; the rest of the disk stays closed and the agent has to ask."),
     items.length ? h("ul", { class: "tree" }, ...items) : null,
+    toolchains.length
+      ? h("details", { class: "service-program" },
+          h("summary", {}, `Discovered CLI toolchain read roots (${toolchains.length})`),
+          h("ul", { class: "service-arguments" },
+            ...toolchains.map((root) => h("li", {}, h("code", {}, short(root))))))
+      : null,
     h("div", { class: "add" }, h("button", { type: "button", id: "add-folder", onclick: addFolder }, "Add folder…")),
   );
 }
 
-function hosts(project) {
+function hosts(project, report, isContainer) {
   const items = project.hosts.map((host) => {
     const isGeneral = project.general_hosts.some((g) => g.name === host.name);
+    const effective = effectiveHostAccess(report, host.name);
+    const stateParts = [
+      NAMES[host.access] + (host.source === "default" ? ", for all projects" : ""),
+    ];
+    if (isStricter(effective, host.access)) {
+      stateParts.push(
+        effective === null
+          ? "Removed by workspace/governance scope"
+          : `Limited to ${NAMES[effective].toLowerCase()} by workspace/governance`,
+      );
+    }
     return h(
       "li",
       { class: "row file", "data-access": host.access, "data-host": host.name },
       h("span", { class: "label" }, host.name),
-      h("span", { class: "state own" }, NAMES[host.access] + (host.source === "default" ? ", for all projects" : "")),
+      h("span", { class: "state own" }, stateParts.join(" · ")),
       isGeneral
         ? null
         : h("button", {
@@ -268,7 +326,10 @@ function hosts(project) {
     "section",
     {},
     h("h2", {}, "SSH hosts"),
-    h("p", { class: "hint" }, "Named as in the ssh command. Read only: commands that only read run without a question, and changes are refused. Writable: simple changes run too, if the mode allows edits. Off limits: refused. For anything else, and for other hosts, the agent asks."),
+    isContainer
+      ? h("p", { class: "note" }, "Container sessions cannot run host SSH commands. Entries here apply only to local sessions.")
+      : null,
+    h("p", { class: "hint" }, "Named as in the ssh command. Read only: commands that only read run without a question, and anything not provably read only is refused. Writable: simple changes run too, if the mode allows edits. Off limits: refused. For anything else, and for other hosts, the agent asks."),
     items.length ? h("ul", { class: "tree" }, ...items) : null,
     h("form", { class: "add", onsubmit: add },
       h("input", { id: "host", name: "host", list: "known-hosts", placeholder: "host or user@host", "aria-label": "SSH host", autocomplete: "off", autocapitalize: "off", spellcheck: "false" }),
@@ -316,17 +377,23 @@ function page(project) {
     state.services.draw();
     return [...top, state.services.panel];
   }
+  const report = ensureInspection(project);
+  const isContainer = report ? report.environment === "container" : project.container;
   return [
     ...top,
-    project.container
-      ? h("p", { class: "note" }, "Sessions of this project run in a container. Off-limits and read-only parts are not enforced there yet, so they cannot be saved for it.")
+    isContainer
+      ? h("p", { class: "note" },
+        project.container
+          ? "Sessions of this project run in a container. Off-limits and read-only parts are not enforced there yet, so they cannot be saved for it."
+          : "Workspace or governance scope runs this project in a container. Off-limits and read-only parts are not enforced there yet and will prevent sessions from starting.")
       : null,
     h("ul", { class: "legend" }, ...legend),
+    h("p", { class: "hint" }, "Credential files (such as .env and keys), .git hooks and config, and .agent-harness/scope.yaml stay protected even inside writable folders."),
     project.exists
-      ? h("ul", { class: "tree" }, ...rows(project, root, 0))
+      ? h("ul", { class: "tree" }, ...rows(project, root, 0, null, report))
       : h("p", { class: "note" }, "This folder is not there now. Its settings are kept."),
-    elsewhere(project),
-    hosts(project),
+    elsewhere(project, report, isContainer),
+    hosts(project, report, isContainer),
   ].filter(Boolean);
 }
 
@@ -399,7 +466,10 @@ function pick(key) {
 
 async function refresh() {
   const overview = await invoke("overview");
-  if (overview.version !== state.overview.version) state.services = null;
+  if (overview.version !== state.overview.version) {
+    state.services = null;
+    state.inspections.clear();
+  }
   state.overview = overview;
   for (const key of state.drafts.keys()) if (!saved(key)) state.drafts.delete(key);
   if (!saved(state.key)) state.key = state.overview.projects[0]?.key ?? null;
@@ -408,6 +478,7 @@ async function refresh() {
 async function reload() {
   state.drafts.clear();
   state.listings.clear();
+  state.inspections.clear();
   await attempt(refresh);
   render();
 }

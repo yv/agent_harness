@@ -71,3 +71,49 @@ const said = (project) =>
 
 /** Whether two states give the same access, wherever in the file it comes from. */
 export const isSame = (a, b) => said(a) === said(b);
+
+const RANK = { deny: 0, read: 1, write: 2 };
+
+export const isStricter = (effective, chosen) => {
+  if (effective === undefined || chosen == null) return false;
+  if (effective === null) return chosen !== "deny";
+  return (RANK[effective] ?? -1) < (RANK[chosen] ?? -1);
+};
+
+/** Effective access for a path from `inspect_permissions`, or undefined if unavailable. */
+export function effectiveAccessAt(report, path, projectPath) {
+  const fs = report?.filesystem;
+  if (!fs) return undefined;
+  let found;
+  for (const rule of fs.rules ?? []) {
+    if (isBelow(path, rule.path)) found = rule.access;
+  }
+  if (found !== undefined) return found;
+  if (projectPath && isBelow(path, projectPath)) return "write";
+  if ((fs.write_roots ?? []).some((root) => isBelow(path, root))) return "write";
+  if ((fs.read_roots ?? []).some((root) => isBelow(path, root))) return "read";
+  return null;
+}
+
+/** Whether a path is inside a protected login directory hidden by the sandbox. */
+export function isProtectedLoginPath(report, path) {
+  return (report?.protected_login_paths ?? []).some((login) => isBelow(path, login));
+}
+
+const sshHostName = (word) => word.split("@").at(-1).toLowerCase();
+
+/** Effective SSH access for a host from `inspect_permissions`, or undefined if unavailable. */
+export function effectiveHostAccess(report, hostName) {
+  const hosts = report?.ssh_hosts;
+  if (!hosts) return undefined;
+  if (Object.hasOwn(hosts, hostName)) return hosts[hostName];
+  const lower = hostName.toLowerCase();
+  for (const [name, access] of Object.entries(hosts)) {
+    if (name.toLowerCase() === lower) return access;
+  }
+  const target = sshHostName(hostName);
+  for (const [name, access] of Object.entries(hosts)) {
+    if (access === "deny" && sshHostName(name) === target) return "deny";
+  }
+  return null;
+}

@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accessAt, exceptions, isSame, outside, withAccess, withoutRoot } from "../ui/access.js";
+import {
+  accessAt,
+  effectiveAccessAt,
+  effectiveHostAccess,
+  exceptions,
+  isProtectedLoginPath,
+  isSame,
+  isStricter,
+  outside,
+  withAccess,
+  withoutRoot,
+} from "../ui/access.js";
 
 const rule = (path, access, source = "project") => ({ path, access, source });
 const app = (...rules) => ({ path: "/src/app", rules, hosts: [], general: [], general_hosts: [] });
@@ -45,4 +56,34 @@ test("the order of rules makes no change", () => {
   assert.ok(isSame(app(a, b), app(b, a)));
   assert.ok(!isSame(app(a), app(rule("/a", "write"))));
   assert.ok(isSame(app(a), app(rule("/a", "read", "default"))));
+});
+
+test("effective ceilings and protected login paths are detected from inspect_permissions", () => {
+  const report = {
+    filesystem: {
+      read_roots: ["/shared/docs"],
+      write_roots: [],
+      rules: [
+        { path: "/src/app", access: "write" },
+        { path: "/src/app/private", access: "deny" },
+        { path: "/src/app/vendor", access: "read" },
+      ],
+    },
+    ssh_hosts: { web: "read", prod: "deny" },
+    protected_login_paths: ["/home/user/.ssh", "/home/user/.aws"],
+  };
+  assert.equal(effectiveAccessAt(report, "/src/app/private/a.txt", "/src/app"), "deny");
+  assert.equal(effectiveAccessAt(report, "/src/app/vendor/lib.py", "/src/app"), "read");
+  assert.equal(effectiveAccessAt(report, "/shared/docs/a.md", "/src/app"), "read");
+  assert.equal(effectiveAccessAt(report, "/other/dir", "/src/app"), null);
+  assert.equal(isStricter("deny", "write"), true);
+  assert.equal(isStricter("read", "write"), true);
+  assert.equal(isStricter("write", "write"), false);
+  assert.equal(isStricter(null, "read"), true);
+  assert.equal(isProtectedLoginPath(report, "/home/user/.ssh"), true);
+  assert.equal(isProtectedLoginPath(report, "/home/user/.ssh/id_rsa"), true);
+  assert.equal(isProtectedLoginPath(report, "/home/user/projects"), false);
+  assert.equal(effectiveHostAccess(report, "web"), "read");
+  assert.equal(effectiveHostAccess(report, "root@prod"), "deny");
+  assert.equal(effectiveHostAccess(report, "removed-host"), null);
 });

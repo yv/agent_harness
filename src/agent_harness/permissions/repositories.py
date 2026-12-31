@@ -16,6 +16,7 @@ _NAME = re.compile(r"[a-zA-Z0-9_.-]+")
 _HOST = re.compile(r"[a-zA-Z0-9.-]+(?::[0-9]+)?")
 _SSH = re.compile(r"(?:[\w.-]+@)?([\w.-]+):([^/].*)")
 GITHUB = "github.com"
+HUGGINGFACE = "huggingface.co"
 _GIT_COMMANDS = {"push", "pull", "fetch", "clone", "ls-remote", "submodule"}
 # Options which do not consume the next word. An unknown option leaves the target unresolved.
 _GIT_FLAGS = frozenset(
@@ -286,3 +287,106 @@ def _git_repository_argument(args: list[str | None]) -> str | None:
         elif option not in _GIT_FLAGS:
             return None
     return None if name and option_name else name or option_name
+
+
+_GH_API_PATH = re.compile(r"^/repos/([^/]+)/([^/]+)(?:/|$)")
+_FORGE_API_PATH = re.compile(r"^/api/v1/repos/([^/]+)/([^/]+)(?:/|$)")
+_HF_API_PATH = re.compile(r"^/api/(?:models|datasets|spaces)/([^/]+)/([^/]+)(?:/|$)")
+_HF_WEB_PATH = re.compile(r"^/(?:(?:datasets|spaces)/)?([^/]+)/([^/]+)(?:/|$)")
+_REPO_WEB_PATH = re.compile(r"^/([^/]+)/([^/]+)(?:/|$)")
+_GH_NON_REPO_FIRST = frozenset(
+    {
+        "login",
+        "logout",
+        "signup",
+        "settings",
+        "notifications",
+        "explore",
+        "topics",
+        "trending",
+        "marketplace",
+        "features",
+        "pricing",
+        "enterprise",
+        "orgs",
+        "users",
+        "search",
+        "issues",
+        "pulls",
+        "new",
+        "about",
+    }
+)
+_HF_NON_REPO_FIRST = frozenset(
+    {
+        "api",
+        "login",
+        "join",
+        "settings",
+        "models",
+        "datasets",
+        "spaces",
+        "docs",
+        "blog",
+        "papers",
+        "collections",
+        "organizations",
+        "pricing",
+        "enterprise",
+    }
+)
+
+
+def parse_api_url(url: str) -> tuple[bool, Repository | None]:
+    """Recognize repository URLs on GitHub, Hugging Face, and Forgejo/Gitea APIs.
+
+    Returns `(recognized, repo)`. `recognized=True, repo=None` means a repository API endpoint
+    whose target repository could not be determined (such as GraphQL).
+    """
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False, None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False, None
+    default_port = 80 if parsed.scheme == "http" else 443
+    port = parsed.port
+    host = parsed.hostname.lower().rstrip(".")
+    host_with_port = host if port in (None, default_port) else f"{host}:{port}"
+    path = parsed.path
+
+    if host == "api.github.com":
+        if match := _GH_API_PATH.match(path):
+            return True, Repository.parse(GITHUB, f"{match.group(1)}/{match.group(2)}")
+        if path.rstrip("/") == "/graphql":
+            return True, None
+        return False, None
+    if host in (GITHUB, "raw.githubusercontent.com"):
+        if match := _REPO_WEB_PATH.match(path):
+            owner, name = match.group(1), match.group(2).removesuffix(".git")
+            if host == GITHUB and owner.lower() in _GH_NON_REPO_FIRST:
+                return False, None
+            return True, Repository.parse(GITHUB, f"{owner}/{name}")
+        return False, None
+    if host == HUGGINGFACE:
+        if match := _HF_API_PATH.match(path):
+            return True, Repository.parse(HUGGINGFACE, f"{match.group(1)}/{match.group(2)}")
+        if match := _HF_WEB_PATH.match(path):
+            owner, name = match.group(1), match.group(2).removesuffix(".git")
+            if owner.lower() in _HF_NON_REPO_FIRST:
+                return False, None
+            return True, Repository.parse(HUGGINGFACE, f"{owner}/{name}")
+        return False, None
+    if match := _FORGE_API_PATH.match(path):
+        return True, Repository.parse(host_with_port, f"{match.group(1)}/{match.group(2)}")
+    return False, None
+
+
+def curl_repository_uses(urls: list[str], *, only_gets: bool) -> tuple[RepositoryUse, ...]:
+    effect = Effect.READ if only_gets else Effect.WRITE
+    uses: list[RepositoryUse] = []
+    for url in urls:
+        recognized, repo = parse_api_url(url)
+        if recognized:
+            uses.append(RepositoryUse(effect, repo))
+    return tuple(uses)

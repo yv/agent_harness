@@ -42,14 +42,17 @@ from agent_harness.permissions.credentials import (
 from agent_harness.permissions.curl import LOCAL_CURL, is_redirected, read_request
 from agent_harness.permissions.effects import Effect, strictest
 from agent_harness.permissions.lookups import split_statements
+from agent_harness.permissions.paths import NO_PATH_RULES, PathRules
 from agent_harness.permissions.plugins import merge, packaged_plugins
 from agent_harness.permissions.processes import spares_harness
 from agent_harness.permissions.psql import only_connects
 from agent_harness.permissions.remote import RemoteProgram, RemoteUse, together
 from agent_harness.permissions.repositories import (
     GITHUB,
+    HUGGINGFACE,
     Repository,
     RepositoryUse,
+    curl_repository_uses,
     git_repository_uses,
     github_checkout_repos,
     parse_address,
@@ -137,6 +140,8 @@ class Part:
     # The absolute paths that it writes to or deletes, as far as its text names them. A move
     # touches both ends.
     touches: tuple[str, ...] = ()
+    # Closed (`deny_roots`) paths that it reads, as far as its text names them.
+    reads: tuple[str, ...] = ()
     # The ports of this machine to which a `curl` connects.
     ports: frozenset[int] = frozenset()
     # External hosts targeted by `curl`, and whether it is a plain HTTPS GET/HEAD suitable for the gateway.
@@ -446,6 +451,8 @@ class ClassifierConfig:
     mounted_as: str = ""
     repository_scope: bool = False
     github_origin: str | None = None
+    write_roots: tuple[str, ...] = ()
+    path_rules: PathRules = NO_PATH_RULES
 
 
 def classify(
@@ -836,6 +843,15 @@ class _Walker:
         self.masked: set[str] = set()
         # The paths that the part being classified writes to or deletes.
         self.touched: dict[str, None] = {}
+        # Closed (`deny_roots`) paths read by the part being classified.
+        self.reads: dict[str, None] = {}
+        self.write_roots = tuple(
+            dict.fromkeys(posixpath.normpath(r) for r in config.write_roots if r)
+        )
+        self.real_write_roots = tuple(
+            dict.fromkeys(os.path.realpath(r) for r in config.write_roots if r)
+        )
+        self.path_rules = config.path_rules
         # Symbolic links that the line itself makes, and where they lead.
         self.links: dict[str, str] = {}
         # Set while one simple command is classified, read when its part is built.
@@ -1110,6 +1126,7 @@ class _Walker:
     def _take_over(self, inner: list[Part]) -> None:
         """Carry the flags of an inner command line over to the command that runs it."""
         self.touched |= dict.fromkeys(path for p in inner for path in p.touches)
+        self.reads |= dict.fromkeys(path for p in inner for path in p.reads)
         self.flags.update(*(p.flags for p in inner))
         self.exposures += [p.exposure for p in inner if p.exposure]
 
@@ -1595,7 +1612,14 @@ class _Walker:
         operator = re.match(r"\d*\s*([<>&|]+)", text)
         op = operator.group(1) if operator else ""
         if named and op in ("<", "<&"):
-            exposures = self.rules.named(self._arg(named[0], st), self._reader(st))
+            target_arg = self._arg(named[0], st)
+            if self.path_rules:
+                closed_reads = tuple(
+                    p for p in (self._places(target_arg, st) or ()) if self.path_rules.closes(p)
+                )
+                if closed_reads:
+                    inputs.append(Part(text, Effect.READ, "input from a file", reads=closed_reads))
+            exposures = self.rules.named(target_arg, self._reader(st))
             if exposures:
                 part = Part(text, Effect.READ, "input from a file")
                 inputs.append(self._exposing(part, exposures))
@@ -1811,6 +1835,21 @@ class _Walker:
         self.touched.clear()
         return touched
 
+    def _take_reads(self) -> tuple[str, ...]:
+        reads = tuple(self.reads)
+        self.reads.clear()
+        return reads
+
+    def _note_closed_reads(self, args: list[Arg], st: _State) -> None:
+        if not self.path_rules:
+            return
+        for arg in args:
+            if arg.value is None or arg.is_option:
+                continue
+            for path in self._places(arg, st) or ():
+                if self.path_rules.closes(path):
+                    self.reads[path] = None
+
     def _take_flags(self) -> frozenset[str]:
         flags = frozenset(self.flags)
         self.flags.clear()
@@ -1818,6 +1857,16 @@ class _Walker:
 
     def _inside(self, path: str) -> bool:
         return path == self.workspace or path.startswith(self.workspace.rstrip("/") + "/")
+
+    def _in_write_roots(self, path: str) -> bool:
+        if not self.write_roots:
+            return False
+        real = os.path.realpath(path)
+        return any(
+            p == root or p.startswith(root.rstrip("/") + "/")
+            for p in (path, real)
+            for root in (*self.write_roots, *self.real_write_roots)
+        )
 
     def _in_temp(self, path: str) -> bool:
         # Below a temporary directory, not the directory itself, and not one that holds the
@@ -1836,14 +1885,17 @@ class _Walker:
         """Where the targets are: inside the workspace, in a temporary directory (some of
         them, none elsewhere), outside, or unresolved. If they are `written`, links are followed;
         a program such as `.venv/bin/python` counts by its name."""
+        in_scope = (
+            (lambda p: self._inside(p) or self._in_write_roots(p)) if written else self._inside
+        )
         result = "inside"
         for arg in args:
             paths = self._places(arg, st) if written else self._resolve(arg, st)
             if paths is None:
                 result = "unresolved"
-            elif all(self._inside(p) for p in paths):
+            elif all(in_scope(p) for p in paths):
                 continue
-            elif all(self._inside(p) or self._in_temp(p) for p in paths):
+            elif all(in_scope(p) or self._in_temp(p) for p in paths):
                 if result == "inside":
                     result = "temp"
             else:
@@ -1892,6 +1944,8 @@ class _Walker:
         args = [self._arg(n, st) for n in arg_nodes]
         self.flags.clear()
         self.touched.clear()
+        self.reads.clear()
+        self._note_closed_reads(args, st)
         self.exposures = []
         self.stage = _Stage(Effect.UNKNOWN)
         self.key, self.once = None, False
@@ -1911,6 +1965,7 @@ class _Walker:
             key=self.key,
             once=self.once,
             touches=self._take_touched(),
+            reads=self._take_reads(),
             directory=next(iter(st.dirs)) if len(st.dirs or ()) == 1 else "",
         )
         if self.exposures:
@@ -2126,7 +2181,10 @@ class _Walker:
                 uses = (
                     (RepositoryUse(Effect.UNKNOWN, None),)
                     if self.config.repository_scope
-                    and (base == "git" or tables.remote_services.get(base) == "github")
+                    and (
+                        base == "git"
+                        or tables.remote_services.get(base) in ("github", "huggingface")
+                    )
                     else ()
                 )
                 return Part(text, Effect.UNKNOWN, "command given by path", repository_uses=uses)
@@ -2221,7 +2279,8 @@ class _Walker:
         if entry is None:
             uses = (
                 (RepositoryUse(Effect.UNKNOWN, None),)
-                if self.config.repository_scope and tables.remote_services.get(name) == "github"
+                if self.config.repository_scope
+                and tables.remote_services.get(name) in ("github", "huggingface")
                 else ()
             )
             return Part(text, Effect.UNKNOWN, f"{name} is not in the tables", repository_uses=uses)
@@ -2276,13 +2335,16 @@ class _Walker:
                 use, rule = replace(use, here=here), why
         effect = strictest(use.effect, use.here or Effect.READ)
         repository_uses = ()
-        if (
-            self.config.repository_scope
-            and self.tables.remote_services.get(tool.program) == "github"
-        ):
-            repository_uses = self._github_repositories(
-                use, st, stdin_args or moved or self.assigns
-            )
+        if self.config.repository_scope:
+            service = self.tables.remote_services.get(tool.program)
+            if service == "github":
+                repository_uses = self._github_repositories(
+                    use, st, stdin_args or moved or self.assigns
+                )
+            elif service == "huggingface":
+                repository_uses = self._huggingface_repositories(
+                    use, st, stdin_args or moved or self.assigns
+                )
         return Part(
             text, effect, rule, confined=confined, remote=use, repository_uses=repository_uses
         )
@@ -2338,6 +2400,10 @@ class _Walker:
             and request.literal
         )
         lookup = gateway_read and all(host in self.tables.repositories for host in request.hosts)
+        repository_uses = ()
+        if self.config.repository_scope:
+            urls = [a.value for a in args if a.value and "://" in a.value]
+            repository_uses = curl_repository_uses(urls, only_gets=request.only_gets)
         return Part(
             text,
             Effect.UNKNOWN,
@@ -2345,6 +2411,7 @@ class _Walker:
             lookup=lookup,
             hosts=request.hosts,
             gateway_read=gateway_read,
+            repository_uses=repository_uses,
         )
 
     def _psql(self, args: list[Arg], text: str, stdin_args: bool) -> Part:
@@ -2890,6 +2957,22 @@ class _Walker:
             return (RepositoryUse(use.effect, Repository.parse(GITHUB, self.config.github_origin)),)
         targets = github_checkout_repos(next(iter(dirs))) if dirs and len(dirs) == 1 else ()
         return tuple(RepositoryUse(use.effect, target) for target in targets) or unknown
+
+    def _huggingface_repositories(
+        self, use: RemoteUse, st: _State, unreliable: bool
+    ) -> tuple[RepositoryUse, ...]:
+        if use.command in ("auth token", "auth whoami", "cache list", "cache ls", "cache verify"):
+            return ()
+        unknown = (RepositoryUse(use.effect, None),)
+        if unreliable or st.taint or not use.arguments_known or os.environ.get("HF_ENDPOINT"):
+            return unknown
+        if use.command in ("repos duplicate", "repos move"):
+            return unknown
+        if use.repos:
+            return tuple(
+                RepositoryUse(use.effect, Repository.parse(HUGGINGFACE, repo)) for repo in use.repos
+            )
+        return unknown
 
     def _finds(self, module: str, st: _State) -> str | None:
         """Where Python finds a module, if it is code of the project or below /tmp."""

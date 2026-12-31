@@ -205,6 +205,8 @@ class RemoteUse:
     repos: tuple[str, ...] = ()
     # What it writes to on this machine.
     paths: tuple[str, ...] = ()
+    # Local files whose content it reads or sends to the service.
+    reads: tuple[str, ...] = ()
     secret: bool = False
     # The name by which "always allow" may remember it.
     name: str | None = None
@@ -228,6 +230,7 @@ def together(uses: Iterable[RemoteUse | None], here: Iterable[Effect]) -> Remote
         worst,
         here=None if local == Effect.READ else local,
         paths=tuple(p for u in found for p in u.paths),
+        reads=tuple(p for u in found for p in u.reads),
         name=None,
     )
 
@@ -358,6 +361,16 @@ class RemoteProgram:
         paths = [
             v for n, values in given.items() for v in values if self._kind(command, n) == "path"
         ]
+        reads: list[str] = []
+        for n, values in given.items():
+            kind = self._kind(command, n)
+            if kind in ("sends", "body"):
+                reads.extend(v for v in values if v and v != "-")
+            elif kind == "field":
+                for v in values:
+                    _, sep, after = v.partition("=@")
+                    if sep and after and after != "-":
+                        reads.append(after)
         slots = [*command.words, *([command.rest] if command.rest else [])]
         for i, value in enumerate(positionals):
             if i >= len(slots) and command.rest is None:
@@ -368,6 +381,8 @@ class RemoteProgram:
             problem = parameter.problem(value)
             if parameter.kind == "path":
                 paths.append(value)
+            elif parameter.kind in ("sends", "body") and value and value != "-":
+                reads.append(value)
             elif parameter.kind == "text" and ".." in value.split("/"):
                 problem = problem or "leaves its place"
             if problem:
@@ -414,6 +429,7 @@ class RemoteProgram:
             values=tuple((k, tuple(v)) for k, v in sorted(given.items())),
             repos=tuple(dict.fromkeys(repos)),
             paths=tuple(paths),
+            reads=tuple(dict.fromkeys(reads)),
             secret=secret,
             name=name,
             hint=command.hint,
