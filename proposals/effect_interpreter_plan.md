@@ -10,7 +10,7 @@ related: [script_analysis_concept.md, permission_policy_simplification_concept.m
 
 Status: Active since 2027-01-02. The user chose to replace only the analysis of inline Python and Node.js scripts, and to run
 effect_interpreter in shadow mode first. Phase 0 is merged in effect_interpreter, with column taints for SQLite that the
-user asked for; a first release is not tagged yet. Phase 1 (adapter and shadow mode) is built and waits for review. Nothing
+user asked for, and released as 0.1.0, whose wheels the harness uses. Phase 1 (adapter and shadow mode) is built and waits for review. Nothing
 decides by the new analysis.
 
 ## Problem
@@ -64,19 +64,20 @@ patterns of `credentials.files` (holding `credentials`), `credentials.not_files`
 `databases.not_sensitive` as exceptions). Credential variables that are set are inputs with the label `credentials`. A script is handed over as the
 command line that runs it (`python3 -c CODE ARGS`, `node -e CODE ARGS`), so that `sys.argv` and `process.argv` are right.
 
-## Phase 0: changes in effect_interpreter [doing]
+## Phase 0: changes in effect_interpreter [review]
 
 - [x] a `LICENSE` file (MIT)
 - [x] the text of each query on a database as a read with the note `sql: TEXT` (`sql starts: TEXT` where only the start is
   known), so that the harness can check the columns
 - [x] a workflow that builds abi3 wheels for macOS and Linux and attaches them to a release; the Linux wheel is 3.8 MB
-- [ ] [todo] tag a first release, then depend on the wheels instead of a build from source
+- [x] a first release, 0.1.0, with wheels for macOS arm64 and Linux x86_64 and aarch64; the harness depends on them, and
+  builds the sdist elsewhere (Intel Macs: the cross-built wheel failed at times and was dropped)
 - [x] a summary for `sqlite3` in Python, which was the worst case there
 - [x] columns with their own taints: a zone with the scope `[path=<db glob>, column=<table>.<column>]` (globs, or
   `column=re:<regex>`); the columns a statement reads and writes come from its text, without a schema, as an upper bound.
   Asked for by the user so that the SQL goes through the taint analysis
 
-2027-01-02: built and tested on Linux, merged as effect_interpreter PRs 1 and 2; the harness pins the merge commit of PR 2.
+2027-01-02: built and tested on Linux, merged as effect_interpreter PRs 1 to 4 and released as 0.1.0.
 
 ## Phase 1: adapter and shadow mode [review]
 
@@ -85,7 +86,7 @@ command line that runs it (`python3 -c CODE ARGS`, `node -e CODE ARGS`), so that
   event of a permission has it under `shadow`
 - [x] `harness trace permissions --effects`: how many scripts get the same class, the differences by kind, and those where
   effect_interpreter would be less strict
-- [x] optional dependency `effects`, built from a pinned commit (`uv sync --extra effects`, needs Rust)
+- [x] optional dependency `effects` (`uv sync --extra effects`): the wheels of effect_interpreter 0.1.0
 - [x] the sensitive columns go to effect_interpreter as column zones, so the shadow no longer runs our own column check on
   the queries it finds
 
