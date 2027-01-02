@@ -40,6 +40,7 @@ from agent_harness.permissions.credentials import (
     variable_exposure,
 )
 from agent_harness.permissions.curl import LOCAL_CURL, is_redirected, read_request
+from agent_harness.permissions.effect_shadow import Shadow, ShadowAnalysis
 from agent_harness.permissions.effects import Effect, strictest
 from agent_harness.permissions.lookups import split_statements
 from agent_harness.permissions.paths import NO_PATH_RULES, PathRules
@@ -156,6 +157,9 @@ class Part:
     # In a container session: what it is seen to do concerns only the container and the companions
     # on its network.
     enclosed: bool = False
+    # For a script: what effect_interpreter says it does, in shadow mode (`effect_shadow.py`).
+    # It decides nothing.
+    shadow: Shadow | None = None
 
     @property
     def rows(self) -> tuple[str, ...]:
@@ -453,6 +457,8 @@ class ClassifierConfig:
     github_origin: str | None = None
     write_roots: tuple[str, ...] = ()
     path_rules: PathRules = NO_PATH_RULES
+    # A second opinion on scripts, recorded beside the verdict (shadow mode). None: not asked.
+    effects: ShadowAnalysis | None = None
 
 
 def classify(
@@ -2993,7 +2999,29 @@ class _Walker:
     def _script(
         self, name: str, rule: str, code: str, args: list[Arg], st: _State, text: str
     ) -> Part:
-        """Classify code by its text (`scripts.py`). `rule` says where the code is."""
+        """Classify code by its text (`scripts.py`). `rule` says where the code is. In shadow
+        mode the part also carries what effect_interpreter says about the same code."""
+        part = self._script_verdict(name, rule, code, args, st, text)
+        analysis = self.config.effects
+        if analysis is None:
+            return part
+        argv = tuple(a.value if a.value is not None and not a.glob else None for a in args)
+        cwd = next(iter(st.dirs)) if st.dirs is not None and len(st.dirs) == 1 else None
+        zones = self.config.zones
+        shadow = analysis(
+            code,
+            "node" if name == "node" else "python",
+            argv,
+            cwd,
+            is_ephemeral=zones.is_ephemeral if zones is not None else self._in_temp,
+        )
+        if shadow is None:
+            return part
+        return replace(part, shadow=shadow)
+
+    def _script_verdict(
+        self, name: str, rule: str, code: str, args: list[Arg], st: _State, text: str
+    ) -> Part:
         look = self.config.look
 
         def unknown(reason: str) -> Part:

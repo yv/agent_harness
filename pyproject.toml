@@ -21,6 +21,20 @@ dependencies = [
     "certifi>=2025",
 ]
 
+[project.optional-dependencies]
+# effect_interpreter in shadow mode: proposals/effect_interpreter_plan.md. Built from source
+# until it publishes wheels, which needs a Rust toolchain.
+effects = ["effect-interpreter==0.1.0"]
+
+[tool.uv.sources]
+# The wheels of effect_interpreter's first release; other platforms (Intel Macs) build its sdist, which needs Rust.
+effect-interpreter = [
+  { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'arm64'" },
+  { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+  { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
+  { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0.tar.gz", marker = "(sys_platform != 'darwin' and sys_platform != 'linux') or (sys_platform == 'darwin' and platform_machine != 'arm64') or (sys_platform == 'linux' and platform_machine != 'x86_64' and platform_machine != 'aarch64')" },
+]
+
 [project.scripts]
 harness = "agent_harness.cli:main"
 

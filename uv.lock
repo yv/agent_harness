@@ -1,6 +1,12 @@
 version = 1
 revision = 3
 requires-python = ">=3.12, <3.14"
+resolution-markers = [
+    "platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "platform_machine == 'aarch64' and sys_platform == 'linux'",
+    "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux')",
+]
 
 [[package]]
 name = "agent-client-protocol"
@@ -35,6 +41,14 @@ dependencies = [
     { name = "pyyaml" },
 ]
 
+[package.optional-dependencies]
+effects = [
+    { name = "effect-interpreter", version = "0.1.0", source = { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-macosx_11_0_arm64.whl" }, marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "effect-interpreter", version = "0.1.0", source = { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl" }, marker = "platform_machine == 'aarch64' and sys_platform == 'linux'" },
+    { name = "effect-interpreter", version = "0.1.0", source = { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "effect-interpreter", version = "0.1.0", source = { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0.tar.gz" }, marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux')" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
@@ -55,6 +69,10 @@ requires-dist = [
     { name = "cryptography", specifier = ">=45" },
     { name = "deepagents", specifier = ">=0.7.56,<0.8" },
     { name = "deepagents-acp", specifier = ">=0.1.1,<0.2" },
+    { name = "effect-interpreter", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'effects'", url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-macosx_11_0_arm64.whl" },
+    { name = "effect-interpreter", marker = "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and sys_platform == 'linux' and extra == 'effects') or (platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'effects') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'effects')", url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0.tar.gz" },
+    { name = "effect-interpreter", marker = "platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'effects'", url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl" },
+    { name = "effect-interpreter", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'effects'", url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "langchain-anthropic", specifier = ">=1.9.3" },
     { name = "langchain-openrouter", specifier = ">=0.3.1" },
@@ -63,6 +81,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.2" },
     { name = "pyyaml", specifier = ">=6" },
 ]
+provides-extras = ["effects"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -426,6 +445,72 @@ sdist = { url = "https://files.pythonhosted.org/packages/ae/ed/aefcc8cd0ba62a056
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8f/d7/9322c609343d929e75e7e5e6255e614fcc67572cfd083959cdef3b7aad79/docutils-0.21.2-py3-none-any.whl", hash = "sha256:dafca5b9e384f0e419294eb4d2ff9fa826435bf15f15b7bd45723e8ad76811b2", size = 587408, upload-time = "2024-04-23T18:57:14.835Z" },
 ]
+
+[[package]]
+name = "effect-interpreter"
+version = "0.1.0"
+source = { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-macosx_11_0_arm64.whl" }
+resolution-markers = [
+    "platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
+dependencies = [
+    { name = "pyyaml" },
+]
+wheels = [
+    { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:08969772ed0be00b480223a1d96b7991f9d75072ed37fb758614891144561182" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6" }]
+
+[[package]]
+name = "effect-interpreter"
+version = "0.1.0"
+source = { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl" }
+resolution-markers = [
+    "platform_machine == 'aarch64' and sys_platform == 'linux'",
+]
+dependencies = [
+    { name = "pyyaml" },
+]
+wheels = [
+    { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:e613e0176e6d572500d65a533a45f4e41735de26c6689fca4a70762589889243" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6" }]
+
+[[package]]
+name = "effect-interpreter"
+version = "0.1.0"
+source = { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" }
+resolution-markers = [
+    "platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
+dependencies = [
+    { name = "pyyaml" },
+]
+wheels = [
+    { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4963c5dd854ec95f32190a6f937b27c0f4797606b6e9bdf26f7b4ef8d0788fe2" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6" }]
+
+[[package]]
+name = "effect-interpreter"
+version = "0.1.0"
+source = { url = "https://github.com/yv/effect_interpreter/releases/download/v0.1.0/effect_interpreter-0.1.0.tar.gz" }
+resolution-markers = [
+    "(platform_machine != 'aarch64' and platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux')",
+]
+dependencies = [
+    { name = "pyyaml" },
+]
+sdist = { hash = "sha256:b79a007cf559cbe8a2a1de491e226c17a698c09e1baaf1dbaadb387e22d6b10b" }
+
+[package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6" }]
 
 [[package]]
 name = "filetype"

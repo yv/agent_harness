@@ -243,6 +243,11 @@ def build_parser() -> argparse.ArgumentParser:
     permissions.add_argument(
         "--reads", action="store_true", help="also print every command classified as read"
     )
+    permissions.add_argument(
+        "--effects",
+        action="store_true",
+        help="also ask effect_interpreter about each script and list where it differs",
+    )
     scrub = trace_commands.add_parser(
         "scrub", help="replace credentials in traces, handoffs and logs from before the filter"
     )
@@ -280,7 +285,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.trace_command == "permissions":
             from agent_harness.trace.permissions import permissions_command
 
-            return permissions_command(args.sessions, limit=args.limit, reads=args.reads)
+            return permissions_command(
+                args.sessions, limit=args.limit, reads=args.reads, effects=args.effects
+            )
 
         if args.trace_command == "scrub":
             from agent_harness.trace.scrub import scrub_command

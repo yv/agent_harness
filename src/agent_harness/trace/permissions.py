@@ -8,6 +8,7 @@ entries, which a person adds.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from collections import Counter
@@ -27,6 +28,8 @@ from agent_harness.permissions import (
     default_policy,
     find_credentials,
 )
+from agent_harness.permissions.classifier import SECRET
+from agent_harness.permissions.effect_shadow import ENVIRONMENT, SHADOW, available
 from agent_harness.trace.show import find_session, read_events, read_meta, sessions_root
 from agent_harness.trace.workarounds import Findings, find_workarounds, report_workarounds
 
@@ -161,6 +164,42 @@ def _frequent(
     return counts.most_common(limit)
 
 
+def _shadow_report(commands: list[Command], limit: int) -> list[str]:
+    """Where effect_interpreter, asked in shadow mode, gives a script another class."""
+    pairs = [(c, p) for c in commands for p in c.result.parts if p.shadow is not None]
+    if not pairs:
+        return []
+    differ = Counter(
+        f"{p.effect.value} -> {p.shadow.effect.value}"
+        + (" (secret)" if (SECRET in p.shadow.flags) != (SECRET in c.result.flags) else "")
+        for c, p in pairs
+        if p.shadow.differs(p.effect, c.result.flags)
+    )
+    lines = [
+        "",
+        (
+            f"Scripts asked of effect_interpreter: {len(pairs)}, "
+            f"same class: {len(pairs) - sum(differ.values())}"
+        ),
+    ]
+    if differ:
+        lines += ["", "Where it differs (ours -> effect_interpreter)"]
+        lines += [f"  {count:>4}  {change}" for change, count in differ.most_common(limit)]
+        looser = [
+            (c, p)
+            for c, p in pairs
+            if p.shadow.effect.rank < p.effect.rank
+            or (SECRET in c.result.flags and SECRET not in p.shadow.flags)
+        ]
+        if looser:
+            lines += ["", "Less strict than ours, for review"]
+            lines += [
+                f"  {p.effect.value} -> {p.shadow.effect.value}: {c.text[:100]!r}"
+                for c, p in looser[:limit]
+            ]
+    return lines
+
+
 def report(result: Replay, *, limit: int = 25, reads: bool = False) -> str:
     commands = result.commands
     if not commands:
@@ -217,6 +256,7 @@ def report(result: Replay, *, limit: int = 25, reads: bool = False) -> str:
         lines += ["", "Scripts that were not accepted, by the first reason"]
         lines += [f"  {count:>4}  {reason}" for reason, count in reasons]
 
+    lines += _shadow_report(commands, limit)
     lines += report_workarounds(result.findings, limit)
 
     if reads:
@@ -228,7 +268,17 @@ def report(result: Replay, *, limit: int = 25, reads: bool = False) -> str:
     return "\n".join(lines)
 
 
-def permissions_command(references: list[str], *, limit: int, reads: bool) -> int:
+def permissions_command(
+    references: list[str], *, limit: int, reads: bool, effects: bool = False
+) -> int:
+    if effects:
+        if not available():
+            print(
+                "harness: --effects needs the package effect-interpreter (uv sync --extra effects)",
+                file=sys.stderr,
+            )
+            return 1
+        os.environ[ENVIRONMENT] = SHADOW
     if references:
         directories = []
         for reference in references:
