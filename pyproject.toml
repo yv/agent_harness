@@ -21,6 +21,14 @@ dependencies = [
     "certifi>=2025",
 ]
 
+[project.optional-dependencies]
+# effect_interpreter in shadow mode: proposals/effect_interpreter_plan.md. Built from source
+# until it publishes wheels, which needs a Rust toolchain.
+effects = ["effect-interpreter"]
+
+[tool.uv.sources]
+effect-interpreter = { git = "https://github.com/yv/effect_interpreter", rev = "9ee9207" }
+
 [project.scripts]
 harness = "agent_harness.cli:main"
 

@@ -63,6 +63,7 @@ from agent_harness.permissions.credentials import (
     ExposureRules,
     ripgrep_reaches,
 )
+from agent_harness.permissions.effect_shadow import Places, ShadowAnalysis, shadow_analysis
 from agent_harness.permissions.examples import example_problems
 from agent_harness.permissions.lookups import DiskLook
 from agent_harness.permissions.paths import PathAccess, PathRules
@@ -456,6 +457,7 @@ class Verdict:
                     **({"zone": EPHEMERAL} if p.ephemeral else {}),
                     **({"remote": p.remote.effect.value} if p.remote else {}),
                     **({"exposes": p.exposure.what} if p.exposure else {}),
+                    **({"shadow": p.shadow.event()} if p.shadow else {}),
                 }
                 for p in result.parts
             ]
@@ -802,8 +804,30 @@ class Gate:
             github_origin=self.origin_repo,
             write_roots=self.scope.filesystem.write_roots,
             path_rules=self.path_rules,
+            effects=self._shadow_analysis(zones.temp_dirs),
         )
         return classify(command, cwd or self.workspace, config)
+
+    def _shadow_analysis(self, temp_dirs: tuple[str, ...]) -> ShadowAnalysis | None:
+        """effect_interpreter's view of scripts, if shadow mode is on (`effect_shadow.py`)."""
+        rules = self.policy.tables.credentials
+        git = os.path.join(self.workspace, ".git")
+        places = Places(
+            workspace=self.workspace,
+            home=self.home,
+            temp_dirs=temp_dirs,
+            credential_paths=self.credentials.paths,
+            credential_names=rules.files,
+            not_credential_names=rules.not_files,
+            protected=(
+                *self.policy.protected,
+                *self.policy.configuration,
+                *self.policy.settings,
+                os.path.join(git, "hooks"),
+                os.path.join(git, "config"),
+            ),
+        )
+        return shadow_analysis(places, rules.is_variable)
 
     @property
     def _zones(self) -> DiskZones:

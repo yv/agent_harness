@@ -35,6 +35,11 @@ dependencies = [
     { name = "pyyaml" },
 ]
 
+[package.optional-dependencies]
+effects = [
+    { name = "effect-interpreter" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
@@ -55,6 +60,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=45" },
     { name = "deepagents", specifier = ">=0.7.56,<0.8" },
     { name = "deepagents-acp", specifier = ">=0.1.1,<0.2" },
+    { name = "effect-interpreter", marker = "extra == 'effects'", git = "https://github.com/yv/effect_interpreter?rev=9ee9207" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "langchain-anthropic", specifier = ">=1.9.3" },
     { name = "langchain-openrouter", specifier = ">=0.3.1" },
@@ -63,6 +69,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.2" },
     { name = "pyyaml", specifier = ">=6" },
 ]
+provides-extras = ["effects"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -425,6 +432,14 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ae/ed/aefcc8cd0ba62a0560c3c18c33925362d46c6075480bfa4df87b28e169a9/docutils-0.21.2.tar.gz", hash = "sha256:3a6b18732edf182daa3cd12775bbb338cf5691468f91eeeb109deff6ebfa986f", size = 2204444, upload-time = "2024-04-23T18:57:18.24Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8f/d7/9322c609343d929e75e7e5e6255e614fcc67572cfd083959cdef3b7aad79/docutils-0.21.2-py3-none-any.whl", hash = "sha256:dafca5b9e384f0e419294eb4d2ff9fa826435bf15f15b7bd45723e8ad76811b2", size = 587408, upload-time = "2024-04-23T18:57:14.835Z" },
+]
+
+[[package]]
+name = "effect-interpreter"
+version = "0.0.1"
+source = { git = "https://github.com/yv/effect_interpreter?rev=9ee9207#9ee9207a0fd638536f6748096b0065ac23724a4a" }
+dependencies = [
+    { name = "pyyaml" },
 ]
 
 [[package]]
