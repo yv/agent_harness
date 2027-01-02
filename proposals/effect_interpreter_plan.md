@@ -9,8 +9,9 @@ related: [script_analysis_concept.md, permission_policy_simplification_concept.m
 # effect_interpreter for the analysis of inline scripts
 
 Status: Active since 2027-01-02. The user chose to replace only the analysis of inline Python and Node.js scripts, and to run
-effect_interpreter in shadow mode first. Phase 1 (adapter and shadow mode) is built and waits for review. Phase 0 is built in a
-branch of effect_interpreter that is not pushed yet. Nothing decides by the new analysis.
+effect_interpreter in shadow mode first. Phase 0 is merged in effect_interpreter, with column taints for SQLite that the
+user asked for; a first release is not tagged yet. Phase 1 (adapter and shadow mode) is built and waits for review. Nothing
+decides by the new analysis.
 
 ## Problem
 
@@ -58,21 +59,24 @@ So the shell classifier is kept, and only the verdict on inline scripts is in qu
 | a read with the note `sql: TEXT` | the text goes through the SQLite column check of `lookups.py` |
 
 Zones given to it: the workspace (durable), the temporary directories (ephemeral), credential files that exist and the
-patterns of `credentials.files` (holding `credentials`), `credentials.not_files` (holding nothing), and protected paths
-(readonly). Credential variables that are set are inputs with the label `credentials`. A script is handed over as the
+patterns of `credentials.files` (holding `credentials`), `credentials.not_files` (holding nothing), protected paths
+(readonly), and the columns of `databases.sensitive_columns` in any SQLite file (holding `credentials`, with
+`databases.not_sensitive` as exceptions). Credential variables that are set are inputs with the label `credentials`. A script is handed over as the
 command line that runs it (`python3 -c CODE ARGS`, `node -e CODE ARGS`), so that `sys.argv` and `process.argv` are right.
 
-## Phase 0: changes in effect_interpreter [review]
+## Phase 0: changes in effect_interpreter [doing]
 
 - [x] a `LICENSE` file (MIT)
 - [x] the text of each query on a database as a read with the note `sql: TEXT` (`sql starts: TEXT` where only the start is
   known), so that the harness can check the columns
 - [x] a workflow that builds abi3 wheels for macOS and Linux and attaches them to a release; the Linux wheel is 3.8 MB
-- [ ] [todo] push the branch and tag a first release, then depend on the wheels instead of a build from source
-- [ ] [todo] a summary for `sqlite3` in Python, which is the worst case there now
+- [ ] [todo] tag a first release, then depend on the wheels instead of a build from source
+- [x] a summary for `sqlite3` in Python, which was the worst case there
+- [x] columns with their own taints: a zone with the scope `[path=<db glob>, column=<table>.<column>]` (globs, or
+  `column=re:<regex>`); the columns a statement reads and writes come from its text, without a schema, as an upper bound.
+  Asked for by the user so that the SQL goes through the taint analysis
 
-2027-01-02: built and tested on Linux (its `cargo test` and Python tests pass). The branch could not be pushed from the
-session that built it; the changes wait as a patch.
+2027-01-02: built and tested on Linux, merged as effect_interpreter PRs 1 and 2; the harness pins the merge commit of PR 2.
 
 ## Phase 1: adapter and shadow mode [review]
 
@@ -82,6 +86,8 @@ session that built it; the changes wait as a patch.
 - [x] `harness trace permissions --effects`: how many scripts get the same class, the differences by kind, and those where
   effect_interpreter would be less strict
 - [x] optional dependency `effects`, built from a pinned commit (`uv sync --extra effects`, needs Rust)
+- [x] the sensitive columns go to effect_interpreter as column zones, so the shadow no longer runs our own column check on
+  the queries it finds
 
 2027-01-02, first run on Linux over the 36 inline scripts in effect_interpreter's trace examples: 22 get the same class, 12
 that we leave `unknown` get a known one (8 `read`, 3 `write`, 1 `destructive`: a create at an unknown path, which may be a
@@ -101,7 +107,8 @@ Criterion to go on: no script that effect_interpreter would let run where ours a
 ## Phase 3: switch [todo]
 
 - [ ] [todo] the script verdict comes from the adapter; `script_python.py`, `script_javascript.py` and most of `scripts.py`
-  and `scripts.yaml` are deleted; the SQLite column check and the credential path rules stay
+  and `scripts.yaml` are deleted; the credential path rules stay, and the SQLite column check stays only if the replay shows
+  that its answer from the real schema is needed
 - [ ] [todo] decide what happens where the package cannot be installed: the script is then `unknown`
 
 ## Later [parked]

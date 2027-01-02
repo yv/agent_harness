@@ -60,7 +60,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=45" },
     { name = "deepagents", specifier = ">=0.7.56,<0.8" },
     { name = "deepagents-acp", specifier = ">=0.1.1,<0.2" },
-    { name = "effect-interpreter", marker = "extra == 'effects'", git = "https://github.com/yv/effect_interpreter?rev=9ee9207" },
+    { name = "effect-interpreter", marker = "extra == 'effects'", git = "https://github.com/yv/effect_interpreter?rev=d5c276e" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "langchain-anthropic", specifier = ">=1.9.3" },
     { name = "langchain-openrouter", specifier = ">=0.3.1" },
@@ -437,7 +437,7 @@ wheels = [
 [[package]]
 name = "effect-interpreter"
 version = "0.0.1"
-source = { git = "https://github.com/yv/effect_interpreter?rev=9ee9207#9ee9207a0fd638536f6748096b0065ac23724a4a" }
+source = { git = "https://github.com/yv/effect_interpreter?rev=d5c276e#d5c276eff3717b7b8af1b241d77760c1ace51289" }
 dependencies = [
     { name = "pyyaml" },
 ]

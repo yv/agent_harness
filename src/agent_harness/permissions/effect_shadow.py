@@ -44,6 +44,10 @@ class Places:
     not_credential_names: tuple[str, ...] = ()
     # Paths that no agent may change: the harness's own configuration, git hooks and config.
     protected: tuple[str, ...] = ()
+    # `table.column` globs of SQLite columns that hold credentials, and exceptions to them
+    # (`databases` in `scripts.yaml`), in any database file.
+    sensitive_columns: tuple[str, ...] = ()
+    not_sensitive_columns: tuple[str, ...] = ()
 
     def is_inside(self, path: str) -> bool:
         """In the workspace or a temporary directory; `**` stands for anywhere."""
@@ -152,6 +156,19 @@ def zones_for(places: Places) -> dict[str, Any]:
                 "scope": [f"path={_glob(path)}/**"],
                 "durability": "readonly",
             }
+        )
+    # Columns (its SPEC 3.1.1): the last match wins, so the exceptions come after.
+    for i, pattern in enumerate(places.sensitive_columns):
+        zones.append(
+            {
+                "name": f"sensitive-column-{i}",
+                "scope": ["path=/**", f"column={pattern}"],
+                "holds": [CREDENTIALS],
+            }
+        )
+    for i, pattern in enumerate(places.not_sensitive_columns):
+        zones.append(
+            {"name": f"not-sensitive-column-{i}", "scope": ["path=/**", f"column={pattern}"]}
         )
     out: dict[str, Any] = {
         "taints": [CREDENTIALS],

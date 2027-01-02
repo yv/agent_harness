@@ -1,5 +1,7 @@
 """effect_interpreter as a second opinion on scripts (permissions/effect_shadow.py)."""
 
+import sqlite3
+
 import pytest
 
 from agent_harness.permissions import ClassifierConfig, classify, default_policy
@@ -83,6 +85,8 @@ def test_zones_and_inputs():
         credential_names=(".env", "~/.netrc", "*/.open-webui/*"),
         not_credential_names=(".env.example",),
         protected=("/ws/.git/hooks",),
+        sensitive_columns=("*.*token*",),
+        not_sensitive_columns=("*.*token_count*",),
     )
     zones = zones_for(places)
     scopes = [z["scope"][0] for z in zones["zones"]]
@@ -96,6 +100,13 @@ def test_zones_and_inputs():
         "path=/**/.env.example",
         "path=/ws/.git/hooks",
         "path=/ws/.git/hooks/**",
+        "path=/**",
+        "path=/**",
+    ]
+    columns = [z for z in zones["zones"] if len(z["scope"]) == 2]
+    assert [(z["scope"][1], z.get("holds")) for z in columns] == [
+        ("column=*.*token*", ["credentials"]),
+        ("column=*.*token_count*", None),
     ]
     assert zones["home"] == "/home/u"
     inputs = inputs_for("/ws", ["API_KEY"], "/home/u", ["EFFECT_SHADOW_ARG_0"])
@@ -151,12 +162,40 @@ needs_interpreter = pytest.mark.skipif(
         ),
         ("node -e \"require('fs').writeFileSync('x.txt', '1')\"", Effect.WRITE, False),
         ('python3 -c "import json; print(json.dumps({}))"', Effect.READ, False),
+        # Columns of `databases.sensitive_columns` hold credentials; the names do not.
+        (
+            (
+                "python3 -c \"import sqlite3; c=sqlite3.connect('app.db'); "
+                "print(c.execute('select api_token from users').fetchall())\""
+            ),
+            Effect.READ,
+            True,
+        ),
+        (
+            (
+                "python3 -c \"import sqlite3; c=sqlite3.connect('app.db'); "
+                "print(c.execute('select name, token_count from users').fetchall())\""
+            ),
+            Effect.READ,
+            False,
+        ),
+        (
+            (
+                "node -e \"const {DatabaseSync}=require('node:sqlite'); "
+                "console.log(new DatabaseSync('app.db').prepare('select * from users').all())\""
+            ),
+            Effect.READ,
+            True,
+        ),
     ],
 )
 def test_effect_interpreter_on_scripts(tmp_path, monkeypatch, script, effect, secret):
     monkeypatch.setenv(ENVIRONMENT, "shadow")
     monkeypatch.setenv("SHADOW_TEST_KEY", "x")
     (tmp_path / ".env").write_text("A=1\n")
+    with sqlite3.connect(tmp_path / "app.db") as db:
+        db.execute("create table users (name, api_token, token_count)")
+    db.close()
     gate = default_policy().orchestrator_gate("auto", str(tmp_path), contained=True, sandboxed=True)
     result = gate.classify(f"cd {tmp_path} && {script}")
     shadow = next(p.shadow for p in result.parts if p.shadow is not None)

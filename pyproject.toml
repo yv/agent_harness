@@ -27,7 +27,7 @@ dependencies = [
 effects = ["effect-interpreter"]
 
 [tool.uv.sources]
-effect-interpreter = { git = "https://github.com/yv/effect_interpreter", rev = "9ee9207" }
+effect-interpreter = { git = "https://github.com/yv/effect_interpreter", rev = "d5c276e" }
 
 [project.scripts]
 harness = "agent_harness.cli:main"

@@ -3017,23 +3017,7 @@ class _Walker:
         )
         if shadow is None:
             return part
-        return replace(part, shadow=self._columns(shadow))
-
-    def _columns(self, shadow: Shadow) -> Shadow:
-        """Sensitive columns among the queries that effect_interpreter found, as the classifier
-        checks them for its own analysis."""
-        look = self.config.look
-        if look is None or SECRET in shadow.flags:
-            return shadow
-        for database, note in shadow.queries:
-            sql = note.removeprefix("sql: ")
-            if sql == note or not os.path.exists(database):
-                continue
-            result = look.query(database, known(sql), self.config.scripts.databases)
-            if result.sensitive:
-                reason = f"it reads `{result.sensitive[0]}`"
-                return replace(shadow, flags=shadow.flags | {SECRET}, reason=reason)
-        return shadow
+        return replace(part, shadow=shadow)
 
     def _script_verdict(
         self, name: str, rule: str, code: str, args: list[Arg], st: _State, text: str

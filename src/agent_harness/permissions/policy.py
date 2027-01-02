@@ -811,6 +811,7 @@ class Gate:
     def _shadow_analysis(self, temp_dirs: tuple[str, ...]) -> ShadowAnalysis | None:
         """effect_interpreter's view of scripts, if shadow mode is on (`effect_shadow.py`)."""
         rules = self.policy.tables.credentials
+        databases = self.policy.scripts.databases
         git = os.path.join(self.workspace, ".git")
         places = Places(
             workspace=self.workspace,
@@ -826,6 +827,8 @@ class Gate:
                 os.path.join(git, "hooks"),
                 os.path.join(git, "config"),
             ),
+            sensitive_columns=databases.sensitive_columns,
+            not_sensitive_columns=databases.not_sensitive,
         )
         return shadow_analysis(places, rules.is_variable)
 
